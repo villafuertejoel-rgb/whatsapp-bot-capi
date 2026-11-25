@@ -1,0 +1,1641 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import EventEmitter from 'node:events';
+import makeWASocket, {
+  useMultiFileAuthState,
+  fetchLatestBaileysVersion,
+  DisconnectReason,
+  Browsers,
+  downloadMediaMessage
+} from '@whiskeysockets/baileys';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import {
+  AUTH_DIR,
+  loadConfig,
+  loadChats,
+  appendMessage,
+  getOrCreateChat,
+  getChatByJid,
+  setChatAiPaused,
+  updateChatCrm,
+  formatPhoneFromJid,
+  evaluateSchedule,
+  isChatExcludedFromBot,
+  evaluateKeywordRules,
+  resolveMediaFilePath,
+  resolveMediaByIdOrFile,
+  listMediaFiles
+} from './storage.js';
+import { generateAIReply, analyzeReceiptImageWithGemini, resolveAiSettings } from './ai.js';
+import {
+  MAPAS_PROMO_MEDIA_FILE,
+  MAPAS_PROMO_MEDIA_ID,
+  MAPAS_SAMPLE_MEDIA_FILE,
+  MAPAS_SAMPLE_MEDIA_ID,
+  PRIVATE_MEDIA_IDS,
+  FIXED_MAPAS_MESSAGES,
+  buildDeliveryMessage,
+  canAccessMapasOffer,
+  createOrReuseOpenOrder,
+  recordReceiptAndEvaluate,
+  markOrderDeliverySent,
+  markOrderDeliveredByMsgId,
+  markOrderDeliveryError,
+  markOrderMapsOfferSent,
+  markOrderAccessIssue,
+  getOrdersByJid
+} from './orders.js';
+
+function getImageMimeType(filePath = '') {
+  const ext = path.extname(String(filePath)).toLowerCase();
+  if (ext === '.png') return 'image/png';
+  if (ext === '.webp') return 'image/webp';
+  if (ext === '.gif') return 'image/gif';
+  return 'image/jpeg';
+}
+
+function hasConcreteBookDoubt(rawText = '') {
+  const norm = String(rawText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!norm) return false;
+  // Exact Meta prefilled message should always get the clean verbatim card
+  if (norm.includes('hola, quiero informacion sobre los apuntes de ingles del profesor capi') && norm.length < 95) {
+    return false;
+  }
+  const doubtTokens = [
+    'viaj', 'trabaj', 'audio', 'video', 'clase', 'fisic', 'impres', 'papel',
+    'plin', 'bcp', 'bbva', 'interbank', 'tarjeta', 'efectivo', 'paypal',
+    'descuent', 'rebaja', 'b2', 'examen', 'certific', 'desde cero', 'no se nada',
+    'principi', 'avanzad', 'intermed', 'nivel', '12 tiempos', 'tiempos verbales',
+    'ejercic', 'sopas', 'bono', '200 frases', '200 tarjetas', 'celular', 'computadora',
+    'pagina', 'indice', 'temas', 'nombre de quien', 'titular', 'garantia',
+    'sirve para', 'me sirve', 'incluye', 'que trae', 'explica', 'como se usa'
+  ];
+  return doubtTokens.some((tok) => norm.includes(tok));
+}
+
+function unwrapMessage(message) {
+  if (!message) return null;
+  if (message.ephemeralMessage?.message) return unwrapMessage(message.ephemeralMessage.message);
+  if (message.viewOnceMessage?.message) return unwrapMessage(message.viewOnceMessage.message);
+  if (message.viewOnceMessageV2?.message) return unwrapMessage(message.viewOnceMessageV2.message);
+  if (message.documentWithCaptionMessage?.message) return unwrapMessage(message.documentWithCaptionMessage.message);
+  return message;
+}
+
+function extractMessageText(rawMessage) {
+  const msg = unwrapMessage(rawMessage);
+  if (!msg) return { text: '', isTextual: false };
+
+  if (typeof msg.conversation === 'string' && msg.conversation.trim()) {
+    return { text: msg.conversation.trim(), isTextual: true };
+  }
+  if (msg.extendedTextMessage?.text) {
+    return { text: msg.extendedTextMessage.text.trim(), isTextual: true };
+  }
+  if (msg.buttonsResponseMessage?.selectedDisplayText) {
+    return { text: msg.buttonsResponseMessage.selectedDisplayText.trim(), isTextual: true };
+  }
+  if (msg.listResponseMessage?.title) {
+    return { text: msg.listResponseMessage.title.trim(), isTextual: true };
+  }
+  if (msg.templateButtonReplyMessage?.selectedDisplayText) {
+    return { text: msg.templateButtonReplyMessage.selectedDisplayText.trim(), isTextual: true };
+  }
+  if (msg.imageMessage) {
+    const caption = msg.imageMessage.caption?.trim();
+    return {
+      text: caption ? `[Imagen] ${caption}` : '[Imagen enviada]',
+      isTextual: Boolean(caption)
+    };
+  }
+  if (msg.videoMessage) {
+    const caption = msg.videoMessage.caption?.trim();
+    return {
+      text: caption ? `[Video] ${caption}` : '[Video enviado]',
+      isTextual: Boolean(caption)
+    };
+  }
+  if (msg.documentMessage) {
+    const caption = msg.documentMessage.caption?.trim();
+    const fname = msg.documentMessage.fileName || 'archivo';
+    return {
+      text: caption ? `[Documento: ${fname}] ${caption}` : `[Documento: ${fname}]`,
+      isTextual: Boolean(caption)
+    };
+  }
+  if (msg.audioMessage) {
+    return { text: '[Nota de voz / Audio]', isTextual: false };
+  }
+  if (msg.stickerMessage) {
+    return { text: '[Sticker]', isTextual: false };
+  }
+  if (msg.contactMessage?.displayName) {
+    return { text: `[Contacto: ${msg.contactMessage.displayName}]`, isTextual: false };
+  }
+  if (msg.locationMessage) {
+    return { text: '[Ubicación compartida]', isTextual: false };
+  }
+  return { text: '', isTextual: false };
+}
+
+function normalizeTimestamp(ts) {
+  if (!ts) return Date.now();
+  const num = typeof ts === 'object' && typeof ts.toNumber === 'function' ? ts.toNumber() : Number(ts);
+  if (!Number.isFinite(num) || num <= 0) return Date.now();
+  return num < 1e12 ? num * 1000 : num;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+const STAGE_ORDER = { new: 0, interested: 1, quoted: 2, won: 3, lost: 3 };
+
+export class WhatsAppManager extends EventEmitter {
+  constructor() {
+    super();
+    this.sock = null;
+    this.status = 'disconnected';
+    this.statusMessage = 'Iniciando conexión con WhatsApp...';
+    this.qrDataUrl = null;
+    this.user = null;
+    this.connectionSeq = 0;
+    this.reconnectTimer = null;
+    this.botSentIds = new Map();
+    this.uiSentIds = new Map();
+    this.chatLocks = new Map();
+    this.incomingBuffers = new Map();
+    this.contactsMap = new Map();
+    this.connectedAt = 0;
+    this.followUpTimer = setInterval(() => this.checkAutoFollowUps(), 60000);
+  }
+
+  getState() {
+    return {
+      status: this.status,
+      statusMessage: this.statusMessage,
+      qrDataUrl: this.qrDataUrl,
+      user: this.user
+    };
+  }
+
+  emitStatus() {
+    this.emit('status', this.getState());
+  }
+
+  trackSentId(map, id) {
+    if (!id) return;
+    const now = Date.now();
+    map.set(id, now);
+    for (const [k, t] of map.entries()) {
+      if (now - t > 120000) map.delete(k);
+    }
+  }
+
+  async start() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+
+    const seq = ++this.connectionSeq;
+
+    if (this.sock) {
+      try {
+        this.sock.ev.removeAllListeners();
+        this.sock.ws?.close();
+      } catch {
+        // ignore close errors
+      }
+      this.sock = null;
+    }
+
+    this.status = 'connecting';
+    this.statusMessage = 'Conectando con los servidores de WhatsApp...';
+    this.qrDataUrl = null;
+    this.emitStatus();
+
+    try {
+      if (!fs.existsSync(AUTH_DIR)) {
+        fs.mkdirSync(AUTH_DIR, { recursive: true });
+      }
+
+      const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+
+      let version;
+      try {
+        const fetched = await fetchLatestBaileysVersion();
+        version = fetched.version;
+      } catch {
+        // Fallback to Baileys default version
+      }
+
+      if (seq !== this.connectionSeq) return;
+
+      const sock = makeWASocket({
+        ...(version ? { version } : {}),
+        auth: state,
+        logger: pino({ level: 'silent' }),
+        browser: Browsers.windows('Chrome'),
+        markOnlineOnConnect: false,
+        syncFullHistory: false,
+        generateHighQualityLinkPreview: false
+      });
+
+      this.sock = sock;
+
+      sock.ev.on('creds.update', async () => {
+        try {
+          await saveCreds();
+        } catch (err) {
+          console.error('Error guardando credenciales de WhatsApp:', err.message);
+        }
+      });
+
+      sock.ev.on('connection.update', async (update) => {
+        if (seq !== this.connectionSeq) return;
+        const { connection, lastDisconnect, qr } = update;
+
+        if (qr) {
+          try {
+            const dataUrl = await QRCode.toDataURL(qr, {
+              width: 320,
+              margin: 2,
+              color: { dark: '#0f172a', light: '#ffffff' }
+            });
+            this.status = 'qr';
+            this.statusMessage = 'Escanea el código QR con WhatsApp en tu teléfono.';
+            this.qrDataUrl = dataUrl;
+            this.user = null;
+            this.emitStatus();
+          } catch (err) {
+            console.error('Error generando imagen QR:', err.message);
+          }
+        }
+
+        if (connection === 'open') {
+          this.status = 'connected';
+          this.statusMessage = 'Conectado a WhatsApp';
+          this.qrDataUrl = null;
+          this.connectedAt = Date.now();
+          const rawId = sock.user?.id || '';
+          this.user = {
+            id: rawId,
+            name: sock.user?.name || 'Mi WhatsApp',
+            phone: formatPhoneFromJid(rawId)
+          };
+          this.emitStatus();
+          this.emit('log', { level: 'success', text: `Conectado como ${this.user.name} (${this.user.phone})` });
+        }
+
+        if (connection === 'close') {
+          const statusCode = lastDisconnect?.error?.output?.statusCode;
+          const reasonText = lastDisconnect?.error?.message || 'Desconexión';
+          this.qrDataUrl = null;
+
+          if (statusCode === DisconnectReason.loggedOut) {
+            this.status = 'disconnected';
+            this.user = null;
+            this.statusMessage = 'Sesión cerrada desde el teléfono. Generando nuevo QR...';
+            this.emitStatus();
+            this.emit('log', { level: 'warn', text: 'Sesión cerrada. Limpiando credenciales para nuevo QR.' });
+            this.clearAuthFiles();
+            this.scheduleReconnect(1500, seq);
+          } else if (statusCode === DisconnectReason.connectionReplaced) {
+            this.status = 'disconnected';
+            this.statusMessage = 'Conexión reemplazada por otra sesión activa. Pulsa Reconectar para volver a enlazar.';
+            this.emitStatus();
+            this.emit('log', { level: 'warn', text: 'Conexión reemplazada por otra sesión.' });
+          } else if (statusCode === DisconnectReason.restartRequired) {
+            this.status = 'connecting';
+            this.statusMessage = 'Finalizando vinculación con WhatsApp...';
+            this.emitStatus();
+            this.scheduleReconnect(600, seq);
+          } else {
+            this.status = 'connecting';
+            this.statusMessage = `Reconectando con WhatsApp... (${reasonText})`;
+            this.emitStatus();
+            this.scheduleReconnect(3000, seq);
+          }
+        }
+      });
+
+      const handleContacts = (contacts) => {
+        if (!Array.isArray(contacts)) return;
+        let changed = false;
+        for (const c of contacts) {
+          const id = c.id;
+          const name = c.name || c.notify || c.verifiedName;
+          if (!id || !name) continue;
+          this.contactsMap.set(id, name);
+          if (c.lid) this.contactsMap.set(c.lid, name);
+          if (c.phoneNumber) this.contactsMap.set(c.phoneNumber, name);
+          const existing = getChatByJid(id);
+          if (existing && name) {
+            getOrCreateChat(id, { name, forceName: Boolean(c.name) });
+            changed = true;
+          }
+        }
+        if (changed) {
+          this.emit('chats-updated');
+        }
+      };
+
+      sock.ev.on('contacts.upsert', handleContacts);
+      sock.ev.on('contacts.update', handleContacts);
+
+      sock.ev.on('messaging-history.set', ({ contacts, messages }) => {
+        if (seq !== this.connectionSeq) return;
+        if (contacts?.length) handleContacts(contacts);
+        if (Array.isArray(messages) && messages.length > 0) {
+          const recent = messages.slice(-150);
+          for (const raw of recent) {
+            const remoteJid = raw?.key?.remoteJid;
+            if (!remoteJid || remoteJid === 'status@broadcast' || remoteJid.endsWith('@newsletter')) continue;
+            const { text } = extractMessageText(raw.message);
+            if (!text) continue;
+            const altJid = raw.key.remoteJidAlt || '';
+            const fromMe = Boolean(raw.key.fromMe);
+            const knownName =
+              (!fromMe && raw.pushName) ||
+              this.contactsMap.get(remoteJid) ||
+              (altJid ? this.contactsMap.get(altJid) : '') ||
+              '';
+            const res = appendMessage(
+              remoteJid,
+              {
+                id: raw.key.id,
+                fromMe,
+                isAi: false,
+                senderName: fromMe ? 'Tú' : (raw.pushName || knownName),
+                text,
+                timestamp: normalizeTimestamp(raw.messageTimestamp)
+              },
+              { name: knownName, altJid }
+            );
+            if (res.chat) res.chat.unreadCount = 0;
+          }
+          this.emit('chats-updated');
+        }
+      });
+
+      sock.ev.on('messages.upsert', async ({ messages, type }) => {
+        if (seq !== this.connectionSeq) return;
+        if (!Array.isArray(messages)) return;
+
+        for (const msg of messages) {
+          try {
+            await this.handleIncomingUpsert(msg, type);
+          } catch (err) {
+            console.error('Error procesando mensaje entrante:', err);
+          }
+        }
+      });
+
+      // Track WhatsApp DELIVERY_ACK (status >= 3) so LIBRO_CAPI upgrades ENVIADO -> ENTREGADO
+      sock.ev.on('messages.update', async (updates) => {
+        if (seq !== this.connectionSeq || !Array.isArray(updates)) return;
+        for (const u of updates) {
+          try {
+            const st = Number(u?.update?.status || 0);
+            const msgId = u?.key?.id;
+            if (msgId && st >= 3) {
+              const deliveredOrder = markOrderDeliveredByMsgId(msgId);
+              if (deliveredOrder) {
+                this.emit('orders-updated');
+                this.emit('log', {
+                  level: 'success',
+                  text: `WhatsApp confirmó entrega (ENTREGADO) de ${deliveredOrder.code} (${deliveredOrder.sku}) a "${deliveredOrder.chatName}".`
+                });
+                // Auto-send private Mapas Mentales S/6 offer ONCE after confirmed book delivery if resource ready
+                if (deliveredOrder.sku === 'LIBRO_CAPI') {
+                  const cfg = loadConfig();
+                  const elig = canAccessMapasOffer(deliveredOrder.jid, cfg);
+                  if (elig.eligible && !elig.mapsOfferAlreadySent && !elig.alreadyBoughtMapas) {
+                    setTimeout(() => {
+                      this.sendPrivateMapasOffer(deliveredOrder.jid, deliveredOrder.id).catch(() => {});
+                    }, 4500);
+                  }
+                }
+              }
+            }
+          } catch (err) {
+            console.error('Error procesando actualización de estado de mensaje:', err.message);
+          }
+        }
+      });
+    } catch (err) {
+      console.error('Error iniciando WhatsApp:', err);
+      this.status = 'disconnected';
+      this.statusMessage = `Error al iniciar WhatsApp: ${err.message}`;
+      this.emitStatus();
+      this.scheduleReconnect(5000, seq);
+    }
+  }
+
+  scheduleReconnect(delayMs, expectedSeq) {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      if (expectedSeq === this.connectionSeq) {
+        this.start();
+      }
+    }, delayMs);
+  }
+
+  clearAuthFiles() {
+    try {
+      if (fs.existsSync(AUTH_DIR)) {
+        fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+      }
+    } catch (err) {
+      console.error('Error eliminando carpeta auth_info_baileys:', err.message);
+    }
+  }
+
+  async logoutAndReset() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.connectionSeq++;
+    const currentSock = this.sock;
+    this.sock = null;
+
+    if (currentSock) {
+      try {
+        currentSock.ev.removeAllListeners();
+        await currentSock.logout();
+      } catch {
+        try {
+          currentSock.ws?.close();
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    this.clearAuthFiles();
+    this.user = null;
+    this.qrDataUrl = null;
+    this.status = 'connecting';
+    this.statusMessage = 'Sesión cerrada. Solicitando un nuevo código QR...';
+    this.emitStatus();
+
+    await sleep(600);
+    this.start();
+  }
+
+  resolveContactName(jid, altJid, pushName, fromMe) {
+    if (!fromMe && pushName && pushName.trim()) {
+      this.contactsMap.set(jid, pushName.trim());
+      if (altJid) this.contactsMap.set(altJid, pushName.trim());
+      return pushName.trim();
+    }
+    return this.contactsMap.get(jid) || (altJid ? this.contactsMap.get(altJid) : '') || '';
+  }
+
+  matchKeywordTrigger(config, incomingText) {
+    const triggers = Array.isArray(config.salesPlaybook?.keywordTriggers)
+      ? config.salesPlaybook.keywordTriggers
+      : [];
+    const normalized = String(incomingText || '').trim().toLowerCase();
+    for (const tr of triggers) {
+      if (!tr?.enabled || !tr.keyword) continue;
+      const kw = String(tr.keyword).trim().toLowerCase();
+      if (!kw) continue;
+      if (normalized === kw || normalized.includes(kw)) {
+        return tr;
+      }
+    }
+    return null;
+  }
+
+  async handleIncomingUpsert(rawMsg, upsertType) {
+    if (!rawMsg?.message || !rawMsg?.key?.remoteJid) return;
+
+    const remoteJid = rawMsg.key.remoteJid;
+    if (remoteJid === 'status@broadcast' || remoteJid.endsWith('@newsletter')) return;
+
+    const { text, isTextual } = extractMessageText(rawMsg.message);
+    if (!text) return;
+
+    const msgId = rawMsg.key.id;
+    const fromMe = Boolean(rawMsg.key.fromMe);
+    const altJid = rawMsg.key.remoteJidAlt || '';
+    const isGroup = remoteJid.endsWith('@g.us');
+    const timestamp = normalizeTimestamp(rawMsg.messageTimestamp);
+
+    if (fromMe && (this.botSentIds.has(msgId) || this.uiSentIds.has(msgId))) {
+      return;
+    }
+
+    const senderName = this.resolveContactName(remoteJid, altJid, rawMsg.pushName, fromMe);
+    const groupMetaName = isGroup ? await this.tryGetGroupSubject(remoteJid) : '';
+    const chatName = isGroup ? (groupMetaName || 'Grupo de WhatsApp') : senderName;
+
+    const { chat, message, duplicate } = appendMessage(
+      remoteJid,
+      {
+        id: msgId,
+        fromMe,
+        isAi: false,
+        senderName: fromMe ? 'Tú' : (senderName || formatPhoneFromJid(altJid || remoteJid)),
+        text,
+        timestamp
+      },
+      { name: chatName, altJid, forceName: Boolean(groupMetaName) }
+    );
+
+    if (duplicate || !message) return;
+
+    this.emit('message', { jid: chat.jid, message, chat });
+    this.emit('chats-updated');
+
+    const config = loadConfig();
+    if (fromMe) {
+      if (upsertType === 'notify' && config.pauseOnHumanReply && !chat.aiPaused) {
+        setChatAiPaused(chat.jid, true);
+        this.emit('chats-updated');
+        this.emit('log', {
+          level: 'info',
+          text: `Bot pausado automáticamente en "${chat.name}" porque respondiste desde tu teléfono.`
+        });
+      }
+      return;
+    }
+
+    if (upsertType !== 'notify') return;
+    if (Date.now() - timestamp > 120000) return;
+    if (!config.botEnabled) {
+      this.emit('log', {
+        level: 'info',
+        text: `Mensaje de "${chat.name}" recibido, pero el bot global está desactivado.`
+      });
+      return;
+    }
+    if (chat.aiPaused) {
+      this.emit('log', {
+        level: 'warn',
+        text: `Mensaje de "${chat.name}" sin respuesta automática: el bot está pausado en este chat (pulsa "Reactivar IA" en la conversación).`
+      });
+      return;
+    }
+    if (isGroup && !config.replyInGroups) return;
+
+    // 1. Personal / Excluded Contact Shield (never interrupt family or excluded contacts)
+    if (isChatExcludedFromBot(config, chat)) {
+      this.emit('log', {
+        level: 'info',
+        text: `Contacto excluido o marcado como no comercial ("${chat.name}"): sin respuesta automática.`
+      });
+      return;
+    }
+
+    // 2. Evaluate Sleep / Operating Schedule
+    const schedule = evaluateSchedule(config);
+
+    // Handle incoming payment receipt images via Gemini Vision OCR + deterministic reconciliation
+    const unwrapped = unwrapMessage(rawMsg.message);
+    if (unwrapped?.imageMessage && schedule.shouldRunKeywords) {
+      await this.handleIncomingReceiptImage({
+        rawMsg,
+        chat,
+        remoteJid,
+        config,
+        schedule
+      });
+      return;
+    }
+
+    if (!isTextual) return;
+
+    // 3. Natural human debounce & multi-message batching (waits ~5s to read consecutive messages together)
+    this.scheduleBufferedTurn(chat.jid, remoteJid, text, senderName || chat.name, config);
+  }
+
+  async handleIncomingReceiptImage({ rawMsg, chat, remoteJid, config, schedule }) {
+    // Rate-limit bursts (e.g. if user sends 10 gallery photos in 1 second, process only 1 every 12s per chat)
+    const now = Date.now();
+    const lastImgAt = this.lastReceiptAt?.get(chat.jid) || 0;
+    if (!this.lastReceiptAt) this.lastReceiptAt = new Map();
+    if (now - lastImgAt < 12000) {
+      return;
+    }
+    this.lastReceiptAt.set(chat.jid, now);
+
+    const unwrapped = unwrapMessage(rawMsg.message);
+    const mimeType = unwrapped?.imageMessage?.mimetype || 'image/jpeg';
+    let imageBuffer = null;
+    try {
+      imageBuffer = await downloadMediaMessage(
+        rawMsg,
+        'buffer',
+        {},
+        { logger: pino({ level: 'silent' }), reuploadRequest: this.sock?.updateMediaMessage }
+      );
+    } catch (dlErr) {
+      console.error('No se pudo descargar imagen de WhatsApp:', dlErr.message);
+    }
+
+    let ocr = { tipo: 'indeterminado', legibilidad: 'parcial', campos_ambiguos: ['descarga_pendiente'] };
+    if (imageBuffer && Buffer.isBuffer(imageBuffer) && imageBuffer.length > 0) {
+      try {
+        const vision = await analyzeReceiptImageWithGemini({ config, imageBuffer, mimeType });
+        ocr = vision.ocr;
+        this.emit('log', {
+          level: 'info',
+          text: `OCR Vision (${vision.modelUsed}) en "${chat.name}": ${ocr.tipo} · ${ocr.importe_visible || 'sin monto'} · ref: ${ocr.referencia_visible || '—'} (${ocr.legibilidad}).`
+        });
+      } catch (ocrErr) {
+        this.emit('log', {
+          level: 'warn',
+          text: `OCR Vision falló en "${chat.name}" (${ocrErr.message}): enviando captura a revisión humana.`
+        });
+      }
+    }
+
+    const evalRes = recordReceiptAndEvaluate({
+      jid: chat.jid,
+      chatName: chat.name,
+      phone: chat.phone,
+      msgId: rawMsg.key?.id || '',
+      imageBuffer,
+      mimeType,
+      ocr,
+      config
+    });
+
+    this.emit('orders-updated');
+
+    if (evalRes.autoConfirmed && evalRes.order) {
+      await this.deliverConfirmedOrder(evalRes.order);
+      return;
+    }
+
+    updateChatCrm(chat.jid, {
+      needsHuman: evalRes.classification !== 'NO_ES_PAGO' && evalRes.classification !== 'BORROSA',
+      addTag: evalRes.classification === 'BORROSA' ? 'Pedir captura clara' : 'Comprobante en revisión',
+      stage: 'quoted'
+    });
+    this.emit('chats-updated');
+
+    this.enqueueFixedReplies(chat.jid, remoteJid, [evalRes.replyText], {
+      senderLabel: `Conciliación OCR (${evalRes.classification})`,
+      duringSleep: schedule.isSleepWindow
+    });
+  }
+
+  scheduleBufferedTurn(chatKeyJid, remoteJid, text, senderName, config) {
+    const existing = this.incomingBuffers.get(chatKeyJid);
+    if (existing) {
+      clearTimeout(existing.timer);
+      if (existing.typingTimer) clearTimeout(existing.typingTimer);
+      existing.texts.push(text);
+      existing.remoteJid = remoteJid;
+      if (senderName) existing.senderName = senderName;
+    }
+
+    const entry = existing || {
+      remoteJid,
+      senderName,
+      texts: [text],
+      timer: null,
+      typingTimer: null
+    };
+
+    // Wait naturally (default 5s, configurable 1.5s–10s) so multi-bubble messages are read together
+    const rawDelay = Number(config.replyDelayMs);
+    const debounceMs = Number.isFinite(rawDelay) ? Math.max(1500, Math.min(10000, rawDelay)) : 5000;
+
+    // Start subtle "escribiendo..." after ~1.5s while reading the customer's messages
+    entry.typingTimer = setTimeout(() => {
+      if (this.sock && this.status === 'connected') {
+        this.sock.sendPresenceUpdate('composing', entry.remoteJid).catch(() => {});
+      }
+      this.emit('typing', { jid: chatKeyJid, isTyping: true });
+    }, Math.min(1500, Math.floor(debounceMs * 0.35)));
+
+    entry.timer = setTimeout(() => {
+      this.incomingBuffers.delete(chatKeyJid);
+      if (entry.typingTimer) clearTimeout(entry.typingTimer);
+      const combinedText = entry.texts.join('\n').trim();
+      if (combinedText) {
+        this.processBufferedCustomerTurn(chatKeyJid, entry.remoteJid, combinedText, entry.senderName);
+      }
+    }, debounceMs);
+
+    this.incomingBuffers.set(chatKeyJid, entry);
+  }
+
+  processBufferedCustomerTurn(chatKeyJid, remoteJid, combinedText, senderName) {
+    const config = loadConfig();
+    const chat = getChatByJid(chatKeyJid);
+    if (!chat || !config.botEnabled || chat.aiPaused) {
+      this.emit('typing', { jid: chatKeyJid, isTyping: false });
+      return;
+    }
+    if (isChatExcludedFromBot(config, chat)) {
+      this.emit('typing', { jid: chatKeyJid, isTyping: false });
+      return;
+    }
+
+    const schedule = evaluateSchedule(config);
+    const alreadySentCard = Array.isArray(chat.crm?.sentRuleIds) && chat.crm.sentRuleIds.includes('kw_capi_ventas');
+    const normCombined = String(combinedText || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[¡!¿?.,;:"'()\[\]{}«»]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // 0A. Hard Server Gate: ACCESO / Access Issue (check paid orders first!)
+    if (normCombined === 'acceso' || normCombined.includes('me pide permiso') || normCombined.includes('no puedo abrir')) {
+      const paidOrders = getOrdersByJid(chat.jid).filter((o) => o.paymentStatus === 'CONFIRMADO');
+      if (normCombined.includes('me pide permiso') || normCombined.includes('no puedo abrir')) {
+        markOrderAccessIssue(chat.jid, true, combinedText);
+        updateChatCrm(chat.jid, { needsHuman: true, addTag: 'Soporte acceso' });
+        this.emit('orders-updated');
+        this.emit('chats-updated');
+        this.enqueueFixedReplies(
+          chat.jid,
+          remoteJid,
+          ['Gracias por avisar. ¿Qué mensaje exacto te aparece al abrir el acceso? Con ese dato, Aula Prime revisará tu caso de inmediato.'],
+          { senderLabel: 'Soporte de acceso', duringSleep: schedule.isSleepWindow }
+        );
+        return;
+      }
+      if (paidOrders.length > 0) {
+        const pd = config.privateDelivery || {};
+        for (const ord of paidOrders) {
+          const link = ord.sku === 'MAPAS_CAPI' ? pd.mapasLink : (pd.libroLink || pd.deliveryLink);
+          if (link) {
+            this.deliverConfirmedOrder(ord, { isResend: true }).catch(() => {});
+          }
+        }
+        return;
+      }
+    }
+
+    // 0B. Hard Server Gate: Backup Bank Transfer / CCI (uses privateDelivery.backupTransfer* ONLY on request)
+    if (/\b(transferencia|transferir|cci|cuenta bancaria|otro banco|cuenta de banco|bcp|bbva|interbank)\b/.test(normCombined)) {
+      const pd = config.privateDelivery || {};
+      const asksCci = /\b(cci|otro banco|interbancaria)\b/.test(normCombined);
+      const hasBankAndHolder = Boolean(String(pd.backupTransferBank || '').trim() && String(pd.backupTransferHolder || '').trim() && String(pd.backupTransferAccount || '').trim());
+      const hasCci = Boolean(String(pd.backupTransferCci || '').trim());
+      if ((asksCci && !hasCci) || !hasBankAndHolder) {
+        updateChatCrm(chat.jid, { needsHuman: true, addTag: 'Pidió transferencia' });
+        this.emit('chats-updated');
+        this.enqueueFixedReplies(
+          chat.jid,
+          remoteJid,
+          ['Te ayudo a coordinar la transferencia con Aula Prime para que puedas confirmar los datos antes de pagar.'],
+          { senderLabel: 'Transferencia de respaldo', duringSleep: schedule.isSleepWindow }
+        );
+        return;
+      }
+      const eligMap = canAccessMapasOffer(chat.jid, config);
+      const pendingAmt = eligMap.mapasOrder && eligMap.mapasOrder.paymentStatus !== 'CONFIRMADO' ? 'S/6' : 'S/10';
+      const lines = [
+        `Puedes realizar la transferencia de *${pendingAmt}* a nuestra cuenta de respaldo:`,
+        `🏦 *Banco:* ${pd.backupTransferBank}`,
+        `👤 *Titular:* ${pd.backupTransferHolder}`,
+        `🔢 *Cuenta:* ${pd.backupTransferAccount}`
+      ];
+      if (hasCci) lines.push(`🌐 *CCI:* ${pd.backupTransferCci}`);
+      lines.push('', 'Envíame el comprobante por este chat para verificar el abono.');
+      this.enqueueFixedReplies(chat.jid, remoteJid, [lines.join('\n')], {
+        senderLabel: 'Transferencia de respaldo',
+        duringSleep: schedule.isSleepWindow
+      });
+      return;
+    }
+
+    // 0C. Hard Server Gate: Private Mapas Mentales Offer (S/6 ONLY for verified delivered LIBRO_CAPI buyers without access issues!)
+    const mentionsMapas = /\b(mapas|mapa mental|mapas mentales|ingles visual)\b/.test(normCombined);
+    const mentionsOtherNumber =
+      /\b(otro numero|otra linea|otro celular|otro telefono|otro whatsapp|numero de mi|desde otro|con otro numero|con otro cel|otro contacto)\b/.test(
+        normCombined
+      );
+    const mapasElig = canAccessMapasOffer(chat.jid, config);
+    const lastBotMsg = [...(chat.messages || [])].reverse().find((m) => m.fromMe);
+    const lastBotText = String(lastBotMsg?.text || '').toLowerCase();
+    const lastBotMediaId = String(lastBotMsg?.mediaId || '').toUpperCase();
+    const isInMapasContext =
+      Boolean(lastBotMsg) &&
+      Date.now() - (Number(lastBotMsg.timestamp) || 0) < 24 * 3600 * 1000 &&
+      (lastBotMediaId === 'PROFESOR_CAPI_MAPAS_PROMO_COMPRADORES' ||
+        lastBotMediaId === 'CAPI_MAPAS_OFERTA' ||
+        lastBotMediaId === 'CAPI_MAPAS_MUESTRA' ||
+        lastBotText.includes('mapas mentales de ingles') ||
+        lastBotText.includes('mapas mentales de inglés') ||
+        lastBotText.includes('comprar el pdf completo por s/6') ||
+        lastBotText.includes('ver una muestra o comprarlos por separado'));
+
+    const wantsDeclineMapas =
+      /^(no|no gracias|nop|nope|paso|por ahora no|ahora no|luego|despues|mas adelante|tal vez luego|solo el libro|solo queria el libro|gracias solo queria el libro)$/.test(
+        normCombined
+      ) ||
+      /\b(no gracias|no quiero|no me interesa|ahora no|por ahora no|solo queria el libro|solo el libro|no los quiero|no voy a comprar)\b/.test(
+        normCombined
+      );
+    const wantsSampleMapas = /\b(muestra|ver una muestra|ver muestra|pagina|ejemplo|como es|por dentro)\b/.test(normCombined);
+    const wantsBuyMapas =
+      /\b(comprar|comprarlos|quiero comprar|lo quiero|los quiero|yape|pagar|pedido|adquirir|dame el yape|si quiero|si por favor|si los quiero|si comprarlo|si comprarlos|si me interesa)\b/.test(
+        normCombined
+      ) && !wantsDeclineMapas;
+    const wantsResendMapasLink =
+      /\b(enlace|link|acceso|reenvi|otra vez|de nuevo|nuevamente|descarg|abrir|perdi|borr|pasa|mand)\b/.test(normCombined);
+
+    const shouldHandleMapasGate =
+      mentionsMapas ||
+      (mapasElig.hasDeliveredLibro &&
+        !mapasElig.alreadyBoughtMapas &&
+        isInMapasContext &&
+        (wantsDeclineMapas || wantsSampleMapas || wantsBuyMapas));
+
+    if (shouldHandleMapasGate) {
+      if (!mapasElig.hasDeliveredLibro) {
+        // Hard block: NEVER reveal S/6, S/12 or private Mapas images to non-buyers, undelivered orders, or chats with pending access issues!
+        if (mentionsOtherNumber) {
+          updateChatCrm(chat.jid, { needsHuman: true, addTag: 'Revisar compra otro número' });
+          this.emit('chats-updated');
+          this.emit('log', {
+            level: 'warn',
+            text: `"${chat.name}" indica que compró el libro con otro número: escalado a revisión de Aula Prime antes de mostrar Mapas.`
+          });
+          this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.OTHER_NUMBER_REVIEW], {
+            senderLabel: 'Revisión compra otro número',
+            duringSleep: schedule.isSleepWindow
+          });
+          return;
+        }
+        this.emit('log', {
+          level: 'info',
+          text: `Bloqueo de servidor Mapas Mentales en "${chat.name}" (aún no compró/recibió el libro o tiene acceso pendiente).`
+        });
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.NOT_ELIGIBLE], {
+          senderLabel: 'Bloqueo promoción privada',
+          duringSleep: schedule.isSleepWindow
+        });
+        return;
+      }
+      if (mapasElig.alreadyBoughtMapas) {
+        if (wantsResendMapasLink && mapasElig.mapasOrder?.paymentStatus === 'CONFIRMADO') {
+          this.deliverConfirmedOrder(mapasElig.mapasOrder, { isResend: true }).catch(() => {});
+          return;
+        }
+        this.enqueueFixedReplies(
+          chat.jid,
+          remoteJid,
+          ['Ya tienes tu compra confirmada de *Mapas Mentales de Inglés Visual*. Si necesitas que te reenvíe el enlace de los mapas, escríbeme *ACCESO* o pídeme el enlace de los mapas.'],
+          { senderLabel: 'Pedido Mapas existente', duringSleep: schedule.isSleepWindow }
+        );
+        return;
+      }
+      if (wantsDeclineMapas) {
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.DECLINE], {
+          senderLabel: 'Cierre cordial Mapas',
+          duringSleep: schedule.isSleepWindow
+        });
+        return;
+      }
+      if (wantsSampleMapas && !wantsBuyMapas) {
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION], {
+          senderLabel: 'Muestra privada Mapas',
+          duringSleep: schedule.isSleepWindow,
+          mediaFiles: [MAPAS_SAMPLE_MEDIA_FILE],
+          mediaFile: MAPAS_SAMPLE_MEDIA_FILE,
+          mediaId: MAPAS_SAMPLE_MEDIA_ID
+        });
+        return;
+      }
+      if (wantsBuyMapas) {
+        const created = createOrReuseOpenOrder({
+          jid: chat.jid,
+          chatName: chat.name,
+          phone: chat.phone,
+          sku: 'MAPAS_CAPI',
+          paymentMethod: 'yape',
+          config
+        });
+        this.emit('orders-updated');
+        if (!created.ok) {
+          this.enqueueFixedReplies(chat.jid, remoteJid, [created.message || FIXED_MAPAS_MESSAGES.NOT_ELIGIBLE], {
+            senderLabel: 'Mapas Mentales',
+            duringSleep: schedule.isSleepWindow
+          });
+          return;
+        }
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.PAYMENT_YAPE], {
+          senderLabel: `Orden ${created.order.code} (Mapas S/6)`,
+          duringSleep: schedule.isSleepWindow
+        });
+        return;
+      }
+      // Verified buyer asks about Mapas generally -> send promo image ONCE, or text reminder if already sent
+      if (!mapasElig.mapasResourceReady) {
+        this.enqueueFixedReplies(
+          chat.jid,
+          remoteJid,
+          ['Los Mapas Mentales de Inglés Visual están en preparación para tu acceso privado. Aula Prime te avisará en cuanto quede listo.'],
+          { senderLabel: 'Mapas Mentales', duringSleep: schedule.isSleepWindow }
+        );
+        return;
+      }
+      if (!mapasElig.mapsOfferAlreadySent) {
+        if (mapasElig.libroOrder?.id) {
+          markOrderMapsOfferSent(mapasElig.libroOrder.id);
+          this.emit('orders-updated');
+        }
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.OFFER_CAPTION], {
+          senderLabel: 'Oferta privada Mapas S/6',
+          duringSleep: schedule.isSleepWindow,
+          mediaFiles: [MAPAS_PROMO_MEDIA_FILE],
+          mediaFile: MAPAS_PROMO_MEDIA_FILE,
+          mediaId: MAPAS_PROMO_MEDIA_ID
+        });
+      } else {
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.OFFER_CAPTION], {
+          senderLabel: 'Oferta privada Mapas S/6',
+          duringSleep: schedule.isSleepWindow
+        });
+      }
+      return;
+    }
+
+    // 1. Evaluate Sendy Pro / ManyChat Keyword Rules & Interactive Menus
+    const kwMatch = evaluateKeywordRules({
+      config,
+      incomingText: combinedText,
+      chat,
+      scheduleActive: schedule.shouldRunKeywords
+    });
+
+    if (kwMatch) {
+      if (kwMatch.type === 'menu_option') {
+        updateChatCrm(chat.jid, { pendingMenuRuleId: '', pendingMenuAt: 0 });
+        this.emit('chats-updated');
+        this.emit('log', {
+          level: 'info',
+          text: `Opción de menú "${kwMatch.option.key}" activada para "${chat.name}".`
+        });
+        if (kwMatch.replyMessages.length > 0) {
+          this.enqueueFixedReplies(chat.jid, remoteJid, kwMatch.replyMessages, {
+            senderLabel: `Menú · ${kwMatch.option.label || kwMatch.option.key}`,
+            duringSleep: schedule.isSleepWindow
+          });
+          return;
+        }
+      } else if (kwMatch.type === 'rule') {
+        const rule = kwMatch.rule;
+
+        // If customer combined a first greeting/interest with a CONCRETE book question,
+        // let Gemini answer the doubt AND attach the sales image in the same turn!
+        if (rule.id === 'kw_capi_ventas' && hasConcreteBookDoubt(combinedText) && schedule.shouldReplyAi) {
+          const aiCreds = resolveAiSettings(config);
+          if (aiCreds.apiKey) {
+            this.emit('log', {
+              level: 'info',
+              text: `Saludo + duda concreta detectada en "${chat.name}": enviando imagen [${rule.mediaId || 'CAPI_VENTAS'}] + respuesta personalizada IA.`
+            });
+            this.enqueueAiReply(chat.jid, remoteJid, combinedText, senderName || chat.name, {
+              isSleepMode: schedule.isSleepWindow,
+              keywordGuide:
+                'Este es el primer contacto de interés del cliente y trae una duda concreta. Responde primero su duda con total precisión usando el índice verificado del libro, e incluye brevemente los datos clave de la oferta (435 páginas PDF, 12 tiempos verbales, 200 tarjetas de regalo, *S/10*, *Yape al 934 468 688*). La imagen CAPI_VENTAS se adjuntará automáticamente a tu mensaje.',
+              forceSendImage: rule.mediaFile || rule.mediaId || 'CAPI_VENTAS',
+              markRuleId: rule.id
+            });
+            return;
+          }
+        }
+
+        const crmPatch = {};
+        if (rule.tag) crmPatch.addTag = rule.tag;
+        if (rule.stage && (STAGE_ORDER[rule.stage] || 0) >= (STAGE_ORDER[chat.crm?.stage] || 0)) {
+          crmPatch.stage = rule.stage;
+        }
+        if (rule.pauseAndHandoff) {
+          crmPatch.needsHuman = true;
+          setChatAiPaused(chat.jid, true);
+        }
+        if (rule.sendOncePerChat) {
+          crmPatch.addSentRuleId = rule.id;
+        }
+        if (rule.actionType === 'menu') {
+          crmPatch.pendingMenuRuleId = rule.id;
+          crmPatch.pendingMenuAt = Date.now();
+        }
+        if (Object.keys(crmPatch).length) {
+          updateChatCrm(chat.jid, crmPatch);
+          this.emit('chats-updated');
+        }
+
+        if ((rule.actionType === 'exact' || rule.actionType === 'menu') && (kwMatch.replyMessages.length > 0 || kwMatch.mediaFile || (kwMatch.mediaFiles && kwMatch.mediaFiles.length > 0))) {
+          // Enforce hard server gate on private Mapas images even on manual keyword rules!
+          const allowedFiles = (kwMatch.mediaFiles?.length ? kwMatch.mediaFiles : (kwMatch.mediaFile ? [kwMatch.mediaFile] : []))
+            .filter((f) => {
+              const id = String(f).replace(/\.[^.]+$/, '').toUpperCase();
+              return !PRIVATE_MEDIA_IDS.has(id) || mapasElig.eligible;
+            });
+
+          // If rule is payment info ("yape" / "pagar"), ensure an open LIBRO_CAPI order exists before receipt arrives
+          if (rule.id === 'kw_yape' && !mapasElig.hasPaidLibro) {
+            createOrReuseOpenOrder({ jid: chat.jid, chatName: chat.name, phone: chat.phone, sku: 'LIBRO_CAPI', paymentMethod: 'yape', config });
+            this.emit('orders-updated');
+          }
+
+          this.emit('log', {
+            level: 'info',
+            text: `Regla "${rule.name}"${allowedFiles.length ? ` + ${allowedFiles.length} imagen(es)` : ''} disparada por "${kwMatch.matchedKeyword}" en "${chat.name}".`
+          });
+          this.enqueueFixedReplies(chat.jid, remoteJid, kwMatch.replyMessages.length ? kwMatch.replyMessages : [''], {
+            senderLabel: rule.name,
+            duringSleep: schedule.isSleepWindow,
+            mediaFile: allowedFiles[0] || '',
+            mediaFiles: allowedFiles,
+            mediaId: kwMatch.mediaId || ''
+          });
+          return;
+        }
+
+        if (rule.actionType === 'ai_guide') {
+          if (schedule.shouldReplyAi || rule.when === 'always') {
+            const aiCreds = resolveAiSettings(config);
+            if (!aiCreds.apiKey) {
+              this.emit('log', { level: 'warn', text: `Falta clave API para responder regla IA "${rule.name}".` });
+              this.emit('typing', { jid: chatKeyJid, isTyping: false });
+              return;
+            }
+            this.enqueueAiReply(chat.jid, remoteJid, combinedText, senderName || chat.name, {
+              isSleepMode: schedule.isSleepWindow,
+              keywordGuide: rule.response,
+              alreadySentCard
+            });
+            return;
+          }
+        }
+      }
+    }
+
+    // 2. Enforce Sleep / Schedule gate for general AI responses
+    if (!schedule.shouldReplyAi) {
+      this.emit('typing', { jid: chatKeyJid, isTyping: false });
+      this.emit('log', {
+        level: 'info',
+        text: `Mensaje de "${chat.name}" recibido fuera de horario (${schedule.shortLabel}). Sin respuesta automática.`
+      });
+      return;
+    }
+
+    const aiCreds = resolveAiSettings(config);
+    if (!aiCreds.apiKey) {
+      this.emit('typing', { jid: chatKeyJid, isTyping: false });
+      this.emit('log', {
+        level: 'warn',
+        text: `Mensaje de "${chat.name}" recibido, pero falta configurar tu API Key (${aiCreds.provider === 'gemini' ? 'Google Gemini' : 'OpenAI'}).`
+      });
+      return;
+    }
+
+    this.enqueueAiReply(chat.jid, remoteJid, combinedText, senderName || chat.name, {
+      isSleepMode: schedule.isSleepWindow,
+      keywordGuide: '',
+      alreadySentCard
+    });
+  }
+
+  async tryGetGroupSubject(jid) {
+    if (!this.sock || !jid.endsWith('@g.us')) return '';
+    const cached = this.contactsMap.get(jid);
+    if (cached) return cached;
+    try {
+      const meta = await this.sock.groupMetadata(jid);
+      if (meta?.subject) {
+        this.contactsMap.set(jid, meta.subject);
+        return meta.subject;
+      }
+    } catch {
+      // ignore
+    }
+    return '';
+  }
+
+  enqueueFixedReplies(chatKeyJid, replyToJid, messages = [], opts = {}) {
+    const prev = this.chatLocks.get(chatKeyJid) || Promise.resolve();
+    const task = prev
+      .catch(() => {})
+      .then(async () => {
+        if (!this.sock || this.status !== 'connected') return;
+        const rawMediaList = Array.isArray(opts.mediaFiles) && opts.mediaFiles.length
+          ? opts.mediaFiles
+          : (opts.mediaFile ? [opts.mediaFile] : []);
+        const resolvedMediaList = rawMediaList
+          .map((f) => {
+            const abs = resolveMediaFilePath(f);
+            if (!abs) return null;
+            const bn = path.basename(abs);
+            return { abs, file: bn, id: bn.replace(/\.[^.]+$/, ''), url: `/media/${encodeURIComponent(bn)}` };
+          })
+          .filter(Boolean);
+
+        const list = Array.isArray(messages) && messages.length ? messages : (resolvedMediaList.length ? [''] : []);
+
+        // 1. Send text bubbles (attaching first image as caption on bubble 0 if present)
+        for (let i = 0; i < list.length; i++) {
+          const replyText = String(list[i] || '').trim();
+          const firstImg = i === 0 ? resolvedMediaList[0] : null;
+          if (!replyText && !firstImg) continue;
+
+          if (i > 0) {
+            try {
+              await this.sock.sendPresenceUpdate('composing', replyToJid);
+            } catch {
+              // optional
+            }
+            await sleep(1100);
+          }
+
+          let sent = null;
+          let storedMediaUrl = '';
+          let storedMediaId = '';
+          if (firstImg) {
+            try {
+              const imgBuffer = fs.readFileSync(firstImg.abs);
+              sent = await this.sock.sendMessage(replyToJid, {
+                image: imgBuffer,
+                mimetype: getImageMimeType(firstImg.abs),
+                caption: replyText || undefined
+              });
+              storedMediaUrl = firstImg.url;
+              storedMediaId = opts.mediaId || firstImg.id;
+            } catch (imgErr) {
+              console.error('Error enviando imagen en WhatsApp:', imgErr.message);
+              this.emit('log', {
+                level: 'warn',
+                text: `No se pudo enviar la imagen "${firstImg.id}" (${imgErr.message}). Enviando texto de respaldo.`
+              });
+              if (replyText) {
+                sent = await this.sock.sendMessage(replyToJid, { text: replyText });
+              }
+            }
+          } else {
+            sent = await this.sock.sendMessage(replyToJid, { text: replyText });
+          }
+
+          if (!sent && !replyText && !storedMediaUrl) continue;
+          const sentId = sent?.key?.id || `kw_${Date.now()}_${i}`;
+          this.trackSentId(this.botSentIds, sentId);
+          const { message, chat } = appendMessage(chatKeyJid, {
+            id: sentId,
+            fromMe: true,
+            isAi: true,
+            duringSleep: Boolean(opts.duringSleep),
+            senderName: opts.senderLabel || 'Regla automática',
+            text: replyText,
+            mediaUrl: storedMediaUrl,
+            mediaId: storedMediaId,
+            timestamp: Date.now(),
+            status: 'sent'
+          });
+          if (message) {
+            this.emit('message', { jid: chat.jid, message, chat });
+            this.emit('chats-updated');
+          }
+        }
+
+        // 2. Send any additional sample images in sequence (e.g. CAPI_P048, CAPI_P059 after CAPI_CONTENIDO)
+        for (let j = 1; j < resolvedMediaList.length; j++) {
+          const extra = resolvedMediaList[j];
+          await sleep(1100);
+          try {
+            const imgBuffer = fs.readFileSync(extra.abs);
+            const sent = await this.sock.sendMessage(replyToJid, {
+              image: imgBuffer,
+              mimetype: getImageMimeType(extra.abs)
+            });
+            const sentId = sent?.key?.id || `kw_img_${Date.now()}_${j}`;
+            this.trackSentId(this.botSentIds, sentId);
+            const { message, chat } = appendMessage(chatKeyJid, {
+              id: sentId,
+              fromMe: true,
+              isAi: true,
+              duringSleep: Boolean(opts.duringSleep),
+              senderName: opts.senderLabel || 'Muestra del libro',
+              text: '',
+              mediaUrl: extra.url,
+              mediaId: extra.id,
+              timestamp: Date.now(),
+              status: 'sent'
+            });
+            if (message) {
+              this.emit('message', { jid: chat.jid, message, chat });
+              this.emit('chats-updated');
+            }
+          } catch (extraErr) {
+            console.error(`Error enviando imagen adicional ${extra.id}:`, extraErr.message);
+          }
+        }
+
+        try {
+          await this.sock.sendPresenceUpdate('paused', replyToJid);
+        } catch {
+          // optional
+        }
+        this.emit('typing', { jid: chatKeyJid, isTyping: false });
+      });
+    this.chatLocks.set(chatKeyJid, task);
+  }
+
+  enqueueAiReply(chatKeyJid, replyToJid, incomingText, senderName, runtimeOpts = {}) {
+    const prev = this.chatLocks.get(chatKeyJid) || Promise.resolve();
+    const task = prev
+      .catch(() => {})
+      .then(() => this.processAiReply(chatKeyJid, replyToJid, incomingText, senderName, runtimeOpts));
+    this.chatLocks.set(chatKeyJid, task);
+  }
+
+  async processAiReply(chatKeyJid, replyToJid, incomingText, senderName, runtimeOpts = {}) {
+    const config = loadConfig();
+    const chat = getChatByJid(chatKeyJid);
+    const aiCreds = resolveAiSettings(config);
+    if (!chat || !config.botEnabled || chat.aiPaused || !aiCreds.apiKey) return;
+    if (!this.sock || this.status !== 'connected') return;
+
+    this.emit('typing', { jid: chatKeyJid, isTyping: true });
+
+    try {
+      try {
+        await this.sock.sendPresenceUpdate('composing', replyToJid);
+      } catch {
+        // optional
+      }
+
+      const freshConfig = loadConfig();
+      const freshChat = getChatByJid(chatKeyJid);
+      if (!freshConfig.botEnabled || freshChat?.aiPaused) {
+        return;
+      }
+
+      const mapasElig = canAccessMapasOffer(chatKeyJid, freshConfig);
+      // Stage-gated media list: exclude private Mapas images unless verified buyer!
+      const availableMedia = listMediaFiles().filter(
+        (m) => !PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || mapasElig.eligible
+      );
+      const alreadySentCard =
+        runtimeOpts.alreadySentCard ??
+        (Array.isArray(freshChat.crm?.sentRuleIds) && freshChat.crm.sentRuleIds.includes('kw_capi_ventas'));
+
+      const { replyText, crmMeta, modelUsed, failoverUsed } = await generateAIReply({
+        config: freshConfig,
+        history: freshChat?.messages || [],
+        userMessage: incomingText,
+        senderName,
+        includeCrm: true,
+        isSleepMode: Boolean(runtimeOpts.isSleepMode),
+        keywordGuide: runtimeOpts.keywordGuide || '',
+        availableMedia,
+        alreadySentCard,
+        mapasEligible: mapasElig.eligible
+      });
+
+      if (failoverUsed) {
+        this.emit('log', {
+          level: 'info',
+          text: `Respaldo automático activado para "${freshChat?.name}": respondió ${modelUsed}.`
+        });
+      }
+
+      // Create/reuse open order if AI detected explicit purchase intent
+      if (crmMeta?.orderIntent === 'LIBRO_CAPI' && !mapasElig.hasPaidLibro) {
+        createOrReuseOpenOrder({ jid: chatKeyJid, chatName: freshChat.name, phone: freshChat.phone, sku: 'LIBRO_CAPI', config: freshConfig });
+        this.emit('orders-updated');
+      } else if (crmMeta?.orderIntent === 'MAPAS_CAPI' && mapasElig.eligible) {
+        createOrReuseOpenOrder({ jid: chatKeyJid, chatName: freshChat.name, phone: freshChat.phone, sku: 'MAPAS_CAPI', config: freshConfig });
+        this.emit('orders-updated');
+      }
+
+      // Resolve requested image(s) with hard server gate on PRIVATE_MEDIA_IDS
+      const reqIds = [
+        ...(runtimeOpts.forceSendImage ? [runtimeOpts.forceSendImage] : []),
+        ...(Array.isArray(crmMeta?.sendImages) ? crmMeta.sendImages : (crmMeta?.sendImage ? [crmMeta.sendImage] : []))
+      ];
+      const resolvedList = [...new Set(reqIds)]
+        .map((id) => resolveMediaByIdOrFile(id))
+        .filter((m) => m && (!PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || mapasElig.eligible));
+
+      const primaryMedia = resolvedList[0] || null;
+
+      let sent = null;
+      let storedMediaUrl = '';
+      let storedMediaId = '';
+      if (primaryMedia) {
+        try {
+          const imgBuffer = fs.readFileSync(primaryMedia.absPath);
+          sent = await this.sock.sendMessage(replyToJid, {
+            image: imgBuffer,
+            mimetype: getImageMimeType(primaryMedia.absPath),
+            caption: replyText || undefined
+          });
+          storedMediaUrl = primaryMedia.url;
+          storedMediaId = primaryMedia.id;
+          this.emit('log', {
+            level: 'info',
+            text: `Imagen [${primaryMedia.id}]${resolvedList.length > 1 ? ` (+${resolvedList.length - 1})` : ''} + respuesta IA enviada a "${freshChat?.name}" (${modelUsed}).`
+          });
+        } catch (imgErr) {
+          console.error('Error enviando imagen con respuesta IA:', imgErr.message);
+          this.emit('log', {
+            level: 'warn',
+            text: `No se pudo adjuntar imagen [${primaryMedia.id}] (${imgErr.message}), enviando solo texto.`
+          });
+          sent = await this.sock.sendMessage(replyToJid, { text: replyText });
+        }
+      } else {
+        sent = await this.sock.sendMessage(replyToJid, { text: replyText });
+      }
+
+      const sentId = sent?.key?.id || `ai_${Date.now()}`;
+      this.trackSentId(this.botSentIds, sentId);
+
+      const { message, chat: updatedChat } = appendMessage(chatKeyJid, {
+        id: sentId,
+        fromMe: true,
+        isAi: true,
+        duringSleep: Boolean(runtimeOpts.isSleepMode),
+        senderName: freshConfig.assistantName || 'Agente Comercial',
+        text: replyText,
+        mediaUrl: storedMediaUrl,
+        mediaId: storedMediaId,
+        timestamp: Date.now(),
+        status: 'sent'
+      });
+
+      // Send any additional sample images requested by AI (e.g. CAPI_P048, CAPI_P059)
+      for (let j = 1; j < resolvedList.length; j++) {
+        const extra = resolvedList[j];
+        await sleep(1100);
+        try {
+          const buf = fs.readFileSync(extra.absPath);
+          const extraSent = await this.sock.sendMessage(replyToJid, {
+            image: buf,
+            mimetype: getImageMimeType(extra.absPath)
+          });
+          const extraId = extraSent?.key?.id || `ai_img_${Date.now()}_${j}`;
+          this.trackSentId(this.botSentIds, extraId);
+          const { message: extraMsg, chat: extraChat } = appendMessage(chatKeyJid, {
+            id: extraId,
+            fromMe: true,
+            isAi: true,
+            duringSleep: Boolean(runtimeOpts.isSleepMode),
+            senderName: 'Muestra del libro',
+            text: '',
+            mediaUrl: extra.url,
+            mediaId: extra.id,
+            timestamp: Date.now(),
+            status: 'sent'
+          });
+          if (extraMsg) {
+            this.emit('message', { jid: extraChat.jid, message: extraMsg, chat: extraChat });
+          }
+        } catch (exErr) {
+          console.error(`Error enviando muestra adicional ${extra.id}:`, exErr.message);
+        }
+      }
+
+      // Apply automatic AI CRM qualification
+      const crmPatch = {};
+      if (storedMediaId && (runtimeOpts.markRuleId || storedMediaId.toUpperCase() === 'CAPI_VENTAS')) {
+        crmPatch.addSentRuleId = runtimeOpts.markRuleId || 'kw_capi_ventas';
+      }
+      if (crmMeta && updatedChat && !updatedChat.isGroup) {
+        if (crmMeta.stage && (STAGE_ORDER[crmMeta.stage] ?? 0) > (STAGE_ORDER[updatedChat.crm?.stage] ?? 0)) {
+          crmPatch.stage = crmMeta.stage;
+        }
+        if (typeof crmMeta.intentScore === 'number') {
+          crmPatch.intentScore = Math.max(crmMeta.intentScore, updatedChat.crm?.intentScore || 0);
+          crmPatch.intentLabel =
+            crmPatch.intentScore >= 75
+              ? 'Muy interesado'
+              : crmPatch.intentScore >= 45
+                ? 'Interesado'
+                : 'Curioso';
+        }
+        if (crmMeta.isSuspectBuyer) {
+          crmPatch.isSuspectBuyer = true;
+        }
+        if (crmMeta.interest) {
+          crmPatch.interest = crmMeta.interest;
+        }
+        if (crmMeta.objection) {
+          crmPatch.objection = crmMeta.objection;
+        }
+        if (crmMeta.hot) {
+          crmPatch.addTag = 'Alto interés';
+        }
+        if (crmMeta.needsHuman) {
+          crmPatch.needsHuman = true;
+          this.emit('log', {
+            level: 'warn',
+            text: `"${updatedChat.name}" requiere atención de un asesor humano o está listo para pagar.`
+          });
+        }
+      }
+      if (updatedChat && Object.keys(crmPatch).length) {
+        updateChatCrm(updatedChat.jid, crmPatch);
+      }
+
+      if (message) {
+        this.emit('message', { jid: updatedChat.jid, message, chat: updatedChat });
+        this.emit('chats-updated');
+      }
+    } catch (err) {
+      console.error('Error generando o enviando respuesta IA:', err.message);
+      this.emit('log', {
+        level: 'error',
+        text: `Error de IA al responder a "${chat.name}": ${err.message}`
+      });
+    } finally {
+      this.emit('typing', { jid: chatKeyJid, isTyping: false });
+      try {
+        if (this.sock && this.status === 'connected') {
+          await this.sock.sendPresenceUpdate('paused', replyToJid);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  async checkAutoFollowUps() {
+    if (!this.sock || this.status !== 'connected') return;
+    const config = loadConfig();
+    const followUp = config.salesPlaybook?.autoFollowUp;
+    if (!config.botEnabled || !followUp?.enabled || !followUp.message?.trim()) return;
+
+    const delayMs = Math.max(5, Number(followUp.delayMinutes) || 120) * 60 * 1000;
+    const now = Date.now();
+    const chats = Object.values(loadChats());
+
+    for (const chat of chats) {
+      if (chat.isGroup || chat.aiPaused) continue;
+      const crm = chat.crm || {};
+      if (crm.stage !== 'interested' && crm.stage !== 'quoted') continue;
+      if (crm.followUpSentAt > 0) continue; // Only 1 gentle follow-up per silence cycle
+      if (!crm.lastReplyAt || crm.lastReplyAt < crm.lastCustomerMsgAt) continue; // Only follow up when we replied last
+      if (now - crm.lastReplyAt < delayMs) continue;
+      if (now - crm.lastReplyAt > 48 * 3600 * 1000) continue; // Don't message ancient leads
+
+      try {
+        const firstName = (chat.name || '').split(' ')[0] || 'hola';
+        const text = followUp.message.replaceAll('{nombre}', firstName);
+        const sent = await this.sock.sendMessage(chat.jid, { text });
+        const sentId = sent?.key?.id || `fu_${Date.now()}`;
+        this.trackSentId(this.botSentIds, sentId);
+
+        const { message, chat: updated } = appendMessage(chat.jid, {
+          id: sentId,
+          fromMe: true,
+          isAi: true,
+          senderName: 'Seguimiento Automático',
+          text,
+          timestamp: Date.now(),
+          status: 'sent'
+        });
+        updateChatCrm(chat.jid, { followUpSentAt: Date.now(), addTag: 'Seguimiento enviado' });
+
+        if (message) {
+          this.emit('message', { jid: updated.jid, message, chat: updated });
+          this.emit('chats-updated');
+          this.emit('log', { level: 'info', text: `Seguimiento automático enviado a "${updated.name}".` });
+        }
+      } catch (err) {
+        console.error('Error en seguimiento automático:', err.message);
+      }
+    }
+  }
+
+  async sendManualMessage(jidOrPhone, text) {
+    if (!this.sock || this.status !== 'connected') {
+      throw new Error('WhatsApp no está conectado. Escanea el código QR primero.');
+    }
+
+    const cleanText = String(text || '').trim();
+    if (!cleanText) {
+      throw new Error('El mensaje no puede estar vacío.');
+    }
+
+    let targetJid = String(jidOrPhone || '').trim();
+    if (!targetJid.includes('@')) {
+      const digits = targetJid.replace(/[^\d]/g, '');
+      if (digits.length < 7) {
+        throw new Error('Número de teléfono inválido. Incluye el código de país (ej: 51999888777).');
+      }
+      targetJid = `${digits}@s.whatsapp.net`;
+    }
+
+    const sent = await this.sock.sendMessage(targetJid, { text: cleanText });
+    const sentId = sent?.key?.id || `ui_${Date.now()}`;
+    this.trackSentId(this.uiSentIds, sentId);
+
+    const { chat, message } = appendMessage(targetJid, {
+      id: sentId,
+      fromMe: true,
+      isAi: false,
+      senderName: 'Tú',
+      text: cleanText,
+      timestamp: Date.now(),
+      status: 'sent'
+    });
+
+    if (message) {
+      this.emit('message', { jid: chat.jid, message, chat });
+      this.emit('chats-updated');
+    }
+
+    return { chat, message };
+  }
+
+  async deliverConfirmedOrder(order, { isResend = false } = {}) {
+    if (!order || order.paymentStatus !== 'CONFIRMADO') {
+      throw new Error('La orden debe tener pago CONFIRMADO antes de entregar.');
+    }
+    const config = loadConfig();
+    const pd = config.privateDelivery || {};
+    const accessLink =
+      order.sku === 'MAPAS_CAPI'
+        ? String(pd.mapasLink || '').trim()
+        : String(pd.libroLink || pd.deliveryLink || '').trim();
+
+    if (!accessLink) {
+      markOrderDeliveryError(order.id, `Falta configurar el enlace privado para ${order.sku}.`);
+      this.emit('orders-updated');
+      if (this.sock && this.status === 'connected') {
+        await this.sendManualMessage(
+          order.jid,
+          'Tu pago está confirmado. Aula Prime está revisando el envío de tu material por este chat.'
+        ).catch(() => {});
+      }
+      throw new Error(`Falta configurar el enlace privado de entrega para ${order.sku}. El pago quedó conservado como CONFIRMADO.`);
+    }
+
+    const deliveryText = buildDeliveryMessage(order.sku, accessLink);
+    try {
+      const { chat, message } = await this.sendManualMessage(order.jid, deliveryText);
+      const updated = markOrderDeliverySent(order.id, message?.id || '', isResend);
+      updateChatCrm(order.jid, {
+        stage: 'won',
+        estimatedValue: (order.amountCents || 1000) / 100,
+        needsHuman: false,
+        addTag: order.sku === 'MAPAS_CAPI' ? 'Mapas entregados' : 'Libro pagado'
+      });
+      setChatAiPaused(order.jid, false);
+      this.emit('orders-updated');
+      this.emit('chats-updated');
+      this.emit('log', {
+        level: 'success',
+        text: `${isResend ? 'Reenvío' : 'Entrega'} de ${order.code} (${order.sku}) enviada a "${chat?.name || order.chatName}".`
+      });
+      return { ok: true, order: updated, chat, message };
+    } catch (err) {
+      markOrderDeliveryError(order.id, err.message);
+      this.emit('orders-updated');
+      throw err;
+    }
+  }
+
+  async sendPrivateMapasOffer(chatJid, libroOrderId, { force = false } = {}) {
+    const config = loadConfig();
+    const elig = canAccessMapasOffer(chatJid, config);
+    if (!elig.eligible) {
+      throw new Error('Este cliente aún no cumple la condición de libro pagado y entregado sin problemas de acceso (o falta configurar el enlace de Mapas).');
+    }
+    if (elig.alreadyBoughtMapas) {
+      return { ok: true, alreadyBought: true };
+    }
+    if (elig.mapsOfferAlreadySent && !force) {
+      return { ok: true, alreadySent: true };
+    }
+    const targetOrderId = libroOrderId || elig.libroOrder?.id;
+    const chat = getChatByJid(chatJid);
+    const replyToJid = chat?.jid || chatJid;
+    this.enqueueFixedReplies(chatJid, replyToJid, [FIXED_MAPAS_MESSAGES.OFFER_CAPTION], {
+      senderLabel: 'Promoción privada Mapas S/6',
+      duringSleep: false,
+      mediaFiles: [MAPAS_PROMO_MEDIA_FILE],
+      mediaFile: MAPAS_PROMO_MEDIA_FILE,
+      mediaId: MAPAS_PROMO_MEDIA_ID
+    });
+    if (targetOrderId) markOrderMapsOfferSent(targetOrderId);
+    this.emit('orders-updated');
+    this.emit('log', {
+      level: 'success',
+      text: `Promoción privada de Mapas Mentales (S/6) enviada con ${MAPAS_PROMO_MEDIA_FILE} a "${chat?.name || chatJid}".`
+    });
+    return { ok: true };
+  }
+}

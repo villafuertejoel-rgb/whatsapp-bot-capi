@@ -1,0 +1,963 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { DATA_DIR } from './storage.js';
+
+export const ORDERS_PATH = path.join(DATA_DIR, 'orders.json');
+export const RECEIPTS_DIR = path.join(DATA_DIR, 'receipts');
+
+export const MAPAS_PROMO_MEDIA_FILE = 'Profesor_Capi_Mapas_Promo_Compradores.png';
+export const MAPAS_PROMO_MEDIA_ID = 'Profesor_Capi_Mapas_Promo_Compradores';
+export const MAPAS_SAMPLE_MEDIA_FILE = 'CAPI_MAPAS_MUESTRA.jpg';
+export const MAPAS_SAMPLE_MEDIA_ID = 'CAPI_MAPAS_MUESTRA';
+
+export const PRIVATE_MEDIA_IDS = new Set([
+  'PROFESOR_CAPI_MAPAS_PROMO_COMPRADORES',
+  'CAPI_MAPAS_OFERTA',
+  'CAPI_MAPAS_MUESTRA',
+  'MUESTRA_MAPAS_P110_PREPOSICIONES'
+]);
+
+export const SKUS = {
+  LIBRO_CAPI: {
+    sku: 'LIBRO_CAPI',
+    name: 'Apuntes de Inglés del Profesor Capi + 200 tarjetas',
+    shortName: 'Libro + 200 tarjetas',
+    amountCents: 1000,
+    currency: 'PEN',
+    deliveryKey: 'libroLink',
+    requiresVerifiedBook: false
+  },
+  MAPAS_CAPI: {
+    sku: 'MAPAS_CAPI',
+    name: 'Mapas Mentales de Inglés Visual (301 págs)',
+    shortName: 'Mapas Mentales (Promo)',
+    amountCents: 600,
+    originalAmountCents: 1200,
+    currency: 'PEN',
+    deliveryKey: 'mapasLink',
+    requiresVerifiedBook: true
+  }
+};
+
+export const FIXED_RECEIPT_MESSAGES = {
+  LEGIBLE: 'Gracias, recibí tu captura. Estoy verificando el abono. Cuando esté confirmado, recibirás tu material digital por aquí.',
+  LEGIBLE_MAPAS:
+    '📸 Gracias, recibí tu comprobante. Estamos verificando el abono de tu compra de mapas. Cuando esté confirmado, recibirás el material por este chat.',
+  SIN_CAPTURA: 'Gracias. ¿Puedes enviarme el comprobante por este chat para que podamos verificar el abono?',
+  BORROSA: '¿Puedes enviarme una captura más clara donde se vea el monto, la fecha y el número de operación, si aparece?',
+  NO_ES_PAGO: 'Recibí tu imagen. Si es por una compra, envíame el comprobante donde se vea el monto y la fecha de la operación.',
+  REVISION: 'Tu comprobante quedó en revisión. Aula Prime verificará los datos de la operación antes de completar la entrega.',
+  PENDIENTE_TRANSITO: 'Todavía estamos verificando la transferencia. Te enviaré el material cuando el abono figure confirmado.',
+  DOS_ORDENES: '¿A qué pedido corresponde esta captura? Puedes indicarme el producto o el código del pedido.'
+};
+
+export const FIXED_MAPAS_MESSAGES = {
+  NOT_ELIGIBLE:
+    'Los Mapas Mentales de Inglés son un segundo material reservado para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro?',
+  OTHER_NUMBER_REVIEW:
+    'Entiendo. Como los Mapas Mentales de Inglés son exclusivos para quienes ya compraron y recibieron el libro, voy a pedir al equipo de *Aula Prime* que revise tu compra realizada con otro número antes de habilitarte la promoción. Si deseas, indícanos el número con el que realizaste la compra para agilizar la verificación.',
+  OFFER_CAPTION: [
+    '🧠 *Mapas Mentales de Inglés por S/6, solo para quienes ya compraron el libro.*',
+    '',
+    'Son *301 páginas en PDF* para repasar gramática, tiempos verbales y vocabulario con esquemas y ejemplos.',
+    '',
+    '💰 *Precio para compradores del libro: S/6*',
+    'Precio anterior: S/12.',
+    '',
+    '¿Quieres ver una muestra o comprarlos por separado?'
+  ].join('\n'),
+  SAMPLE_CAPTION: [
+    '📚 Aquí puedes ver una página real de los *Mapas Mentales de Inglés*. Este ejemplo muestra cómo usar *in*, *on* y *at* para hablar del tiempo.',
+    '',
+    '¿Te gustaría comprar el PDF completo por S/6?'
+  ].join('\n'),
+  PAYMENT_YAPE: [
+    '🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.',
+    '',
+    '📲 Yapea al *934 468 688* y envíame el comprobante por este chat.',
+    '',
+    'Cuando confirmemos el abono, te enviaré el PDF de los mapas.'
+  ].join('\n'),
+  DECLINE: '😊 ¡Gracias por tu compra del libro! Si necesitas ayuda para acceder a tus archivos, escríbeme por aquí.'
+};
+
+export function buildDeliveryMessage(sku, accessLink) {
+  const link = String(accessLink || '').trim();
+  if (sku === 'MAPAS_CAPI') {
+    return [
+      '✅ *¡Pago confirmado! Gracias por tu compra.*',
+      '',
+      'Aquí tienes tus *Mapas Mentales de Inglés Visual* 🧠📚',
+      '',
+      '📥 *Abre o descarga tu PDF aquí:*',
+      link,
+      '',
+      'Puedes elegir un tema del libro y usar su mapa para repasarlo visualmente. Si tienes problemas para abrir el archivo, escríbeme *ACCESO* y te ayudaré.'
+    ].join('\n');
+  }
+  return [
+    '✅ *Pago confirmado. ¡Gracias por comprar en Aula Prime!*',
+    '',
+    'Aquí tienes tus *Apuntes de Inglés del Profesor Capi* (435 páginas) y las *200 tarjetas de regalo*.',
+    '',
+    '📥 *Abre o descarga tus dos PDF aquí:*',
+    link,
+    '',
+    'Si te aparece algún problema al abrir los archivos, escríbeme *ACCESO*.'
+  ].join('\n');
+}
+
+export function ensureReceiptsDir() {
+  if (!fs.existsSync(RECEIPTS_DIR)) {
+    fs.mkdirSync(RECEIPTS_DIR, { recursive: true });
+  }
+}
+
+export function resolveReceiptImagePath(file = '') {
+  const clean = path.basename(String(file || '').trim());
+  if (!clean || clean === '.' || clean === '..') return '';
+  const full = path.join(RECEIPTS_DIR, clean);
+  return fs.existsSync(full) ? full : '';
+}
+
+function maskPhone(phone = '', jid = '') {
+  const digits = String(phone || jid || '').replace(/[^\d]/g, '');
+  if (digits.length >= 6) {
+    return `*** *** ${digits.slice(-4)}`;
+  }
+  return phone || 'Cliente';
+}
+
+function emptyStore() {
+  return {
+    seq: 1000,
+    orders: [],
+    receipts: [],
+    movements: [],
+    auditLog: []
+  };
+}
+
+let cachedStore = null;
+
+function persistStore(store) {
+  if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = `${ORDERS_PATH}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
+  fs.renameSync(tmp, ORDERS_PATH);
+}
+
+export function loadOrdersStore() {
+  if (cachedStore) return cachedStore;
+  if (fs.existsSync(ORDERS_PATH)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(ORDERS_PATH, 'utf8'));
+      cachedStore = {
+        seq: Number(parsed?.seq) || 1000,
+        orders: Array.isArray(parsed?.orders) ? parsed.orders : [],
+        receipts: Array.isArray(parsed?.receipts) ? parsed.receipts : [],
+        movements: Array.isArray(parsed?.movements) ? parsed.movements : [],
+        auditLog: Array.isArray(parsed?.auditLog) ? parsed.auditLog : []
+      };
+      return cachedStore;
+    } catch {
+      // fall through
+    }
+  }
+  cachedStore = emptyStore();
+  persistStore(cachedStore);
+  return cachedStore;
+}
+
+function pushAudit(store, entry) {
+  store.auditLog.unshift({
+    id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    at: Date.now(),
+    ...entry
+  });
+  if (store.auditLog.length > 500) store.auditLog = store.auditLog.slice(0, 500);
+}
+
+function addOrderTimeline(order, type, label, detail = '') {
+  if (!Array.isArray(order.timeline)) order.timeline = [];
+  order.timeline.push({ at: Date.now(), type, label, detail });
+  order.updatedAt = Date.now();
+}
+
+export function getOrdersByJid(jid) {
+  const store = loadOrdersStore();
+  return store.orders.filter((o) => o.jid === jid).sort((a, b) => b.createdAt - a.createdAt);
+}
+
+export function getOrderById(orderId) {
+  const store = loadOrdersStore();
+  return store.orders.find((o) => o.id === orderId || o.code === orderId) || null;
+}
+
+export function findOpenOrdersByJid(jid) {
+  return getOrdersByJid(jid).filter((o) => o.paymentStatus === 'PENDIENTE' || o.paymentStatus === 'EN_REVISION');
+}
+
+export function canAccessMapasOffer(jid, config = {}) {
+  const orders = getOrdersByJid(jid);
+  const pd = config?.privateDelivery || {};
+  const libroOrders = orders.filter((o) => o.sku === 'LIBRO_CAPI');
+  const paidLibro = libroOrders.find((o) => o.paymentStatus === 'CONFIRMADO') || null;
+  const hasAnyAccessIssue = orders.some((o) => o.paymentStatus === 'CONFIRMADO' && o.hasAccessIssue);
+  const deliveredLibro =
+    libroOrders.find(
+      (o) => o.paymentStatus === 'CONFIRMADO' && o.deliveryStatus === 'ENTREGADO' && !o.hasAccessIssue
+    ) || null;
+
+  const mapasOrders = orders.filter((o) => o.sku === 'MAPAS_CAPI');
+  const paidMapas = mapasOrders.find((o) => o.paymentStatus === 'CONFIRMADO') || null;
+  const openMapas = mapasOrders.find((o) => o.paymentStatus === 'PENDIENTE' || o.paymentStatus === 'EN_REVISION') || null;
+  const mapasResourceReady = Boolean(String(pd.mapasLink || '').trim());
+  const mapsOfferAlreadySent = Boolean(deliveredLibro?.mapsOfferSentAt);
+
+  return {
+    eligible: Boolean(deliveredLibro && !hasAnyAccessIssue && mapasResourceReady),
+    hasPaidLibro: Boolean(paidLibro),
+    hasDeliveredLibro: Boolean(deliveredLibro && !hasAnyAccessIssue),
+    hasAccessIssue: hasAnyAccessIssue,
+    mapasResourceReady,
+    alreadyBoughtMapas: Boolean(paidMapas),
+    mapsOfferAlreadySent,
+    libroOrder: deliveredLibro || paidLibro || libroOrders[0] || null,
+    mapasOrder: paidMapas || openMapas || mapasOrders[0] || null
+  };
+}
+
+export function createOrReuseOpenOrder({ jid, chatName = '', phone = '', sku = 'LIBRO_CAPI', paymentMethod = 'yape', config = {} }) {
+  const skuMeta = SKUS[sku];
+  if (!skuMeta) return { ok: false, error: 'SKU inválido.' };
+
+  if (sku === 'MAPAS_CAPI') {
+    const elig = canAccessMapasOffer(jid, config);
+    if (!elig.hasDeliveredLibro) {
+      return { ok: false, error: 'MAPAS_NOT_ELIGIBLE', message: FIXED_MAPAS_MESSAGES.NOT_ELIGIBLE };
+    }
+    if (!elig.mapasResourceReady) {
+      return {
+        ok: false,
+        error: 'MAPAS_RESOURCE_MISSING',
+        message: 'El acceso privado de los Mapas Mentales está en preparación. Aula Prime te avisará en cuanto quede disponible.'
+      };
+    }
+    if (elig.alreadyBoughtMapas) {
+      return { ok: true, reused: true, alreadyPaid: true, order: elig.mapasOrder };
+    }
+  }
+
+  const store = loadOrdersStore();
+  const existing = store.orders.find(
+    (o) => o.jid === jid && o.sku === sku && (o.paymentStatus === 'PENDIENTE' || o.paymentStatus === 'EN_REVISION')
+  );
+  if (existing) {
+    if (chatName) existing.chatName = chatName;
+    if (phone) existing.phoneMasked = maskPhone(phone, jid);
+    existing.updatedAt = Date.now();
+    persistStore(store);
+    return { ok: true, reused: true, order: existing };
+  }
+
+  store.seq = (Number(store.seq) || 1000) + 1;
+  const code = `AP-${store.seq}`;
+  const order = {
+    id: `ord_${Date.now()}_${store.seq}`,
+    code,
+    jid,
+    chatName: chatName || maskPhone(phone, jid),
+    phoneMasked: maskPhone(phone, jid),
+    sku: skuMeta.sku,
+    productName: skuMeta.name,
+    amountCents: skuMeta.amountCents,
+    currency: skuMeta.currency,
+    paymentMethod,
+    paymentStatus: 'PENDIENTE', // PENDIENTE | EN_REVISION | CONFIRMADO | REVERTIDO
+    deliveryStatus: 'SIN_ENVIAR', // SIN_ENVIAR | EN_COLA | ENVIADO | ENTREGADO | ERROR
+    deliveryMsgId: '',
+    confirmedAt: 0,
+    deliveredAt: 0,
+    mapsOfferSentAt: 0,
+    hasAccessIssue: false,
+    receiptIds: [],
+    matchedMovementId: '',
+    reconciledTxRef: '',
+    resendCount: 0,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    timeline: [
+      {
+        at: Date.now(),
+        type: 'order_created',
+        label: `Orden ${code} creada (${skuMeta.shortName})`,
+        detail: `Importe esperado: S/ ${(skuMeta.amountCents / 100).toFixed(2)}`
+      }
+    ]
+  };
+
+  store.orders.unshift(order);
+  pushAudit(store, { type: 'order_created', orderId: order.id, code, sku, amountCents: order.amountCents });
+  persistStore(store);
+  return { ok: true, reused: false, order };
+}
+
+export function parseAmountToCents(importeVisible, monedaVisible) {
+  if (importeVisible === null || importeVisible === undefined) return { cents: null, currencyOk: true };
+  const raw = String(importeVisible).trim();
+  if (!raw) return { cents: null, currencyOk: true };
+
+  const upper = `${raw} ${monedaVisible || ''}`.toUpperCase();
+  const hasUsd = /USD|\$|DOLARES|DÓLARES|EUR|€/.test(upper);
+  const currencyOk = !hasUsd;
+
+  // Match number with . or , decimal separator (e.g. "S/ 10.00", "PEN 6,00", "10.00 PEN", "S/10")
+  const m = raw.match(/(\d+(?:[.,]\d{1,2})?)/);
+  if (!m) return { cents: null, currencyOk };
+  const normalized = m[1].replace(',', '.');
+  const val = Number(normalized);
+  if (!Number.isFinite(val) || val < 0) return { cents: null, currencyOk };
+  return { cents: Math.round(val * 100), currencyOk };
+}
+
+export function registerOfficialMovement({
+  source = 'operador',
+  receiverAccount = '',
+  txRef = '',
+  amountCents = 0,
+  currency = 'PEN',
+  status = 'ABONADO',
+  receivedAt = Date.now(),
+  note = ''
+}) {
+  const store = loadOrdersStore();
+  const cleanRef = String(txRef || '').trim().toUpperCase();
+  const cleanAcc = String(receiverAccount || '').replace(/[^\dA-Za-z]/g, '');
+  const uniqueKey = cleanRef ? `${source}|${cleanAcc}|${cleanRef}` : '';
+
+  if (uniqueKey) {
+    const dup = store.movements.find((m) => m.uniqueKey === uniqueKey);
+    if (dup) {
+      return { ok: false, duplicate: true, movement: dup, error: 'Este movimiento ya fue registrado.' };
+    }
+  }
+
+  const movement = {
+    id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    source,
+    receiverAccount: cleanAcc,
+    txRef: cleanRef,
+    uniqueKey,
+    amountCents: Math.round(Number(amountCents) || 0),
+    currency: String(currency || 'PEN').toUpperCase(),
+    status: status === 'REVERTIDO' ? 'REVERTIDO' : 'ABONADO',
+    receivedAt: Number(receivedAt) || Date.now(),
+    reconciledOrderId: '',
+    note: String(note || '').trim(),
+    createdAt: Date.now()
+  };
+
+  store.movements.unshift(movement);
+  pushAudit(store, {
+    type: 'movement_registered',
+    movementId: movement.id,
+    source,
+    txRef: cleanRef,
+    amountCents: movement.amountCents
+  });
+  persistStore(store);
+  return { ok: true, movement };
+}
+
+export function recordReceiptAndEvaluate({
+  jid,
+  chatName = '',
+  phone = '',
+  msgId = '',
+  imageBuffer = null,
+  mimeType = 'image/jpeg',
+  ocr = {},
+  config = {},
+  allowDestinationSuffixes = []
+}) {
+  ensureReceiptsDir();
+  const store = loadOrdersStore();
+
+  // Save screenshot privately (restricted to operator endpoints)
+  let imageFile = '';
+  if (imageBuffer && Buffer.isBuffer(imageBuffer) && imageBuffer.length > 0) {
+    const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+    imageFile = `rcpt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+    fs.writeFileSync(path.join(RECEIPTS_DIR, imageFile), imageBuffer);
+  }
+
+  const normalizedOcr = {
+    tipo: String(ocr?.tipo || 'indeterminado').toLowerCase(),
+    importe_visible: ocr?.importe_visible ?? null,
+    moneda_visible: ocr?.moneda_visible ?? null,
+    fecha_hora_visible: ocr?.fecha_hora_visible ?? null,
+    referencia_visible: ocr?.referencia_visible ? String(ocr.referencia_visible).trim() : null,
+    destino_ultimos_digitos_visibles: ocr?.destino_ultimos_digitos_visibles
+      ? String(ocr.destino_ultimos_digitos_visibles).trim()
+      : null,
+    entidad_origen_visible: ocr?.entidad_origen_visible ?? null,
+    estado_visible: ocr?.estado_visible ?? null,
+    legibilidad: ['alta', 'parcial', 'baja'].includes(String(ocr?.legibilidad || '').toLowerCase())
+      ? String(ocr.legibilidad).toLowerCase()
+      : 'parcial',
+    campos_ambiguos: Array.isArray(ocr?.campos_ambiguos) ? ocr.campos_ambiguos.map(String) : []
+  };
+
+  const { cents: ocrAmountCents, currencyOk } = parseAmountToCents(
+    normalizedOcr.importe_visible,
+    normalizedOcr.moneda_visible
+  );
+
+  // Determine candidate open order(s) for this chat
+  let openOrders = findOpenOrdersByJid(jid);
+  if (openOrders.length >= 2) {
+    const rcpt = {
+      id: `rcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      orderId: '',
+      jid,
+      chatName: chatName || maskPhone(phone, jid),
+      msgId,
+      imageFile,
+      createdAt: Date.now(),
+      ocr: normalizedOcr,
+      ocrAmountCents,
+      ocrStatus: 'DOS_ORDENES',
+      reason: 'Existen dos pedidos abiertos en el mismo chat sin especificar cuál paga.',
+      fixedReplyUsed: FIXED_RECEIPT_MESSAGES.DOS_ORDENES
+    };
+    store.receipts.unshift(rcpt);
+    pushAudit(store, { type: 'receipt_ambiguous_orders', receiptId: rcpt.id, jid });
+    persistStore(store);
+    return {
+      ok: true,
+      receipt: rcpt,
+      order: null,
+      classification: 'DOS_ORDENES',
+      autoConfirmed: false,
+      replyText: FIXED_RECEIPT_MESSAGES.DOS_ORDENES
+    };
+  }
+
+  const estadoStr = String(normalizedOcr.estado_visible || '').toLowerCase();
+  const isNonPayment =
+    (normalizedOcr.tipo === 'otro' && ocrAmountCents === null && !normalizedOcr.referencia_visible) ||
+    (ocrAmountCents === null && normalizedOcr.legibilidad === 'alta' && !normalizedOcr.referencia_visible);
+  const isBlurryOrCropped =
+    normalizedOcr.legibilidad === 'baja' ||
+    (ocrAmountCents !== null &&
+      !normalizedOcr.fecha_hora_visible &&
+      !normalizedOcr.referencia_visible &&
+      !normalizedOcr.destino_ultimos_digitos_visibles &&
+      !normalizedOcr.estado_visible);
+  const isPendingTransfer = /pendiente|programad|en proceso|en transito|en tránsito|por confirmar/.test(estadoStr);
+
+  // If no open order exists yet, create a separate LIBRO_CAPI order (if not paid)
+  // or MAPAS_CAPI order ONLY if verified delivered book buyer sent a S/6 / post-promo receipt
+  let order = openOrders[0] || null;
+  if (!order) {
+    const elig = canAccessMapasOffer(jid, config);
+    if (!elig.hasPaidLibro) {
+      const created = createOrReuseOpenOrder({
+        jid,
+        chatName,
+        phone,
+        sku: 'LIBRO_CAPI',
+        paymentMethod: normalizedOcr.tipo || 'yape',
+        config
+      });
+      if (created.ok) order = created.order;
+    } else if (elig.eligible && !elig.alreadyBoughtMapas && !isNonPayment && (ocrAmountCents === 600 || elig.mapsOfferAlreadySent)) {
+      const created = createOrReuseOpenOrder({
+        jid,
+        chatName,
+        phone,
+        sku: 'MAPAS_CAPI',
+        paymentMethod: normalizedOcr.tipo || 'yape',
+        config
+      });
+      if (created.ok) order = created.order;
+    }
+  }
+
+  const defaultLegibleReply =
+    order?.sku === 'MAPAS_CAPI' ? FIXED_RECEIPT_MESSAGES.LEGIBLE_MAPAS : FIXED_RECEIPT_MESSAGES.LEGIBLE;
+  let classification = 'LEGIBLE';
+  let reason = 'Captura legible. En espera de conciliación con abono receptor.';
+  let replyText = defaultLegibleReply;
+  let autoConfirmed = false;
+  let matchedMovement = null;
+
+  // Check duplicate reconciled reference across ALL movements
+  const cleanRef = normalizedOcr.referencia_visible ? normalizedOcr.referencia_visible.toUpperCase() : '';
+  const dupMovement = cleanRef
+    ? store.movements.find((m) => m.txRef && m.txRef.toUpperCase() === cleanRef && m.reconciledOrderId)
+    : null;
+
+  // Check destination suffix mismatch ONLY if explicit digits visible & allowlist provided
+  const visibleDestDigits = String(normalizedOcr.destino_ultimos_digitos_visibles || '').replace(/[^\d]/g, '');
+  let destMismatch = false;
+  if (visibleDestDigits.length >= 3 && allowDestinationSuffixes.length > 0) {
+    destMismatch = !allowDestinationSuffixes.some((s) => {
+      const cleanS = String(s || '').replace(/[^\d]/g, '');
+      return cleanS && (cleanS.endsWith(visibleDestDigits) || visibleDestDigits.endsWith(cleanS));
+    });
+  }
+
+  if (isNonPayment) {
+    classification = 'NO_ES_PAGO';
+    reason = 'La imagen no parece un comprobante de pago legible.';
+    replyText = FIXED_RECEIPT_MESSAGES.NO_ES_PAGO;
+  } else if (isBlurryOrCropped) {
+    classification = 'BORROSA';
+    reason = 'Imagen recortada o borrosa: faltan fecha, referencia y destino.';
+    replyText = FIXED_RECEIPT_MESSAGES.BORROSA;
+  } else if (isPendingTransfer) {
+    classification = 'PENDIENTE_TRANSITO';
+    reason = `Operación en estado "${normalizedOcr.estado_visible}". No se entrega material hasta abono confirmado.`;
+    replyText = FIXED_RECEIPT_MESSAGES.PENDIENTE_TRANSITO;
+  } else if (dupMovement) {
+    classification = 'DUPLICADA';
+    reason = `La referencia ${cleanRef} ya fue conciliada en la orden ${dupMovement.reconciledOrderId}.`;
+    replyText = FIXED_RECEIPT_MESSAGES.REVISION;
+  } else if (!currencyOk || (order && ocrAmountCents !== null && ocrAmountCents !== order.amountCents)) {
+    classification = 'MONTO_DISTINTO';
+    const expectedStr = order ? `S/ ${(order.amountCents / 100).toFixed(2)}` : 'S/ 10.00';
+    reason = `Importe visible (${normalizedOcr.importe_visible || 'no legible'}) distinto al pedido (${expectedStr}) o moneda inválida.`;
+    replyText = FIXED_RECEIPT_MESSAGES.REVISION;
+  } else if (destMismatch) {
+    classification = 'DESTINO_DISTINTO';
+    reason = `Destino visible (${normalizedOcr.destino_ultimos_digitos_visibles}) no coincide con las cuentas registradas.`;
+    replyText = FIXED_RECEIPT_MESSAGES.REVISION;
+  } else if (order) {
+    // Attempt strict deterministic reconciliation against OFFICIAL unreconciled receiver movements
+    const candidates = store.movements.filter(
+      (m) =>
+        !m.reconciledOrderId &&
+        m.status === 'ABONADO' &&
+        m.currency === 'PEN' &&
+        m.amountCents === order.amountCents &&
+        (!cleanRef || !m.txRef || m.txRef.toUpperCase() === cleanRef)
+    );
+
+    const exactRefMatches = cleanRef
+      ? candidates.filter((m) => m.txRef && m.txRef.toUpperCase() === cleanRef)
+      : candidates;
+
+    if (exactRefMatches.length === 1) {
+      matchedMovement = exactRefMatches[0];
+      matchedMovement.reconciledOrderId = order.id;
+      order.paymentStatus = 'CONFIRMADO';
+      order.matchedMovementId = matchedMovement.id;
+      order.reconciledTxRef = matchedMovement.txRef || cleanRef;
+      order.confirmedAt = Date.now();
+      order.deliveryStatus = 'EN_COLA';
+      autoConfirmed = true;
+      classification = 'CONCILIADO_AUTO';
+      reason = `Abono único conciliado (${matchedMovement.source} · ref ${matchedMovement.txRef || matchedMovement.id}).`;
+      addOrderTimeline(order, 'payment_confirmed', 'Abono conciliado automáticamente', reason);
+      pushAudit(store, {
+        type: 'order_auto_reconciled',
+        orderId: order.id,
+        movementId: matchedMovement.id,
+        txRef: matchedMovement.txRef
+      });
+    } else if (candidates.length > 1) {
+      classification = 'MULTIPLES_ABONOS';
+      reason = `Existen ${candidates.length} abonos del mismo monto sin referencia única: requiere revisión humana.`;
+      replyText = defaultLegibleReply;
+    }
+  }
+
+  const rcpt = {
+    id: `rcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    orderId: order?.id || '',
+    jid,
+    chatName: chatName || maskPhone(phone, jid),
+    msgId,
+    imageFile,
+    createdAt: Date.now(),
+    ocr: normalizedOcr,
+    ocrAmountCents,
+    ocrStatus: classification,
+    reason,
+    fixedReplyUsed: replyText
+  };
+
+  store.receipts.unshift(rcpt);
+  if (order) {
+    if (!Array.isArray(order.receiptIds)) order.receiptIds = [];
+    order.receiptIds.push(rcpt.id);
+    if (!autoConfirmed && order.paymentStatus === 'PENDIENTE') {
+      order.paymentStatus = 'EN_REVISION';
+    }
+    addOrderTimeline(
+      order,
+      'receipt_received',
+      `Captura procesada por OCR (${classification})`,
+      `${normalizedOcr.tipo} · ${normalizedOcr.importe_visible || 'sin monto'} · ref: ${normalizedOcr.referencia_visible || '—'}`
+    );
+  }
+
+  pushAudit(store, {
+    type: 'receipt_ocr_processed',
+    receiptId: rcpt.id,
+    orderId: order?.id || '',
+    classification,
+    autoConfirmed
+  });
+  persistStore(store);
+
+  return {
+    ok: true,
+    receipt: rcpt,
+    order,
+    classification,
+    autoConfirmed,
+    matchedMovement,
+    replyText
+  };
+}
+
+export function reconcileOrderByOperator({
+  orderId,
+  txRef = '',
+  source = 'operador',
+  receiverAccount = '',
+  operatorName = 'Operador Aula Prime',
+  note = ''
+}) {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
+  if (!order) return { ok: false, error: 'Orden no encontrada.' };
+  if (order.paymentStatus === 'CONFIRMADO') {
+    return { ok: true, alreadyConfirmed: true, order };
+  }
+
+  const cleanRef = String(txRef || '').trim().toUpperCase();
+  if (cleanRef) {
+    const usedElsewhere = store.movements.find(
+      (m) => m.txRef && m.txRef.toUpperCase() === cleanRef && m.reconciledOrderId && m.reconciledOrderId !== order.id
+    );
+    if (usedElsewhere) {
+      return {
+        ok: false,
+        duplicate: true,
+        error: `La referencia "${cleanRef}" ya fue utilizada en otro pedido (${usedElsewhere.reconciledOrderId}).`
+      };
+    }
+  }
+
+  // Match existing unreconciled movement by txRef or create operator-verified movement
+  let movement = cleanRef
+    ? store.movements.find((m) => m.txRef && m.txRef.toUpperCase() === cleanRef && !m.reconciledOrderId)
+    : null;
+
+  if (!movement) {
+    const cleanAcc = String(receiverAccount || '934468688').replace(/[^\dA-Za-z]/g, '');
+    movement = {
+      id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      source,
+      receiverAccount: cleanAcc,
+      txRef: cleanRef || `OP-${order.code}`,
+      uniqueKey: `${source}|${cleanAcc}|${cleanRef || `OP-${order.code}`}`,
+      amountCents: order.amountCents,
+      currency: order.currency,
+      status: 'ABONADO',
+      receivedAt: Date.now(),
+      reconciledOrderId: order.id,
+      note: note || `Confirmado manualmente por ${operatorName}`,
+      createdAt: Date.now()
+    };
+    store.movements.unshift(movement);
+  } else {
+    movement.reconciledOrderId = order.id;
+  }
+
+  order.paymentStatus = 'CONFIRMADO';
+  order.matchedMovementId = movement.id;
+  order.reconciledTxRef = movement.txRef;
+  order.confirmedAt = Date.now();
+  if (order.deliveryStatus === 'SIN_ENVIAR') order.deliveryStatus = 'EN_COLA';
+  addOrderTimeline(
+    order,
+    'payment_confirmed',
+    `Pago confirmado por ${operatorName}`,
+    `Ref: ${movement.txRef} · S/ ${(order.amountCents / 100).toFixed(2)}`
+  );
+  pushAudit(store, {
+    type: 'operator_reconciled',
+    orderId: order.id,
+    txRef: movement.txRef,
+    operatorName
+  });
+  persistStore(store);
+  return { ok: true, order, movement };
+}
+
+export function markOrderDeliverySent(orderId, msgId = '', isResend = false) {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId);
+  if (!order) return null;
+  if (isResend) {
+    order.resendCount = (order.resendCount || 0) + 1;
+    addOrderTimeline(order, 'delivery_resent', `Reenvío #${order.resendCount} enviado`, msgId ? `Msg: ${msgId}` : '');
+    pushAudit(store, { type: 'delivery_resent', orderId: order.id, resendCount: order.resendCount });
+  } else {
+    order.deliveryStatus = 'ENVIADO';
+    if (msgId) order.deliveryMsgId = msgId;
+    addOrderTimeline(order, 'delivery_sent', 'Material digital enviado por WhatsApp', msgId ? `Msg: ${msgId}` : '');
+    pushAudit(store, { type: 'delivery_sent', orderId: order.id, msgId });
+  }
+  persistStore(store);
+  return order;
+}
+
+export function markOrderDeliveredByMsgId(msgId) {
+  if (!msgId) return null;
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.deliveryMsgId === msgId && o.deliveryStatus === 'ENVIADO');
+  if (!order) return null;
+  order.deliveryStatus = 'ENTREGADO';
+  order.deliveredAt = Date.now();
+  addOrderTimeline(order, 'delivery_ack', 'WhatsApp confirmó entrega (ENTREGADO)', `Msg: ${msgId}`);
+  pushAudit(store, { type: 'delivery_confirmed_ack', orderId: order.id, msgId });
+  persistStore(store);
+  return order;
+}
+
+export function markOrderDeliveredManually(orderId, reason = 'Confirmado por operador / cliente') {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
+  if (!order) return null;
+  order.deliveryStatus = 'ENTREGADO';
+  order.deliveredAt = order.deliveredAt || Date.now();
+  order.hasAccessIssue = false;
+  addOrderTimeline(order, 'delivery_confirmed', 'Entrega verificada (ENTREGADO)', reason);
+  pushAudit(store, { type: 'delivery_confirmed_manual', orderId: order.id, reason });
+  persistStore(store);
+  return order;
+}
+
+export function markOrderDeliveryError(orderId, errMsg = '') {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId);
+  if (!order) return null;
+  order.deliveryStatus = 'ERROR';
+  addOrderTimeline(order, 'delivery_error', 'Error en envío de material (pago conservado)', errMsg);
+  pushAudit(store, { type: 'delivery_error', orderId: order.id, errMsg });
+  persistStore(store);
+  return order;
+}
+
+export function markOrderMapsOfferSent(orderId) {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId);
+  if (!order) return null;
+  order.mapsOfferSentAt = Date.now();
+  addOrderTimeline(order, 'maps_offer_sent', 'Oferta privada Mapas Mentales S/6 enviada (1 vez)');
+  pushAudit(store, { type: 'maps_offer_sent', orderId: order.id, jid: order.jid });
+  persistStore(store);
+  return order;
+}
+
+export function markOrderAccessIssue(jid, hasIssue = true, detail = '') {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.jid === jid && o.paymentStatus === 'CONFIRMADO');
+  if (!order) return null;
+  order.hasAccessIssue = Boolean(hasIssue);
+  addOrderTimeline(
+    order,
+    hasIssue ? 'access_issue' : 'access_resolved',
+    hasIssue ? 'Problema de acceso reportado' : 'Problema de acceso resuelto',
+    detail
+  );
+  pushAudit(store, { type: hasIssue ? 'access_issue' : 'access_resolved', orderId: order.id, detail });
+  persistStore(store);
+  return order;
+}
+
+export function revertOrderPayment(orderId, reason = 'Reverso registrado por operador') {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
+  if (!order) return null;
+  order.paymentStatus = 'REVERTIDO';
+  if (order.matchedMovementId) {
+    const mov = store.movements.find((m) => m.id === order.matchedMovementId);
+    if (mov) mov.status = 'REVERTIDO';
+  }
+  addOrderTimeline(order, 'payment_reverted', 'Pago marcado como REVERTIDO', reason);
+  pushAudit(store, { type: 'payment_reverted', orderId: order.id, reason });
+  persistStore(store);
+  return order;
+}
+
+// ==================== LIMA TIMEZONE METRICS & SAFE CSV ====================
+
+function toLimaDateKey(ts) {
+  // America/Lima is fixed UTC-5 (no DST)
+  const d = new Date(Number(ts) - 5 * 3600 * 1000);
+  return d.toISOString().slice(0, 10);
+}
+
+function getLimaRangeBounds(rangeKey = 'today') {
+  const nowLima = new Date(Date.now() - 5 * 3600 * 1000);
+  const yyyy = nowLima.getUTCFullYear();
+  const mm = nowLima.getUTCMonth();
+  const dd = nowLima.getUTCDate();
+  const startOfTodayUtc = Date.UTC(yyyy, mm, dd) + 5 * 3600 * 1000;
+  const endOfTodayUtc = startOfTodayUtc + 86400 * 1000 - 1;
+
+  if (rangeKey === 'yesterday') {
+    return {
+      label: 'Ayer (America/Lima)',
+      start: startOfTodayUtc - 86400 * 1000,
+      end: startOfTodayUtc - 1
+    };
+  }
+  if (rangeKey === '7d') {
+    return {
+      label: 'Últimos 7 días (America/Lima)',
+      start: startOfTodayUtc - 6 * 86400 * 1000,
+      end: endOfTodayUtc
+    };
+  }
+  if (rangeKey === '30d') {
+    return {
+      label: 'Últimos 30 días (America/Lima)',
+      start: startOfTodayUtc - 29 * 86400 * 1000,
+      end: endOfTodayUtc
+    };
+  }
+  if (rangeKey === 'all') {
+    return {
+      label: 'Histórico completo (America/Lima)',
+      start: 0,
+      end: endOfTodayUtc
+    };
+  }
+  return {
+    label: 'Hoy (America/Lima)',
+    start: startOfTodayUtc,
+    end: endOfTodayUtc
+  };
+}
+
+export function getSalesDashboardMetrics(rangeKey = 'today') {
+  const store = loadOrdersStore();
+  const bounds = getLimaRangeBounds(rangeKey);
+  const inRange = (ts) => ts >= bounds.start && ts <= bounds.end;
+
+  const confirmedOrders = store.orders.filter(
+    (o) => o.paymentStatus === 'CONFIRMADO' && inRange(o.confirmedAt || o.createdAt)
+  );
+  const revertedOrders = store.orders.filter(
+    (o) => o.paymentStatus === 'REVERTIDO' && inRange(o.updatedAt || o.createdAt)
+  );
+  const reviewOrders = store.orders.filter((o) => o.paymentStatus === 'EN_REVISION');
+  const pendingDeliveryOrders = store.orders.filter(
+    (o) => o.paymentStatus === 'CONFIRMADO' && ['SIN_ENVIAR', 'EN_COLA', 'ERROR'].includes(o.deliveryStatus)
+  );
+  const mapasSales = confirmedOrders.filter((o) => o.sku === 'MAPAS_CAPI');
+
+  const confirmedRevenueCents = confirmedOrders.reduce((s, o) => s + (o.amountCents || 0), 0);
+  const revertedAmountCents = revertedOrders.reduce((s, o) => s + (o.amountCents || 0), 0);
+
+  // Mapas offer conversion: unique buyers who received offer in range -> % who paid Mapas
+  const offeredBuyers = new Set(
+    store.orders
+      .filter((o) => o.sku === 'LIBRO_CAPI' && o.mapsOfferSentAt && inRange(o.mapsOfferSentAt))
+      .map((o) => o.jid)
+  );
+  const convertedBuyers = new Set(
+    store.orders
+      .filter((o) => o.sku === 'MAPAS_CAPI' && o.paymentStatus === 'CONFIRMADO' && offeredBuyers.has(o.jid))
+      .map((o) => o.jid)
+  );
+  const mapasConversionPct = offeredBuyers.size
+    ? Math.round((convertedBuyers.size / offeredBuyers.size) * 100)
+    : 0;
+
+  // Daily series grouped by America/Lima date
+  const dayMap = new Map();
+  for (const o of confirmedOrders) {
+    const key = toLimaDateKey(o.confirmedAt || o.createdAt);
+    const cur = dayMap.get(key) || { date: key, count: 0, revenueCents: 0 };
+    cur.count += 1;
+    cur.revenueCents += o.amountCents || 0;
+    dayMap.set(key, cur);
+  }
+  const dailySeries = [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date));
+
+  const pendingReceipts = store.receipts
+    .filter((r) => {
+      const ord = store.orders.find((o) => o.id === r.orderId);
+      return !ord || ord.paymentStatus !== 'CONFIRMADO';
+    })
+    .slice(0, 40);
+
+  return {
+    rangeKey,
+    rangeLabel: bounds.label,
+    countedUntilLima: new Date(Date.now() - 5 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 16),
+    confirmedRevenueCents,
+    paidOrdersCount: confirmedOrders.length,
+    reviewOrdersCount: reviewOrders.length,
+    pendingDeliveryCount: pendingDeliveryOrders.length,
+    mapasSalesCount: mapasSales.length,
+    revertedCount: revertedOrders.length,
+    revertedAmountCents,
+    mapasOfferSentBuyers: offeredBuyers.size,
+    mapasConvertedBuyers: convertedBuyers.size,
+    mapasConversionPct,
+    dailySeries,
+    pendingReceiptsCount: pendingReceipts.length,
+    pendingReceipts,
+    orders: store.orders.slice(0, 150)
+  };
+}
+
+export function exportOrdersSafeCsv() {
+  const store = loadOrdersStore();
+  const header = [
+    'Orden',
+    'Fecha_Lima',
+    'Cliente',
+    'Telefono_Enmascarado',
+    'SKU',
+    'Producto',
+    'Importe_PEN',
+    'Medio',
+    'Estado_Pago',
+    'Estado_Entrega',
+    'Referencia_Conciliada'
+  ];
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const rows = store.orders.map((o) => {
+    const dateLima = new Date((o.confirmedAt || o.createdAt) - 5 * 3600 * 1000)
+      .toISOString()
+      .replace('T', ' ')
+      .slice(0, 19);
+    return [
+      o.code,
+      dateLima,
+      o.chatName,
+      o.phoneMasked,
+      o.sku,
+      o.productName,
+      (o.amountCents / 100).toFixed(2),
+      o.paymentMethod || 'yape',
+      o.paymentStatus,
+      o.deliveryStatus,
+      o.reconciledTxRef || ''
+    ]
+      .map(esc)
+      .join(',');
+  });
+  return [header.join(','), ...rows].join('\n');
+}

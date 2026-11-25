@@ -1,0 +1,1367 @@
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import express from 'express';
+import { Server as SocketIOServer } from 'socket.io';
+import {
+  MEDIA_DIR,
+  ensureMediaDir,
+  listMediaFiles,
+  resolveMediaByIdOrFile,
+  loadConfig,
+  saveConfig,
+  loadChats,
+  loadGlobalAnalysis,
+  saveGlobalAnalysis,
+  getChatSummaries,
+  getChatByJid,
+  markChatRead,
+  setChatAiPaused,
+  updateChatCrm,
+  clearChatMessages,
+  deleteChat,
+  getAnalytics,
+  flushChatsSync,
+  evaluateSchedule,
+  evaluateKeywordRules,
+  normalizeKeywordRule
+} from './storage.js';
+import {
+  generateAIReply,
+  analyzeReceiptImageWithGemini,
+  analyzeChatConversation,
+  generateGlobalExecutiveReport,
+  generateCopilotDraft,
+  generateOfferToolkit,
+  scrapeUrlForTraining,
+  learnTrainingFromChats,
+  testAiConnection,
+  listAvailableModels,
+  resolveAiSettings
+} from './ai.js';
+import {
+  SKUS,
+  MAPAS_PROMO_MEDIA_FILE,
+  MAPAS_PROMO_MEDIA_ID,
+  MAPAS_SAMPLE_MEDIA_FILE,
+  MAPAS_SAMPLE_MEDIA_ID,
+  PRIVATE_MEDIA_IDS,
+  FIXED_RECEIPT_MESSAGES,
+  FIXED_MAPAS_MESSAGES,
+  resolveReceiptImagePath,
+  loadOrdersStore,
+  getOrderById,
+  getOrdersByJid,
+  canAccessMapasOffer,
+  createOrReuseOpenOrder,
+  registerOfficialMovement,
+  recordReceiptAndEvaluate,
+  reconcileOrderByOperator,
+  markOrderDeliveredManually,
+  revertOrderPayment,
+  getSalesDashboardMetrics,
+  exportOrdersSafeCsv
+} from './orders.js';
+import { WhatsAppManager } from './whatsapp.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
+
+const app = express();
+app.use(express.json({ limit: '16mb' }));
+ensureMediaDir();
+app.use('/media', express.static(MEDIA_DIR));
+app.use(express.static(PUBLIC_DIR));
+
+const server = http.createServer(app);
+const io = new SocketIOServer(server);
+const wa = new WhatsAppManager();
+
+const recentLogs = [];
+function pushLog(entry) {
+  const item = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: Date.now(),
+    level: entry.level || 'info',
+    text: entry.text || ''
+  };
+  recentLogs.unshift(item);
+  if (recentLogs.length > 80) recentLogs.pop();
+  io.emit('bot:log', item);
+}
+
+function buildConfigSummary(config) {
+  const aiSettings = resolveAiSettings(config);
+  return {
+    botEnabled: config.botEnabled,
+    autoFailover: config.autoFailover !== false,
+    aiProvider: aiSettings.provider,
+    hasApiKey: Boolean(aiSettings.apiKey),
+    hasOpenAIKey: Boolean(aiSettings.apiKey),
+    businessName: config.businessName,
+    assistantName: config.assistantName,
+    openaiModel: config.openaiModel || aiSettings.model,
+    currencySymbol: config.currencySymbol || 'S/',
+    catalogCount: Array.isArray(config.catalog) ? config.catalog.length : 0,
+    offers: Array.isArray(config.offers) ? config.offers : [],
+    quickReplies: config.salesPlaybook?.quickReplies || [],
+    schedule: config.schedule,
+    scheduleStatus: evaluateSchedule(config)
+  };
+}
+
+function broadcastChatsAndMetrics() {
+  io.emit('wa:chats', getChatSummaries());
+  io.emit('crm:analytics', getAnalytics());
+}
+
+wa.on('status', (state) => {
+  io.emit('wa:status', state);
+});
+
+wa.on('message', ({ jid, message }) => {
+  io.emit('wa:message', { jid, message });
+});
+
+wa.on('chats-updated', () => {
+  broadcastChatsAndMetrics();
+});
+
+wa.on('typing', (payload) => {
+  io.emit('wa:typing', payload);
+});
+
+wa.on('log', (entry) => {
+  pushLog(entry);
+});
+
+wa.on('orders-updated', () => {
+  io.emit('orders:updated', getSalesDashboardMetrics('today'));
+});
+
+// Live schedule status heartbeat every 30s so UI reflects sleep window changes in real time
+setInterval(() => {
+  const config = loadConfig();
+  io.emit('schedule:status', evaluateSchedule(config));
+}, 30000);
+
+// ==================== REST API: CORE & CONFIG ====================
+
+app.get('/health', (_req, res) => {
+  res.status(200).send('OK');
+});
+
+app.get('/api/status', (_req, res) => {
+  const config = loadConfig();
+  const aiSettings = resolveAiSettings(config);
+  res.json({
+    whatsapp: wa.getState(),
+    botEnabled: config.botEnabled,
+    autoFailover: config.autoFailover !== false,
+    aiProvider: aiSettings.provider,
+    hasApiKey: Boolean(aiSettings.apiKey),
+    businessName: config.businessName,
+    model: config.openaiModel || aiSettings.model,
+    schedule: config.schedule,
+    scheduleStatus: evaluateSchedule(config),
+    analytics: getAnalytics()
+  });
+});
+
+app.get('/api/analytics', (_req, res) => {
+  res.json(getAnalytics());
+});
+
+app.get('/api/config', (_req, res) => {
+  res.json(loadConfig());
+});
+
+app.put('/api/config', (req, res) => {
+  try {
+    const updated = saveConfig(req.body || {});
+    const aiSettings = resolveAiSettings(updated);
+    io.emit('config:updated', buildConfigSummary(updated));
+    io.emit('crm:analytics', getAnalytics());
+    pushLog({ level: 'success', text: 'Configuración guardada correctamente.' });
+    res.json({ ok: true, config: updated, aiSettings, scheduleStatus: evaluateSchedule(updated) });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== LIVE MODEL DISCOVERY + HEALTH VERIFICATION ====================
+
+app.post('/api/ai/models', async (req, res) => {
+  const config = loadConfig();
+  const provider = req.body?.aiProvider || config.aiProvider || 'gemini';
+  const apiKey =
+    req.body?.apiKey ??
+    req.body?.openaiApiKey ??
+    (provider === 'gemini' ? (config.geminiApiKey || config.openaiApiKey) : config.openaiApiKey);
+  const baseUrl = req.body?.baseUrl ?? req.body?.openaiBaseUrl ?? config.openaiBaseUrl;
+  const verifyLive = req.body?.verifyLive !== false;
+
+  const result = await listAvailableModels({ apiKey, provider, baseUrl, verifyLive });
+  if (result.ok) {
+    const currentModelHealth = result.models.find((m) => m.id === config.openaiModel)?.health;
+    const patch = {
+      aiProvider: result.provider,
+      detectedModels: result.models
+    };
+    if (apiKey && String(apiKey).trim()) {
+      patch.openaiApiKey = String(apiKey).trim();
+      if (result.provider === 'gemini') patch.geminiApiKey = String(apiKey).trim();
+    }
+    if (
+      result.recommendedModel &&
+      (!config.openaiModel || !currentModelHealth || currentModelHealth !== 'verified')
+    ) {
+      patch.openaiModel = result.recommendedModel;
+    }
+    const updated = saveConfig(patch);
+    io.emit('config:updated', buildConfigSummary(updated));
+    pushLog({
+      level: 'success',
+      text: `Modelos verificados (${result.verifiedCount || 0} operativos). Activo: ${updated.openaiModel}.`
+    });
+    result.activeModel = updated.openaiModel;
+  }
+  res.json(result);
+});
+
+app.post('/api/openai/test', async (req, res) => {
+  const config = loadConfig();
+  const provider = req.body?.aiProvider || config.aiProvider || 'gemini';
+  const apiKey =
+    req.body?.apiKey ??
+    req.body?.openaiApiKey ??
+    (provider === 'gemini' ? (config.geminiApiKey || config.openaiApiKey) : config.openaiApiKey);
+  const model = req.body?.model ?? req.body?.openaiModel ?? config.openaiModel;
+  const baseUrl = req.body?.baseUrl ?? req.body?.openaiBaseUrl ?? config.openaiBaseUrl;
+  const allowFailover = Boolean(req.body?.allowFailover);
+
+  const result = await testAiConnection({ apiKey, model, baseUrl, provider, allowFailover });
+  res.json(result);
+});
+
+// ==================== AI TRAINING CENTER (URL SCRAPER + LEARN FROM CHATS) ====================
+
+app.post('/api/training/scrape-url', async (req, res) => {
+  try {
+    const url = String(req.body?.url || '').trim();
+    const source = await scrapeUrlForTraining(url);
+    const config = loadConfig();
+    const sources = [source, ...(config.training?.sources || []).filter((s) => s.url !== source.url)].slice(0, 15);
+    const updated = saveConfig({
+      training: {
+        ...config.training,
+        sources
+      }
+    });
+    io.emit('config:updated', buildConfigSummary(updated));
+    pushLog({ level: 'success', text: `Fuente web añadida al entrenamiento: "${source.title}".` });
+    res.json({ ok: true, source, training: updated.training });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/training/learn-from-chats', async (_req, res) => {
+  try {
+    const config = loadConfig();
+    const chats = Object.values(loadChats());
+    const learned = await learnTrainingFromChats({ config, chats });
+    pushLog({
+      level: 'success',
+      text: `Entrenamiento extraído de tus chats: ${learned.qaPairs.length} preguntas/respuestas sugeridas.`
+    });
+    res.json({ ok: true, learned });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== SENDY PRO KEYWORD RULE LIVE TESTER ====================
+
+app.post('/api/keywords/test', (req, res) => {
+  try {
+    const current = loadConfig();
+    const cfg = req.body?.config ? { ...current, ...req.body.config } : current;
+    const text = String(req.body?.text || '').trim();
+    const simulateSleep = Boolean(req.body?.simulateSleep);
+    const pendingMenuRuleId = String(req.body?.pendingMenuRuleId || '');
+
+    if (!text) {
+      return res.status(400).json({ ok: false, error: 'Escribe un mensaje de prueba.' });
+    }
+
+    const schedule = evaluateSchedule(cfg);
+    const scheduleActive = simulateSleep ? true : schedule.shouldRunKeywords;
+    const mockChat = {
+      name: 'Cliente',
+      crm: {
+        pendingMenuRuleId,
+        pendingMenuAt: pendingMenuRuleId ? Date.now() : 0
+      }
+    };
+
+    const match = evaluateKeywordRules({
+      config: cfg,
+      incomingText: text,
+      chat: mockChat,
+      scheduleActive
+    });
+
+    if (!match) {
+      return res.json({
+        ok: true,
+        matched: false,
+        scheduleStatus: schedule,
+        willFallbackToAi: simulateSleep ? true : schedule.shouldReplyAi,
+        message:
+          simulateSleep || schedule.shouldReplyAi
+            ? 'Ninguna regla exacta coincidió: respondería tu Agente IA usando tu entrenamiento y catálogo.'
+            : `Ninguna regla coincidió y el bot está fuera de horario (${schedule.shortLabel}): NO respondería automáticamente.`
+      });
+    }
+
+    if (match.type === 'menu_option') {
+      return res.json({
+        ok: true,
+        matched: true,
+        matchType: 'menu_option',
+        ruleName: match.rule.name,
+        matchedKeyword: `Opción ${match.option.key} (${match.option.label})`,
+        actionType: 'menu_option',
+        replies: match.replyMessages,
+        crmEffects: []
+      });
+    }
+
+    const r = match.rule;
+    const crmEffects = [];
+    if (r.tag) crmEffects.push(`Etiqueta: ${r.tag}`);
+    if (r.stage) crmEffects.push(`Etapa: ${r.stage}`);
+    if (r.pauseAndHandoff) crmEffects.push('Pausa bot y alerta a asesor humano');
+
+    return res.json({
+      ok: true,
+      matched: true,
+      matchType: 'rule',
+      ruleId: r.id,
+      ruleName: r.name,
+      matchedKeyword: match.matchedKeyword,
+      actionType: r.actionType,
+      replies: match.replyMessages,
+      mediaUrl: match.mediaUrl || '',
+      mediaId: match.mediaId || '',
+      aiGuide: r.actionType === 'ai_guide' ? r.response : '',
+      crmEffects,
+      nextPendingMenuRuleId: r.actionType === 'menu' ? r.id : ''
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== MEDIA LIBRARY (IMAGES FOR WHATSAPP RULES) ====================
+
+app.get('/api/media', (_req, res) => {
+  res.json({ ok: true, items: listMediaFiles() });
+});
+
+app.post('/api/media/upload', (req, res) => {
+  try {
+    ensureMediaDir();
+    const rawName = String(req.body?.mediaId || req.body?.filename || `IMG_${Date.now()}`).trim();
+    const dataUrl = String(req.body?.dataUrl || '').trim();
+    const m = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i);
+    if (!m) {
+      return res.status(400).json({ ok: false, error: 'Formato de imagen inválido (usa PNG, JPG o WEBP).' });
+    }
+    const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+    const safeBase = rawName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || `IMG_${Date.now()}`;
+    const filename = `${safeBase}.${ext}`;
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length > 10 * 1024 * 1024) {
+      return res.status(400).json({ ok: false, error: 'La imagen supera el límite de 10 MB.' });
+    }
+    fs.writeFileSync(path.join(MEDIA_DIR, filename), buf);
+    pushLog({ level: 'success', text: `Imagen "${filename}" subida a la biblioteca de WhatsApp.` });
+    res.json({
+      ok: true,
+      mediaFile: filename,
+      mediaId: safeBase,
+      mediaUrl: `/media/${encodeURIComponent(filename)}`,
+      items: listMediaFiles()
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== SANDBOX SIMULATOR (RULES + MENU + SLEEP + AI) ====================
+
+app.post('/api/sandbox/chat', async (req, res) => {
+  try {
+    const current = loadConfig();
+    const overrideConfig = req.body?.config ? { ...current, ...req.body.config } : current;
+    const history = Array.isArray(req.body?.history) ? req.body.history : [];
+    const userMessage = String(req.body?.message || '').trim();
+    const simulateSleep = Boolean(req.body?.simulateSleep);
+    const pendingMenuRuleId = String(req.body?.pendingMenuRuleId || '');
+    const sentRuleIds = Array.isArray(req.body?.sentRuleIds) ? req.body.sentRuleIds.map(String) : [];
+    const simulateMapasEligible = Boolean(req.body?.simulateMapasEligible);
+
+    if (!userMessage) {
+      return res.status(400).json({ ok: false, error: 'Escribe un mensaje para probar el agente.' });
+    }
+
+    const normUserMsg = userMessage
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[¡!¿?.,;:"'()\[\]{}«»]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    // Server-side hard gate in Sandbox too: Mapas Mentales S/6 reserved for verified delivered buyers!
+    const mentionsMapasSim = /\b(mapas|mapa mental|mapas mentales|ingles visual)\b/.test(normUserMsg);
+    const mentionsOtherNumberSim =
+      /\b(otro numero|otra linea|otro celular|otro telefono|otro whatsapp|numero de mi|desde otro|con otro numero|con otro cel|otro contacto)\b/.test(
+        normUserMsg
+      );
+    const lastHistBot = [...history].reverse().find((h) => h && (h.role === 'assistant' || h.fromMe));
+    const lastHistBotText = String(lastHistBot?.content || lastHistBot?.text || '').toLowerCase();
+    const isInMapasCtxSim =
+      lastHistBotText.includes('mapas mentales de ingles') ||
+      lastHistBotText.includes('mapas mentales de inglés') ||
+      lastHistBotText.includes('comprar el pdf completo por s/6') ||
+      lastHistBotText.includes('ver una muestra o comprarlos por separado');
+
+    const wantsDeclineSim =
+      /^(no|no gracias|nop|nope|paso|por ahora no|ahora no|luego|despues|mas adelante|tal vez luego|solo el libro|solo queria el libro|gracias solo queria el libro)$/.test(
+        normUserMsg
+      ) ||
+      /\b(no gracias|no quiero|no me interesa|ahora no|por ahora no|solo queria el libro|solo el libro|no los quiero|no voy a comprar)\b/.test(
+        normUserMsg
+      );
+    const wantsSampleSim = /\b(muestra|ver una muestra|ver muestra|pagina|ejemplo|como es|por dentro)\b/.test(normUserMsg);
+    const wantsBuySim =
+      /\b(comprar|comprarlos|quiero comprar|lo quiero|los quiero|yape|pagar|pedido|adquirir|dame el yape|si quiero|si por favor|si los quiero|si comprarlo|si comprarlos|si me interesa)\b/.test(
+        normUserMsg
+      ) && !wantsDeclineSim;
+
+    if (mentionsMapasSim || (simulateMapasEligible && isInMapasCtxSim && (wantsDeclineSim || wantsSampleSim || wantsBuySim))) {
+      if (!simulateMapasEligible) {
+        const replyText = mentionsOtherNumberSim
+          ? FIXED_MAPAS_MESSAGES.OTHER_NUMBER_REVIEW
+          : FIXED_MAPAS_MESSAGES.NOT_ELIGIBLE;
+        return res.json({
+          ok: true,
+          source: 'keyword_rule',
+          matchedRuleName: mentionsOtherNumberSim
+            ? 'Revisión compra con otro número (Mapas)'
+            : 'Bloqueo de servidor (Mapas solo compradores)',
+          reply: replyText,
+          replies: [replyText],
+          mediaUrl: '',
+          mediaUrls: [],
+          mediaId: '',
+          nextPendingMenuRuleId: '',
+          nextSentRuleIds: sentRuleIds,
+          crmMeta: {
+            stage: 'interested',
+            intentScore: 40,
+            interest: mentionsOtherNumberSim ? 'Mapas (revisar otro número)' : 'Mapas (no elegible)',
+            objection: '',
+            needsHuman: mentionsOtherNumberSim
+          },
+          modelUsed: 'Bloqueo servidor (0 tokens)',
+          latencyMs: 3
+        });
+      }
+      if (wantsDeclineSim) {
+        return res.json({
+          ok: true,
+          source: 'keyword_rule',
+          matchedRuleName: 'Cierre cordial Mapas (no desea comprar)',
+          reply: FIXED_MAPAS_MESSAGES.DECLINE,
+          replies: [FIXED_MAPAS_MESSAGES.DECLINE],
+          mediaUrl: '',
+          mediaUrls: [],
+          mediaId: '',
+          nextPendingMenuRuleId: '',
+          nextSentRuleIds: sentRuleIds,
+          crmMeta: { stage: 'won', intentScore: 20, interest: 'Solo libro', objection: '', needsHuman: false },
+          modelUsed: 'Regla privada verificada (0 tokens)',
+          latencyMs: 3
+        });
+      }
+      if (wantsSampleSim && !wantsBuySim) {
+        return res.json({
+          ok: true,
+          source: 'keyword_rule',
+          matchedRuleName: `Muestra privada Mapas (${MAPAS_SAMPLE_MEDIA_ID})`,
+          reply: FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION,
+          replies: [FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION],
+          mediaUrl: `/media/${MAPAS_SAMPLE_MEDIA_FILE}`,
+          mediaUrls: [`/media/${MAPAS_SAMPLE_MEDIA_FILE}`],
+          mediaId: MAPAS_SAMPLE_MEDIA_ID,
+          nextPendingMenuRuleId: '',
+          nextSentRuleIds: sentRuleIds,
+          crmMeta: { stage: 'interested', intentScore: 70, interest: 'Mapas Mentales', objection: '', needsHuman: false },
+          modelUsed: 'Regla privada verificada (0 tokens)',
+          latencyMs: 3
+        });
+      }
+      if (wantsBuySim) {
+        return res.json({
+          ok: true,
+          source: 'keyword_rule',
+          matchedRuleName: 'Orden independiente Mapas S/6',
+          reply: FIXED_MAPAS_MESSAGES.PAYMENT_YAPE,
+          replies: [FIXED_MAPAS_MESSAGES.PAYMENT_YAPE],
+          mediaUrl: '',
+          mediaUrls: [],
+          mediaId: '',
+          nextPendingMenuRuleId: '',
+          nextSentRuleIds: sentRuleIds,
+          crmMeta: { stage: 'quoted', intentScore: 90, interest: 'Mapas Mentales S/6', objection: '', needsHuman: false },
+          modelUsed: 'Regla privada verificada (0 tokens)',
+          latencyMs: 3
+        });
+      }
+      return res.json({
+        ok: true,
+        source: 'keyword_rule',
+        matchedRuleName: `Oferta privada Mapas S/6 (${MAPAS_PROMO_MEDIA_FILE})`,
+        reply: FIXED_MAPAS_MESSAGES.OFFER_CAPTION,
+        replies: [FIXED_MAPAS_MESSAGES.OFFER_CAPTION],
+        mediaUrl: `/media/${MAPAS_PROMO_MEDIA_FILE}`,
+        mediaUrls: [`/media/${MAPAS_PROMO_MEDIA_FILE}`],
+        mediaId: MAPAS_PROMO_MEDIA_ID,
+        nextPendingMenuRuleId: '',
+        nextSentRuleIds: sentRuleIds,
+        crmMeta: { stage: 'interested', intentScore: 75, interest: 'Mapas Mentales S/6', objection: '', needsHuman: false },
+        modelUsed: 'Regla privada verificada (0 tokens)',
+        latencyMs: 3
+      });
+    }
+
+    // Server-side hard gate: Backup bank transfer / CCI
+    if (/\b(transferencia|transferir|cci|cuenta bancaria|otro banco|cuenta de banco)\b/.test(normUserMsg)) {
+      const pd = overrideConfig.privateDelivery || {};
+      const asksCci = /\b(cci|otro banco|interbancaria)\b/.test(normUserMsg);
+      const hasBank = Boolean(String(pd.backupTransferBank || '').trim() && String(pd.backupTransferHolder || '').trim() && String(pd.backupTransferAccount || '').trim());
+      const hasCci = Boolean(String(pd.backupTransferCci || '').trim());
+      const replyText =
+        (asksCci && !hasCci) || !hasBank
+          ? 'Te ayudo a coordinar la transferencia con Aula Prime para que puedas confirmar los datos antes de pagar.'
+          : `Puedes transferir a:\n🏦 *Banco:* ${pd.backupTransferBank}\n👤 *Titular:* ${pd.backupTransferHolder}\n🔢 *Cuenta:* ${pd.backupTransferAccount}${hasCci ? `\n🌐 *CCI:* ${pd.backupTransferCci}` : ''}\n\nEnvíame el comprobante por este chat para verificar el abono.`;
+      return res.json({
+        ok: true,
+        source: 'keyword_rule',
+        matchedRuleName: 'Transferencia bancaria de respaldo',
+        reply: replyText,
+        replies: [replyText],
+        mediaUrl: '',
+        mediaUrls: [],
+        mediaId: '',
+        nextPendingMenuRuleId: '',
+        nextSentRuleIds: sentRuleIds,
+        crmMeta: { stage: 'quoted', intentScore: 80, interest: 'Transferencia', objection: '', needsHuman: (asksCci && !hasCci) || !hasBank },
+        modelUsed: 'Regla privada (0 tokens)',
+        latencyMs: 3
+      });
+    }
+
+    // 1. Evaluate Sendy Pro Keyword Rules & Menus first (exact parity with live WhatsApp!)
+    const mockChat = {
+      name: 'Cliente de Prueba',
+      crm: {
+        pendingMenuRuleId,
+        pendingMenuAt: pendingMenuRuleId ? Date.now() : 0,
+        sentRuleIds
+      }
+    };
+    const kwMatch = evaluateKeywordRules({
+      config: overrideConfig,
+      incomingText: userMessage,
+      chat: mockChat,
+      scheduleActive: true
+    });
+
+    if (kwMatch && kwMatch.type === 'menu_option' && kwMatch.replyMessages.length > 0) {
+      return res.json({
+        ok: true,
+        source: 'menu_option',
+        matchedRuleName: `${kwMatch.rule.name} → Opción ${kwMatch.option.key}`,
+        reply: kwMatch.replyMessages.join('\n\n'),
+        replies: kwMatch.replyMessages,
+        mediaUrl: '',
+        mediaId: '',
+        nextPendingMenuRuleId: '',
+        nextSentRuleIds: sentRuleIds,
+        crmMeta: {
+          stage: 'interested',
+          intentScore: 60,
+          interest: kwMatch.option.label || kwMatch.rule.name,
+          objection: '',
+          needsHuman: false
+        },
+        modelUsed: 'Regla local (0 tokens)',
+        latencyMs: 5
+      });
+    }
+
+    let keywordGuide = '';
+    let forceSendImage = '';
+    let markRuleId = '';
+    if (kwMatch && kwMatch.type === 'rule') {
+      const rule = kwMatch.rule;
+      const normUser = userMessage.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const hasConcreteDoubt =
+        !(normUser.includes('hola, quiero informacion sobre los apuntes de ingles del profesor capi') && normUser.length < 95) &&
+        ['viaj', 'trabaj', 'audio', 'video', 'clase', 'fisic', 'impres', 'plin', 'descuent', 'b2', 'examen', 'desde cero', 'no se nada', 'principi', '12 tiempos', 'ejercic', 'bono', '200 frases', 'celular', 'pagina', 'temas', 'titular', 'sirve para', 'que trae', 'explica'].some((t) => normUser.includes(t));
+
+      if (rule.id === 'kw_capi_ventas' && hasConcreteDoubt) {
+        keywordGuide =
+          'Este es el primer contacto de interés del cliente y trae una duda concreta. Responde primero su duda con precisión usando el índice verificado del libro, e incluye los datos clave de la oferta (435 páginas PDF, 12 tiempos verbales, 200 tarjetas de regalo, *S/10*, *Yape al 934 468 688*). La imagen CAPI_VENTAS se adjuntará automáticamente.';
+        forceSendImage = rule.mediaFile || rule.mediaId || 'CAPI_VENTAS';
+        markRuleId = rule.id;
+      } else {
+        const nextSentRuleIds =
+          rule.sendOncePerChat && !sentRuleIds.includes(rule.id)
+            ? [...sentRuleIds, rule.id]
+            : sentRuleIds;
+        if ((rule.actionType === 'exact' || rule.actionType === 'menu') && (kwMatch.replyMessages.length > 0 || kwMatch.mediaUrl || (kwMatch.mediaUrls && kwMatch.mediaUrls.length > 0))) {
+          const allowedUrls = (kwMatch.mediaUrls?.length ? kwMatch.mediaUrls : (kwMatch.mediaUrl ? [kwMatch.mediaUrl] : []))
+            .filter((u) => {
+              const id = decodeURIComponent(u.split('/').pop() || '').replace(/\.[^.]+$/, '').toUpperCase();
+              return !PRIVATE_MEDIA_IDS.has(id) || simulateMapasEligible;
+            });
+          return res.json({
+            ok: true,
+            source: 'keyword_rule',
+            matchedRuleName: `${rule.name}${allowedUrls.length ? ` + 🖼️ ${allowedUrls.length} img` : ''} ("${kwMatch.matchedKeyword}")`,
+            reply: kwMatch.replyMessages.join('\n\n'),
+            replies: kwMatch.replyMessages.length ? kwMatch.replyMessages : [''],
+            mediaUrl: allowedUrls[0] || '',
+            mediaUrls: allowedUrls,
+            mediaId: kwMatch.mediaId || '',
+            nextPendingMenuRuleId: rule.actionType === 'menu' ? rule.id : '',
+            nextSentRuleIds,
+            crmMeta: {
+              stage: rule.stage || 'interested',
+              intentScore: rule.pauseAndHandoff ? 85 : 55,
+              interest: rule.tag || rule.name,
+              objection: '',
+              needsHuman: Boolean(rule.pauseAndHandoff)
+            },
+            modelUsed: 'Regla local (0 tokens)',
+            latencyMs: 5
+          });
+        }
+        if (rule.actionType === 'ai_guide') {
+          keywordGuide = rule.response || '';
+        }
+      }
+    }
+
+    // 2. Fall through to AI Agent (with Sleep context, Keyword Guide & Stage-Gated Media Actions)
+    const availableMedia = listMediaFiles().filter(
+      (m) => !PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || simulateMapasEligible
+    );
+    const alreadySentCard = sentRuleIds.includes('kw_capi_ventas');
+    const result = await generateAIReply({
+      config: overrideConfig,
+      history,
+      userMessage,
+      senderName: 'Cliente de Prueba',
+      includeCrm: true,
+      isSleepMode: simulateSleep,
+      keywordGuide,
+      availableMedia,
+      alreadySentCard,
+      mapasEligible: simulateMapasEligible
+    });
+
+    const reqIds = [
+      ...(forceSendImage ? [forceSendImage] : []),
+      ...(Array.isArray(result.crmMeta?.sendImages) ? result.crmMeta.sendImages : (result.crmMeta?.sendImage ? [result.crmMeta.sendImage] : []))
+    ];
+    const resolvedList = [...new Set(reqIds)]
+      .map((id) => resolveMediaByIdOrFile(id))
+      .filter((m) => m && (!PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || simulateMapasEligible));
+    const nextSentRuleIds =
+      resolvedList.some((m) => m.id.toUpperCase() === 'CAPI_VENTAS') && !sentRuleIds.includes(markRuleId || 'kw_capi_ventas')
+        ? [...sentRuleIds, markRuleId || 'kw_capi_ventas']
+        : sentRuleIds;
+
+    res.json({
+      ok: true,
+      source: keywordGuide ? 'ai_guide' : 'ai',
+      matchedRuleName: resolvedList.length ? `Agente IA + 🖼️ ${resolvedList.map((m) => m.id).join(', ')}` : (kwMatch?.rule?.name || ''),
+      reply: result.replyText,
+      replies: [result.replyText],
+      mediaUrl: resolvedList[0]?.url || '',
+      mediaUrls: resolvedList.map((m) => m.url),
+      mediaId: resolvedList[0]?.id || '',
+      nextPendingMenuRuleId: '',
+      nextSentRuleIds,
+      crmMeta: result.crmMeta,
+      modelUsed: result.modelUsed,
+      failoverUsed: result.failoverUsed,
+      latencyMs: result.latencyMs
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== AI CHAT ANALYZER (SINGLE + GLOBAL) ====================
+
+app.post('/api/ai/analyze-chat/:jid', async (req, res) => {
+  try {
+    const jid = decodeURIComponent(req.params.jid);
+    const chat = getChatByJid(jid);
+    if (!chat) return res.status(404).json({ ok: false, error: 'Conversación no encontrada.' });
+
+    const config = loadConfig();
+    const analysis = await analyzeChatConversation({ config, chat });
+    const updated = updateChatCrm(jid, {
+      stage: analysis.stage,
+      intentScore: analysis.intentScore,
+      intentLabel: analysis.intentLabel,
+      isSuspectBuyer: analysis.isSuspectBuyer,
+      interest: analysis.interest,
+      estimatedValue: analysis.estimatedValue || chat.crm?.estimatedValue || 0,
+      objection: analysis.objection,
+      nextAction: analysis.nextAction,
+      recommendedOfferId: analysis.recommendedOfferId,
+      aiSummary: analysis.aiSummary,
+      suggestedReply: analysis.suggestedReply,
+      tags: analysis.tags?.length ? analysis.tags : chat.crm?.tags || [],
+      needsHuman: analysis.needsHuman,
+      lastAnalyzedAt: Date.now()
+    });
+
+    broadcastChatsAndMetrics();
+    pushLog({
+      level: 'info',
+      text: `Chat "${chat.name}" analizado: ${analysis.intentLabel} (${analysis.intentScore}%).`
+    });
+    res.json({ ok: true, analysis, chat: updated });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/ai/analyze-all', async (_req, res) => {
+  try {
+    const config = loadConfig();
+    const allChats = Object.values(loadChats())
+      .filter((c) => !c.isGroup && Array.isArray(c.messages) && c.messages.length > 0)
+      .sort((a, b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0))
+      .slice(0, 20);
+
+    if (allChats.length === 0) {
+      return res.json({
+        ok: true,
+        analyzedCount: 0,
+        report: loadGlobalAnalysis(),
+        message: 'No hay chats con mensajes disponibles para analizar.'
+      });
+    }
+
+    const updatedChats = [];
+    const errors = [];
+
+    for (let i = 0; i < allChats.length; i += 2) {
+      const batch = allChats.slice(i, i + 2);
+      const settled = await Promise.allSettled(
+        batch.map(async (chat) => {
+          const analysis = await analyzeChatConversation({ config, chat });
+          const updated = updateChatCrm(chat.jid, {
+            stage: analysis.stage,
+            intentScore: analysis.intentScore,
+            intentLabel: analysis.intentLabel,
+            isSuspectBuyer: analysis.isSuspectBuyer,
+            interest: analysis.interest,
+            estimatedValue: analysis.estimatedValue || chat.crm?.estimatedValue || 0,
+            objection: analysis.objection,
+            nextAction: analysis.nextAction,
+            recommendedOfferId: analysis.recommendedOfferId,
+            aiSummary: analysis.aiSummary,
+            suggestedReply: analysis.suggestedReply,
+            tags: analysis.tags?.length ? analysis.tags : chat.crm?.tags || [],
+            needsHuman: analysis.needsHuman,
+            lastAnalyzedAt: Date.now()
+          });
+          return updated;
+        })
+      );
+
+      for (const item of settled) {
+        if (item.status === 'fulfilled' && item.value) {
+          updatedChats.push(item.value);
+        } else if (item.status === 'rejected') {
+          errors.push(item.reason?.message || 'Error en análisis');
+        }
+      }
+    }
+
+    if (updatedChats.length === 0 && errors.length > 0) {
+      return res.status(400).json({ ok: false, error: errors[0] });
+    }
+
+    const report = await generateGlobalExecutiveReport({ config, analyzedChats: updatedChats });
+    saveGlobalAnalysis(report);
+    broadcastChatsAndMetrics();
+
+    pushLog({
+      level: 'success',
+      text: `Análisis global completado: ${updatedChats.length} chats clasificados (${report.suspectBuyersCount} interesados detectados).`
+    });
+
+    res.json({
+      ok: true,
+      analyzedCount: updatedChats.length,
+      failedCount: errors.length,
+      report,
+      analytics: getAnalytics()
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== AI COPILOT & OFFER TOOLKIT BUILDER ====================
+
+app.post('/api/chats/:jid/ai-copilot', async (req, res) => {
+  try {
+    const jid = decodeURIComponent(req.params.jid);
+    const chat = getChatByJid(jid);
+    if (!chat) return res.status(404).json({ ok: false, error: 'Chat no encontrado.' });
+
+    const config = loadConfig();
+    const offerId = req.body?.offerId || '';
+    const mode = req.body?.mode || 'reply';
+    const offer = offerId ? (config.offers || []).find((o) => o.id === offerId) : null;
+
+    const result = await generateCopilotDraft({ config, chat, offer, mode });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/ai/generate-offer-tools', async (req, res) => {
+  try {
+    const config = loadConfig();
+    let offer = req.body?.offer || null;
+    if (!offer && req.body?.offerId) {
+      offer = (config.offers || []).find((o) => o.id === req.body.offerId);
+    }
+    if (!offer || !offer.name) {
+      return res.status(400).json({ ok: false, error: 'Selecciona o crea una oferta válida primero.' });
+    }
+
+    const waState = wa.getState();
+    const toolkit = await generateOfferToolkit({
+      config,
+      offer,
+      connectedPhone: waState?.user?.phone || ''
+    });
+
+    const existing = Array.isArray(config.savedToolkits) ? config.savedToolkits : [];
+    const nextToolkits = [toolkit, ...existing.filter((k) => k.offerId !== toolkit.offerId)].slice(0, 12);
+    const updated = saveConfig({ savedToolkits: nextToolkits });
+    io.emit('config:updated', buildConfigSummary(updated));
+
+    pushLog({ level: 'success', text: `Kit de herramientas generado para oferta "${offer.name}".` });
+    res.json({ ok: true, toolkit, savedToolkits: nextToolkits });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/tools/apply', (req, res) => {
+  try {
+    const { action, payload } = req.body || {};
+    const config = loadConfig();
+    const pb = { ...config.salesPlaybook };
+
+    if (action === 'keyword') {
+      const kw = String(payload?.keyword || '').trim().toUpperCase();
+      if (!kw) throw new Error('Palabra clave vacía.');
+      const list = [...(pb.keywordTriggers || [])].filter(
+        (k) => !(k.keywords || [k.keyword]).some((w) => String(w || '').toUpperCase() === kw)
+      );
+      list.unshift(
+        normalizeKeywordRule({
+          id: `kw_${Date.now()}`,
+          name: `Oferta: ${payload?.tag || kw}`,
+          keywords: [kw],
+          matchType: 'contains',
+          actionType: 'exact',
+          when: 'always',
+          tag: String(payload?.tag || kw).trim(),
+          stage: 'interested',
+          response: String(payload?.response || '').trim(),
+          enabled: true
+        })
+      );
+      pb.keywordTriggers = list;
+    } else if (action === 'quick_reply') {
+      const text = String(payload?.text || '').trim();
+      if (!text) throw new Error('Texto vacío.');
+      const title = String(payload?.title || 'Oferta').trim();
+      const shortcut = String(payload?.shortcut || '/oferta').trim();
+      const list = [...(pb.quickReplies || [])].filter((q) => q.title !== title);
+      list.unshift({ id: `qr_${Date.now()}`, title, shortcut, text });
+      pb.quickReplies = list;
+    } else if (action === 'objection') {
+      const response = String(payload?.response || '').trim();
+      if (!response) throw new Error('Respuesta vacía.');
+      const objection = String(payload?.objection || 'Está muy caro / Precio').trim();
+      const list = [...(pb.objections || [])];
+      list.unshift({ id: `obj_${Date.now()}`, objection, response });
+      pb.objections = list;
+    } else if (action === 'followup') {
+      const message = String(payload?.message || '').trim();
+      if (!message) throw new Error('Mensaje vacío.');
+      pb.autoFollowUp = {
+        ...pb.autoFollowUp,
+        enabled: true,
+        message
+      };
+    } else {
+      throw new Error('Acción no reconocida.');
+    }
+
+    const updated = saveConfig({ salesPlaybook: pb });
+    io.emit('config:updated', buildConfigSummary(updated));
+    pushLog({ level: 'success', text: `Herramienta aplicada al Agente IA (${action}).` });
+    res.json({ ok: true, config: updated });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== CHATS & CRM ====================
+
+app.get('/api/chats', (_req, res) => {
+  res.json({ chats: getChatSummaries() });
+});
+
+app.get('/api/chats/:jid', (req, res) => {
+  const jid = decodeURIComponent(req.params.jid);
+  const chat = getChatByJid(jid);
+  if (!chat) {
+    return res.status(404).json({ error: 'Chat no encontrado' });
+  }
+  markChatRead(jid);
+  broadcastChatsAndMetrics();
+  res.json({ chat });
+});
+
+app.post('/api/chats/send', async (req, res) => {
+  try {
+    const { jid, phone, text } = req.body || {};
+    const result = await wa.sendManualMessage(jid || phone, text);
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// Operator-only private delivery endpoint (unified with Orders & Reconciliation engine)
+app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
+  try {
+    const jid = decodeURIComponent(req.params.jid);
+    const chat = getChatByJid(jid);
+    if (!chat) return res.status(404).json({ ok: false, error: 'Chat no encontrado.' });
+    const sku = req.body?.sku === 'MAPAS_CAPI' ? 'MAPAS_CAPI' : 'LIBRO_CAPI';
+    const txRef = String(req.body?.txRef || '').trim();
+    const config = loadConfig();
+
+    const ordRes = createOrReuseOpenOrder({
+      jid,
+      chatName: chat.name,
+      phone: chat.phone,
+      sku,
+      paymentMethod: 'yape',
+      config
+    });
+    if (!ordRes.ok) {
+      return res.status(400).json({ ok: false, error: ordRes.message || ordRes.error });
+    }
+    const recRes = reconcileOrderByOperator({
+      orderId: ordRes.order.id,
+      txRef,
+      source: 'operador',
+      receiverAccount: config.privateDelivery?.yapeNumber || '934468688'
+    });
+    if (!recRes.ok) {
+      return res.status(400).json({ ok: false, error: recRes.error });
+    }
+
+    const delivered = await wa.deliverConfirmedOrder(recRes.order);
+    broadcastChatsAndMetrics();
+    res.json({ ok: true, order: delivered.order, chat: delivered.chat, message: delivered.message });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== VENTAS, CONCILIACIÓN OCR & ENTREGAS PRIVADAS ====================
+
+app.get('/api/sales/dashboard', (req, res) => {
+  const range = String(req.query?.range || 'today');
+  const config = loadConfig();
+  const pd = config.privateDelivery || {};
+  const metrics = getSalesDashboardMetrics(range);
+  res.json({
+    ok: true,
+    ...metrics,
+    skus: [
+      {
+        ...SKUS.LIBRO_CAPI,
+        resourceReady: Boolean(String(pd.libroLink || pd.deliveryLink || '').trim()),
+        mediaId: 'CAPI_VENTAS'
+      },
+      {
+        ...SKUS.MAPAS_CAPI,
+        resourceReady: Boolean(String(pd.mapasLink || '').trim()),
+        mediaId: MAPAS_PROMO_MEDIA_ID
+      }
+    ],
+    privateConfigSummary: {
+      yapeNumber: pd.yapeNumber || '934 468 688',
+      backupTransferAccount: pd.backupTransferAccount || '19102058676069',
+      backupTransferBank: pd.backupTransferBank || '',
+      backupTransferHolder: pd.backupTransferHolder || '',
+      backupTransferCci: pd.backupTransferCci || '',
+      libroLinkSet: Boolean(String(pd.libroLink || pd.deliveryLink || '').trim()),
+      mapasLinkSet: Boolean(String(pd.mapasLink || '').trim())
+    }
+  });
+});
+
+app.get('/api/sales/orders/:id', (req, res) => {
+  const order = getOrderById(req.params.id);
+  if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
+  const store = loadOrdersStore();
+  const receipts = store.receipts.filter((r) => r.orderId === order.id || order.receiptIds?.includes(r.id));
+  const movement = order.matchedMovementId ? store.movements.find((m) => m.id === order.matchedMovementId) : null;
+  const elig = canAccessMapasOffer(order.jid, loadConfig());
+  res.json({ ok: true, order, receipts, movement, mapasEligibility: elig });
+});
+
+app.get('/api/sales/chat-orders/:jid', (req, res) => {
+  const jid = decodeURIComponent(req.params.jid);
+  const config = loadConfig();
+  res.json({
+    ok: true,
+    orders: getOrdersByJid(jid),
+    mapasEligibility: canAccessMapasOffer(jid, config)
+  });
+});
+
+app.get('/api/sales/receipt-image/:file', (req, res) => {
+  const abs = resolveReceiptImagePath(req.params.file);
+  if (!abs) return res.status(404).send('No encontrado');
+  res.sendFile(abs);
+});
+
+app.get('/api/sales/export.csv', (_req, res) => {
+  const csv = exportOrdersSafeCsv();
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="aula-prime-ventas.csv"');
+  res.send('\uFEFF' + csv);
+});
+
+app.post('/api/sales/movements', (req, res) => {
+  const resMov = registerOfficialMovement(req.body || {});
+  if (!resMov.ok) return res.status(400).json(resMov);
+  io.emit('orders:updated', getSalesDashboardMetrics('today'));
+  res.json(resMov);
+});
+
+app.post('/api/sales/orders/:id/reconcile', async (req, res) => {
+  try {
+    const config = loadConfig();
+    const recRes = reconcileOrderByOperator({
+      orderId: req.params.id,
+      txRef: req.body?.txRef || '',
+      source: req.body?.source || 'operador',
+      receiverAccount: config.privateDelivery?.yapeNumber || '934468688',
+      note: req.body?.note || ''
+    });
+    if (!recRes.ok) return res.status(400).json(recRes);
+
+    let delivery = null;
+    if (req.body?.autoDeliver !== false) {
+      try {
+        delivery = await wa.deliverConfirmedOrder(recRes.order);
+      } catch (delErr) {
+        delivery = { ok: false, error: delErr.message };
+      }
+    }
+    io.emit('orders:updated', getSalesDashboardMetrics('today'));
+    res.json({ ok: true, order: delivery?.order || recRes.order, delivery });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/sales/orders/:id/deliver', async (req, res) => {
+  try {
+    const order = getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
+    const isResend = Boolean(req.body?.isResend || order.deliveryStatus === 'ENVIADO' || order.deliveryStatus === 'ENTREGADO');
+    const result = await wa.deliverConfirmedOrder(order, { isResend });
+    res.json({ ok: true, order: result.order });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/sales/orders/:id/mark-delivered', async (req, res) => {
+  try {
+    const order = markOrderDeliveredManually(req.params.id, req.body?.reason || 'Confirmado por operador');
+    if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
+    let mapasOfferResult = null;
+    if (req.body?.sendMapasOffer && order.sku === 'LIBRO_CAPI') {
+      try {
+        mapasOfferResult = await wa.sendPrivateMapasOffer(order.jid, order.id);
+      } catch (e) {
+        mapasOfferResult = { ok: false, error: e.message };
+      }
+    }
+    io.emit('orders:updated', getSalesDashboardMetrics('today'));
+    res.json({ ok: true, order, mapasOfferResult });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/sales/orders/:id/send-mapas-offer', async (req, res) => {
+  try {
+    const order = getOrderById(req.params.id);
+    if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
+    await wa.sendPrivateMapasOffer(order.jid, order.id, { force: Boolean(req.body?.force) });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/sales/orders/:id/revert', (req, res) => {
+  const order = revertOrderPayment(req.params.id, req.body?.reason || 'Reverso manual');
+  if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
+  io.emit('orders:updated', getSalesDashboardMetrics('today'));
+  res.json({ ok: true, order });
+});
+
+app.post('/api/sales/receipts/:id/request-clear', async (req, res) => {
+  try {
+    const store = loadOrdersStore();
+    const rcpt = store.receipts.find((r) => r.id === req.params.id);
+    if (!rcpt) return res.status(404).json({ ok: false, error: 'Captura no encontrada.' });
+    await wa.sendManualMessage(rcpt.jid, FIXED_RECEIPT_MESSAGES.BORROSA);
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/sales/test-ocr', async (req, res) => {
+  try {
+    const config = loadConfig();
+    const { dataUrl, filePath, jid, sku } = req.body || {};
+    let buf = null;
+    let mimeType = 'image/png';
+    if (filePath && fs.existsSync(filePath)) {
+      buf = fs.readFileSync(filePath);
+      mimeType = filePath.toLowerCase().endsWith('.jpg') || filePath.toLowerCase().endsWith('.jpeg') ? 'image/jpeg' : 'image/png';
+    } else if (dataUrl) {
+      const m = String(dataUrl).match(/^data:(image\/[a-z]+);base64,(.+)$/i);
+      if (!m) throw new Error('dataUrl inválido');
+      mimeType = m[1];
+      buf = Buffer.from(m[2], 'base64');
+    } else {
+      throw new Error('Envía dataUrl o filePath');
+    }
+
+    const vision = await analyzeReceiptImageWithGemini({ config, imageBuffer: buf, mimeType });
+    let evaluation = null;
+    if (jid) {
+      if (sku) {
+        createOrReuseOpenOrder({ jid, chatName: 'Prueba OCR', phone: '', sku, config });
+      }
+      evaluation = recordReceiptAndEvaluate({
+        jid,
+        chatName: 'Prueba OCR',
+        phone: '',
+        msgId: `test_${Date.now()}`,
+        imageBuffer: buf,
+        mimeType,
+        ocr: vision.ocr,
+        config
+      });
+      io.emit('orders:updated', getSalesDashboardMetrics('today'));
+    }
+    res.json({ ok: true, modelUsed: vision.modelUsed, ocr: vision.ocr, evaluation });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.patch('/api/chats/:jid/crm', (req, res) => {
+  const jid = decodeURIComponent(req.params.jid);
+  const chat = updateChatCrm(jid, req.body || {});
+  if (!chat) {
+    return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
+  }
+  broadcastChatsAndMetrics();
+  res.json({ ok: true, chat });
+});
+
+app.post('/api/chats/:jid/ai-summary', async (req, res) => {
+  try {
+    const jid = decodeURIComponent(req.params.jid);
+    const chat = getChatByJid(jid);
+    if (!chat) return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
+    const analysis = await analyzeChatConversation({ config: loadConfig(), chat });
+    const updated = updateChatCrm(jid, {
+      stage: analysis.stage,
+      intentScore: analysis.intentScore,
+      intentLabel: analysis.intentLabel,
+      isSuspectBuyer: analysis.isSuspectBuyer,
+      interest: analysis.interest,
+      objection: analysis.objection,
+      nextAction: analysis.nextAction,
+      aiSummary: analysis.aiSummary,
+      suggestedReply: analysis.suggestedReply,
+      lastAnalyzedAt: Date.now()
+    });
+    broadcastChatsAndMetrics();
+    res.json({ ok: true, summary: analysis.aiSummary, analysis, chat: updated });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/chats/:jid/ai-followup', async (req, res) => {
+  try {
+    const jid = decodeURIComponent(req.params.jid);
+    const chat = getChatByJid(jid);
+    if (!chat) return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
+    const result = await generateCopilotDraft({ config: loadConfig(), chat, mode: 'followup' });
+    res.json({ ok: true, draft: result.draft, modelUsed: result.modelUsed });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/chats/:jid/ai-pause', (req, res) => {
+  const jid = decodeURIComponent(req.params.jid);
+  const paused = Boolean(req.body?.paused);
+  let chat = setChatAiPaused(jid, paused);
+  if (!chat) {
+    return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
+  }
+  // When user manually reactivates the bot on a chat, also clear any previous
+  // "No comercial / personal" shield so the bot immediately responds on this chat.
+  if (!paused && chat.crm) {
+    const cleanTags = (chat.crm.tags || []).filter(
+      (t) => !['personal', 'familiar', 'no-comercial', 'no comercial', 'interno', 'equivocado', 'spam'].includes(String(t).toLowerCase())
+    );
+    const crmFix = { needsHuman: false };
+    if (String(chat.crm.intentLabel || '').toLowerCase() === 'no comercial') crmFix.intentLabel = '';
+    if (chat.crm.stage === 'lost') crmFix.stage = 'new';
+    if (cleanTags.length !== (chat.crm.tags || []).length) crmFix.tags = cleanTags;
+    chat = updateChatCrm(jid, crmFix) || chat;
+  }
+  broadcastChatsAndMetrics();
+  pushLog({
+    level: 'info',
+    text: paused
+      ? `Agente pausado en "${chat.name}" (control manual).`
+      : `Agente IA reactivado en "${chat.name}" (listo para responder automáticamente).`
+  });
+  res.json({ ok: true, chat });
+});
+
+app.post('/api/chats/:jid/clear', (req, res) => {
+  const jid = decodeURIComponent(req.params.jid);
+  const chat = clearChatMessages(jid);
+  if (!chat) {
+    return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
+  }
+  broadcastChatsAndMetrics();
+  res.json({ ok: true, chat });
+});
+
+app.delete('/api/chats/:jid', (req, res) => {
+  const jid = decodeURIComponent(req.params.jid);
+  const removed = deleteChat(jid);
+  broadcastChatsAndMetrics();
+  res.json({ ok: removed });
+});
+
+app.post('/api/whatsapp/reconnect', async (_req, res) => {
+  pushLog({ level: 'info', text: 'Reiniciando conexión con WhatsApp...' });
+  wa.start();
+  res.json({ ok: true });
+});
+
+app.post('/api/whatsapp/logout', async (_req, res) => {
+  pushLog({ level: 'warn', text: 'Cerrando sesión de WhatsApp y generando nuevo QR...' });
+  await wa.logoutAndReset();
+  res.json({ ok: true });
+});
+
+app.get('/api/logs', (_req, res) => {
+  res.json({ logs: recentLogs });
+});
+
+// ==================== SOCKET.IO ====================
+
+io.on('connection', (socket) => {
+  const config = loadConfig();
+  socket.emit('wa:status', wa.getState());
+  socket.emit('wa:chats', getChatSummaries());
+  socket.emit('crm:analytics', getAnalytics());
+  socket.emit('config:updated', buildConfigSummary(config));
+  socket.emit('bot:logs-init', recentLogs);
+});
+
+process.on('SIGINT', () => {
+  flushChatsSync();
+  process.exit(0);
+});
+
+process.on('SIGTERM', () => {
+  flushChatsSync();
+  process.exit(0);
+});
+
+server.listen(PORT, HOST, () => {
+  const url = `http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`;
+  console.log('');
+  console.log('======================================================');
+  console.log('   WhatsApp Business Agent & CRM Suite');
+  console.log(`   Disponible en: ${url}`);
+  console.log('======================================================');
+  console.log('');
+  wa.start();
+});

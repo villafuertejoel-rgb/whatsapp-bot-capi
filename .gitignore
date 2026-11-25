@@ -1,0 +1,8 @@
+node_modules/
+auth_info_baileys/
+data/chats.json
+data/orders.json
+data/receipts/
+data/global_analysis.json
+.env
+*.log

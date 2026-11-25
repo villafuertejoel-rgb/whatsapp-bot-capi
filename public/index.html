@@ -1,0 +1,1724 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Business Agent — CRM &amp; Ventas WhatsApp</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- ==================== SIDEBAR NAVIGATION ==================== -->
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <strong id="brandBusinessName">Aula Prime</strong>
+          <span>Business Agent</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Navegación principal">
+        <div class="nav-section">
+          <span class="nav-section-title">Operación</span>
+
+          <button class="nav-link active" data-view="dashboard">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+            <span>Panel</span>
+          </button>
+
+          <button class="nav-link" data-view="chats">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+            <span>Conversaciones</span>
+            <span class="nav-count hidden" id="navUnreadBadge">0</span>
+          </button>
+
+          <button class="nav-link" data-view="pipeline">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="5" height="16" rx="1"/><rect x="10" y="4" width="5" height="11" rx="1"/><rect x="17" y="4" width="4" height="14" rx="1"/></svg>
+            <span>Embudo</span>
+          </button>
+
+          <button class="nav-link" data-view="sales">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>
+            <span>Ventas y Pagos</span>
+            <span class="nav-count hidden" id="navReviewBadge">0</span>
+          </button>
+        </div>
+
+        <div class="nav-section">
+          <span class="nav-section-title">Comercial</span>
+
+          <button class="nav-link" data-view="offers">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg>
+            <span>Ofertas y Catálogo</span>
+          </button>
+
+          <button class="nav-link" data-view="agent">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a4 4 0 0 1 4 4v1h2a2 2 0 0 1 2 2v8a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V9a2 2 0 0 1 2-2h2V6a4 4 0 0 1 4-4z"/><circle cx="9.5" cy="13.5" r="1"/><circle cx="14.5" cy="13.5" r="1"/></svg>
+            <span>Agente Comercial</span>
+          </button>
+        </div>
+
+        <div class="nav-section">
+          <span class="nav-section-title">Sistema</span>
+
+          <button class="nav-link" data-view="settings">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+            <span>Configuración</span>
+            <span class="nav-dot hidden" id="navAlertDot"></span>
+          </button>
+        </div>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button class="account-pill" data-go-settings="whatsapp" title="Estado de WhatsApp">
+          <div class="account-avatar" id="sidebarAvatar">WA</div>
+          <div class="account-info">
+            <strong id="sidebarAccountName">Conectando...</strong>
+            <span id="sidebarAccountPhone">WhatsApp Business</span>
+          </div>
+          <span class="status-dot warn" id="sidebarWaDot"></span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ==================== MAIN WORKSPACE ==================== -->
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-title-group">
+          <h1 id="topbarTitle">Panel</h1>
+          <span class="topbar-sep">/</span>
+          <span class="topbar-desc" id="topbarSubtitle">Inteligencia comercial y métricas de WhatsApp</span>
+        </div>
+
+        <div class="topbar-controls">
+          <button class="health-pill" id="topbarScheduleBtn" data-go-agent="agent-schedule" title="Configurar horario nocturno y guardia">
+            <span class="status-dot warn" id="topbarScheduleDot"></span>
+            <span id="topbarScheduleText">Modo nocturno</span>
+          </button>
+
+          <button class="health-pill" id="topbarHealthBtn" data-go-settings="ai" title="Estado de conexión y modelo activo">
+            <span class="status-dot warn" id="topbarAiDot"></span>
+            <span id="topbarAiText">Configurar motor</span>
+          </button>
+
+          <label class="agent-switch-pill" id="masterBotPill" title="Activar o pausar respuestas automáticas">
+            <span class="agent-switch-label" id="masterBotText">Agente activo</span>
+            <span class="toggle-control">
+              <input type="checkbox" id="globalBotToggle" checked />
+              <span class="toggle-track"></span>
+            </span>
+          </label>
+
+          <button class="btn btn-primary btn-sm" id="topNewChatBtn">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            <span>Nuevo mensaje</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="view-stage">
+        <!-- ==================== 1. PANEL & ANALIZADOR GENERAL ==================== -->
+        <section class="view active" id="view-dashboard">
+          <div class="page-body">
+            <!-- Compact onboarding bar (auto-hides when WhatsApp + AI are configured) -->
+            <div class="setup-strip hidden" id="setupStrip">
+              <div class="setup-strip-info">
+                <strong>Completa tu configuración inicial</strong>
+                <span id="setupStripDesc">Vincula WhatsApp y verifica tu motor de IA para comenzar a atender y analizar chats.</span>
+              </div>
+              <div class="setup-strip-actions">
+                <button class="btn btn-secondary btn-sm" data-go-settings="whatsapp" id="setupGoWaBtn">Conectar WhatsApp</button>
+                <button class="btn btn-primary btn-sm" data-go-settings="ai" id="setupGoAiBtn">Verificar modelos IA</button>
+              </div>
+            </div>
+
+            <!-- Compact Sleep Guard & Morning Digest Strip -->
+            <div class="guard-strip" id="dashGuardStrip">
+              <div class="guard-strip-left">
+                <div class="guard-icon">
+                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+                </div>
+                <div class="guard-strip-text">
+                  <strong id="dashGuardTitle">Guardia nocturna · En espera</strong>
+                  <span id="dashGuardDesc">El agente responderá automáticamente solo en tu horario de descanso configurado.</span>
+                </div>
+              </div>
+              <div class="guard-strip-actions">
+                <button type="button" class="btn btn-secondary btn-sm" data-go-agent="agent-schedule">Configurar horario</button>
+                <button type="button" class="btn btn-primary btn-sm" id="dashForceSleepBtn">Activar guardia ahora</button>
+              </div>
+            </div>
+
+            <!-- 4 Executive KPI Cards -->
+            <div class="kpi-row">
+              <div class="kpi-card">
+                <div class="kpi-label">Conversaciones activas</div>
+                <div class="kpi-number" id="kpiTotalLeads">0</div>
+                <div class="kpi-meta" id="kpiUnreadText">0 sin leer</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Interesados detectados</div>
+                <div class="kpi-number accent" id="kpiSuspects">0</div>
+                <div class="kpi-meta" id="kpiHotText">0 con alta intención de compra</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Valor en embudo</div>
+                <div class="kpi-number" id="kpiPipelineValue">S/ 0</div>
+                <div class="kpi-meta" id="kpiActiveDeals">0 en negociación</div>
+              </div>
+              <div class="kpi-card">
+                <div class="kpi-label">Ventas cerradas</div>
+                <div class="kpi-number" id="kpiWonRevenue">S/ 0</div>
+                <div class="kpi-meta" id="kpiWonDeals">0 cerradas · 0 resp. agente</div>
+              </div>
+            </div>
+
+            <!-- Global Chat Analyzer Panel -->
+            <div class="panel-card analyzer-card">
+              <div class="panel-head">
+                <div>
+                  <h2>Analizador general de conversaciones</h2>
+                  <p class="panel-sub">Evalúa todos tus chats de WhatsApp, detecta prospectos con intención de compra, clasifica etapas y extrae objeciones automáticamente.</p>
+                </div>
+                <div class="panel-actions">
+                  <span class="meta-timestamp" id="lastAnalysisTime">Sin análisis global reciente</span>
+                  <button class="btn btn-primary" id="btnAnalyzeAllChats">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                    <span>Analizar todos los chats</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="analysis-summary-grid" id="globalAnalysisSummary">
+                <div class="analysis-insight-main">
+                  <div class="insight-eyebrow">Diagnóstico ejecutivo</div>
+                  <p id="gaExecutiveText">Pulsa "Analizar todos los chats" para clasificar automáticamente tus conversaciones, identificar clientes interesados y recibir recomendaciones de cierre.</p>
+                  <div class="insight-objection hidden" id="gaObjectionRow">
+                    <span>Objeción principal detectada:</span>
+                    <strong id="gaTopObjection">—</strong>
+                  </div>
+                </div>
+                <div class="analysis-recs">
+                  <div class="insight-eyebrow">Acciones recomendadas</div>
+                  <ul class="recs-list" id="gaRecsList">
+                    <li>Ejecuta el analizador general para priorizar oportunidades abiertas.</li>
+                    <li>Crea una oferta activa para que el agente cierre objeciones de precio.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            <!-- Bottom Split: Prioritized Leads Table + Funnel Summary -->
+            <div class="dashboard-grid">
+              <div class="panel-card">
+                <div class="panel-head compact">
+                  <div>
+                    <h3>Oportunidades priorizadas</h3>
+                    <p class="panel-sub">Clientes ordenados por probabilidad de compra detectada</p>
+                  </div>
+                  <div class="segmented-mini" id="dashLeadFilter">
+                    <button class="seg-mini-btn active" data-dash-filter="all">Todos</button>
+                    <button class="seg-mini-btn" data-dash-filter="suspects">Interesados</button>
+                    <button class="seg-mini-btn" data-dash-filter="human">Asesor</button>
+                  </div>
+                </div>
+
+                <div class="table-wrap">
+                  <table class="data-table">
+                    <thead>
+                      <tr>
+                        <th>Contacto</th>
+                        <th>Intención</th>
+                        <th>Etapa</th>
+                        <th>Interés / Objeción</th>
+                        <th class="col-right">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody id="priorityLeadsBody">
+                      <tr><td colspan="5" class="table-empty">Sin conversaciones registradas todavía.</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="panel-card">
+                <div class="panel-head compact">
+                  <div>
+                    <h3>Distribución del embudo</h3>
+                    <p class="panel-sub">Estado actual de tus prospectos</p>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" data-go-view="pipeline">Ver embudo</button>
+                </div>
+                <div class="funnel-list" id="dashFunnelBars"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 2. CONVERSACIONES (3-COL INBOX) ==================== -->
+        <section class="view" id="view-chats">
+          <div class="inbox-layout">
+            <!-- Col 1: Conversation Stream -->
+            <div class="inbox-list-pane">
+              <div class="inbox-list-head">
+                <div class="search-box">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+                  <input type="text" id="chatSearchInput" placeholder="Buscar contacto o mensaje..." autocomplete="off" />
+                </div>
+                <button class="icon-btn" id="inboxAnalyzeBtn" title="Analizar y clasificar todas las conversaciones">
+                  <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.9"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                </button>
+              </div>
+
+              <div class="inbox-filters">
+                <button class="filter-tab active" data-filter="all">Todos</button>
+                <button class="filter-tab" data-filter="suspects">Interesados</button>
+                <button class="filter-tab" data-filter="unread">Sin leer</button>
+                <button class="filter-tab" data-filter="human">Asesor</button>
+              </div>
+
+              <div class="inbox-items" id="chatList"></div>
+            </div>
+
+            <!-- Col 2: Active Thread Workspace -->
+            <div class="inbox-thread-pane">
+              <div class="thread-empty" id="chatEmptyState">
+                <div class="empty-state-box">
+                  <div class="empty-icon-circle">
+                    <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                  </div>
+                  <h3>Selecciona una conversación</h3>
+                  <p>Atiende tus mensajes de WhatsApp en tiempo real con análisis de intención, sugerencias comerciales y ficha CRM integrada.</p>
+                  <button class="btn btn-primary btn-sm" id="emptyNewChatBtn">Iniciar nuevo chat</button>
+                </div>
+              </div>
+
+              <div class="thread-active hidden" id="activeThread">
+                <div class="thread-header">
+                  <div class="thread-contact-info">
+                    <div class="avatar" id="activeChatAvatar">?</div>
+                    <div class="thread-contact-text">
+                      <div class="thread-name-line">
+                        <strong id="activeChatName">Contacto</strong>
+                        <span class="stage-pill new" id="activeChatStageBadge">Nuevo</span>
+                        <span class="score-pill hidden" id="activeChatScoreBadge">0%</span>
+                      </div>
+                      <span class="thread-subtext" id="activeChatSub">—</span>
+                    </div>
+                  </div>
+
+                  <div class="thread-header-actions">
+                    <label class="thread-mode-toggle" id="chatAiPill" title="Activar o pausar el agente automático en esta conversación">
+                      <span id="chatAiPillLabel">Agente IA</span>
+                      <span class="toggle-control small">
+                        <input type="checkbox" id="chatAiToggle" checked />
+                        <span class="toggle-track"></span>
+                      </span>
+                    </label>
+                    <button class="icon-btn" id="toggleCrmPanelBtn" title="Mostrar u ocultar ficha del cliente">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+                    </button>
+                    <button class="icon-btn" id="clearChatBtn" title="Limpiar historial local">
+                      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Contextual AI Insight Banner (Respond.io / Intercom style) -->
+                <div class="thread-insight-bar hidden" id="threadInsightBar">
+                  <div class="thread-insight-content">
+                    <span class="insight-tag" id="threadInsightTag">Análisis IA</span>
+                    <span class="insight-line" id="threadInsightText"></span>
+                  </div>
+                  <button type="button" class="link-btn" id="btnUseSuggestedReply">Usar sugerencia</button>
+                </div>
+
+                <div class="messages-viewport" id="messagesCanvas">
+                  <div class="messages-stream" id="messagesList"></div>
+                  <div class="typing-indicator hidden" id="chatTypingIndicator">
+                    <span class="typing-dots"><i></i><i></i><i></i></span>
+                    <span>El agente comercial está redactando...</span>
+                  </div>
+                </div>
+
+                <!-- Popovers anchored above composer -->
+                <div class="composer-wrap">
+                  <div class="composer-popover hidden" id="offersPopover">
+                    <div class="popover-head">
+                      <span>Aplicar oferta activa en respuesta</span>
+                      <button type="button" class="icon-btn xs" data-close-popovers>&times;</button>
+                    </div>
+                    <div class="popover-list" id="offersPopoverList"></div>
+                  </div>
+
+                  <div class="composer-popover hidden" id="quickRepliesPopover">
+                    <div class="popover-head">
+                      <span>Respuestas rápidas</span>
+                      <button type="button" class="icon-btn xs" data-close-popovers>&times;</button>
+                    </div>
+                    <div class="popover-list" id="quickRepliesPopoverList"></div>
+                  </div>
+
+                  <form class="composer-box" id="chatComposerForm">
+                    <textarea id="chatComposerInput" rows="1" placeholder="Escribe un mensaje o pulsa Sugerir respuesta..."></textarea>
+                    <div class="composer-footer">
+                      <div class="composer-tools">
+                        <button type="button" class="tool-chip" id="btnCopilotReply">
+                          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+                          <span>Sugerir respuesta</span>
+                        </button>
+                        <button type="button" class="tool-chip" id="btnOpenOffersPopover">
+                          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/></svg>
+                          <span>Oferta</span>
+                        </button>
+                        <button type="button" class="tool-chip" id="btnOpenQuickPopover">
+                          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                          <span>Atajos</span>
+                        </button>
+                      </div>
+                      <button type="submit" class="send-submit" title="Enviar mensaje">
+                        <span>Enviar</span>
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </div>
+
+            <!-- Col 3: Attio-Style Contextual CRM Inspector -->
+            <aside class="inspector-pane hidden" id="crmPanel">
+              <div class="inspector-head">
+                <strong>Ficha del cliente</strong>
+                <button type="button" class="btn btn-secondary btn-xs" id="btnAnalyzeSingleChat">Analizar chat</button>
+              </div>
+
+              <div class="inspector-body">
+                <!-- Intent Score Meter -->
+                <div class="intent-card">
+                  <div class="intent-row">
+                    <span>Intención de compra</span>
+                    <strong id="crmScoreText">Sin evaluar</strong>
+                  </div>
+                  <div class="intent-track">
+                    <div class="intent-bar" id="crmScoreBar" style="width: 0%"></div>
+                  </div>
+                  <div class="intent-sub" id="crmNextActionText">Ejecuta el análisis para detectar interés y próximo paso.</div>
+                </div>
+
+                <div class="prop-group">
+                  <div class="prop-field">
+                    <label for="crmStageSelect">Etapa</label>
+                    <select id="crmStageSelect">
+                      <option value="new">Nuevo</option>
+                      <option value="interested">Interesado</option>
+                      <option value="quoted">Cotizado</option>
+                      <option value="won">Venta cerrada</option>
+                      <option value="lost">No comercial / Perdido</option>
+                    </select>
+                  </div>
+
+                  <div class="prop-field">
+                    <label for="crmInterestInput">Producto de interés</label>
+                    <input type="text" id="crmInterestInput" placeholder="Ej. Plan Profesional" />
+                  </div>
+
+                  <div class="prop-field">
+                    <label for="crmValueInput">Valor estimado (<span id="crmCurrencyLabel">S/</span>)</label>
+                    <input type="number" id="crmValueInput" min="0" step="1" placeholder="0" />
+                  </div>
+
+                  <div class="prop-field">
+                    <label for="crmObjectionInput">Objeción detectada</label>
+                    <input type="text" id="crmObjectionInput" placeholder="Ninguna registrada" />
+                  </div>
+
+                  <label class="prop-checkbox">
+                    <input type="checkbox" id="crmNeedsHumanCheck" />
+                    <span>Requiere intervención de asesor humano</span>
+                  </label>
+                </div>
+
+                <div class="prop-divider"></div>
+
+                <div class="prop-field">
+                  <label>Etiquetas</label>
+                  <div class="tags-container" id="crmTagsList"></div>
+                  <div class="inline-input-row">
+                    <input type="text" id="crmNewTagInput" placeholder="Añadir etiqueta..." />
+                    <button type="button" class="btn btn-secondary btn-xs" id="crmAddTagBtn">Añadir</button>
+                  </div>
+                </div>
+
+                <div class="prop-field">
+                  <label for="crmNotesInput">Notas internas</label>
+                  <textarea id="crmNotesInput" rows="3" placeholder="Acuerdos, fechas o recordatorios privados..."></textarea>
+                </div>
+
+                <div class="inspector-summary hidden" id="crmAiSummaryBox"></div>
+
+                <div class="inspector-actions">
+                  <button type="button" class="btn btn-delivery btn-full hidden" id="btnConfirmDelivery">✅ Confirmar pago y entregar material</button>
+                  <button type="button" class="btn btn-primary btn-full" id="saveCrmBtn">Guardar ficha</button>
+                  <button type="button" class="btn btn-ghost btn-full btn-sm" id="btnGenFollowUp">Redactar seguimiento</button>
+                </div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- ==================== 3. EMBUDO VISUAL (KANBAN) ==================== -->
+        <section class="view" id="view-pipeline">
+          <div class="page-body pipeline-page">
+            <div class="page-toolbar">
+              <div>
+                <h2>Embudo comercial</h2>
+                <p class="panel-sub">Prospectos organizados por etapa. Cambia de columna o abre cualquier conversación en un clic.</p>
+              </div>
+              <div class="toolbar-actions">
+                <button class="btn btn-secondary" id="pipelineAnalyzeBtn">Clasificar todo con IA</button>
+                <button class="btn btn-primary" id="pipelineNewChatBtn">Nuevo prospecto</button>
+              </div>
+            </div>
+            <div class="kanban-grid" id="kanbanBoard"></div>
+          </div>
+        </section>
+
+        <!-- ==================== 3B. VENTAS, CONCILIACIÓN OCR & ENTREGAS (AULA PRIME) ==================== -->
+        <section class="view" id="view-sales">
+          <div class="page-body">
+            <div class="page-toolbar">
+              <div class="subtabs" id="salesSubtabs">
+                <button class="subtab active" data-subtab="sales-overview">Resumen</button>
+                <button class="subtab" data-subtab="sales-orders">Ventas</button>
+                <button class="subtab" data-subtab="sales-reconcile">Conciliación OCR</button>
+                <button class="subtab" data-subtab="sales-products">Productos y Entregas</button>
+              </div>
+              <div class="toolbar-actions">
+                <select id="salesRangeSelect" style="height:34px;padding:0 10px;border-radius:8px;border:1px solid var(--border);background:var(--bg-surface);font-size:12.5px;">
+                  <option value="today">Hoy (America/Lima)</option>
+                  <option value="yesterday">Ayer</option>
+                  <option value="7d">Últimos 7 días</option>
+                  <option value="30d">Últimos 30 días</option>
+                  <option value="all">Histórico completo</option>
+                </select>
+                <a class="btn btn-secondary btn-sm" href="/api/sales/export.csv" download="aula-prime-ventas.csv">Exportar CSV seguro</a>
+                <button type="button" class="btn btn-primary btn-sm" id="btnRefreshSales">Actualizar</button>
+              </div>
+            </div>
+
+            <!-- Subtab: Resumen -->
+            <div class="subtab-panel active" id="subtab-sales-overview">
+              <div class="sales-kpi-grid">
+                <div class="kpi-card">
+                  <span class="kpi-label">Ingresos confirmados</span>
+                  <strong class="kpi-val" id="salesKpiRevenue">S/ 0.00</strong>
+                  <span class="kpi-sub" id="salesKpiPeriod">Hoy · America/Lima</span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-label">Pedidos pagados</span>
+                  <strong class="kpi-val" id="salesKpiPaid">0</strong>
+                  <span class="kpi-sub" id="salesKpiReverted">Reversos: 0</span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-label">Pagos en revisión</span>
+                  <strong class="kpi-val" id="salesKpiReview">0</strong>
+                  <span class="kpi-sub">Capturas por conciliar</span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-label">Entregas pendientes</span>
+                  <strong class="kpi-val" id="salesKpiPendingDel">0</strong>
+                  <span class="kpi-sub">Pagados sin entregar</span>
+                </div>
+                <div class="kpi-card">
+                  <span class="kpi-label">Ventas Mapas S/6</span>
+                  <strong class="kpi-val" id="salesKpiMapas">0</strong>
+                  <span class="kpi-sub" id="salesKpiMapasConv">Conversión oferta: 0%</span>
+                </div>
+              </div>
+
+              <div class="panel-card" style="margin-top:16px;">
+                <div class="panel-head compact">
+                  <div>
+                    <h3>Resumen diario de ingresos y pedidos (hora de confirmación · America/Lima)</h3>
+                    <p class="panel-sub" id="salesCountedUntil">Contado hasta — · Excluye pendientes; reversos separados.</p>
+                  </div>
+                </div>
+                <div id="salesDailyChart" class="sales-daily-bars"></div>
+              </div>
+            </div>
+
+            <!-- Subtab: Tabla de Ventas -->
+            <div class="subtab-panel" id="subtab-sales-orders">
+              <div class="panel-card">
+                <div class="panel-head compact" style="margin-bottom:12px;">
+                  <div>
+                    <h3>Pedidos y entregas (Libro S/10 · Mapas S/6)</h3>
+                    <p class="panel-sub">Cada compra genera una orden independiente con estado de pago y estado de entrega por separado.</p>
+                  </div>
+                  <input type="text" id="salesOrderSearch" placeholder="Buscar orden (AP-...) o referencia..." style="width:240px;height:34px;padding:0 10px;border:1px solid var(--border);border-radius:8px;font-size:12.5px;" />
+                </div>
+                <div class="sales-table-wrap">
+                  <table class="sales-table">
+                    <thead>
+                      <tr>
+                        <th>Orden</th>
+                        <th>Fecha (Lima)</th>
+                        <th>Cliente</th>
+                        <th>Producto</th>
+                        <th>Importe</th>
+                        <th>Pago</th>
+                        <th>Entrega</th>
+                        <th>Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody id="salesOrdersTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtab: Conciliación OCR -->
+            <div class="subtab-panel" id="subtab-sales-reconcile">
+              <div class="panel-card">
+                <div class="panel-head compact" style="margin-bottom:12px;">
+                  <div>
+                    <h3>Cola de conciliación de comprobantes (Gemini Vision OCR)</h3>
+                    <p class="panel-sub">Compara la captura recibida con los datos extraídos por OCR y confirma solo tras verificar el abono oficial en tu Yape o banco.</p>
+                  </div>
+                </div>
+                <div id="salesReceiptsQueue" class="reconcile-stack"></div>
+              </div>
+            </div>
+
+            <!-- Subtab: Productos y Configuración Privada de Entregas -->
+            <div class="subtab-panel" id="subtab-sales-products">
+              <div class="two-col-layout">
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <h3>Catálogo por SKU y estado del recurso</h3>
+                    <p class="panel-sub">Si falta el enlace privado de un SKU, el sistema bloquea su cobro automático.</p>
+                    <div id="salesSkuCards" class="editor-stack" style="margin-top:12px;"></div>
+                  </div>
+                </div>
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <h3>Configuración privada del operador (invisible para la IA)</h3>
+                    <p class="panel-sub">Estos enlaces y cuentas bancarias nunca se envían al modelo Gemini.</p>
+                    <div class="field" style="margin-top:10px;">
+                      <label for="privYapeNum">Número oficial de Yape (YAPE_NUMERO)</label>
+                      <input type="text" id="privYapeNum" placeholder="934 468 688" />
+                    </div>
+                    <div class="field">
+                      <label for="privLibroLink">Enlace privado de entrega — Libro + 200 tarjetas (ACCESO_LIBRO)</label>
+                      <input type="url" id="privLibroLink" placeholder="https://drive.google.com/..." />
+                    </div>
+                    <div class="field">
+                      <label for="privMapasLink">Enlace privado de entrega — Mapas Mentales 301 págs (ACCESO_MAPAS)</label>
+                      <input type="url" id="privMapasLink" placeholder="Pega aquí el enlace privado aparte de los Mapas..." />
+                    </div>
+                    <div class="form-grid-2">
+                      <div class="field">
+                        <label for="privBankName">Banco respaldo (opcional)</label>
+                        <input type="text" id="privBankName" placeholder="Ej. BCP" />
+                      </div>
+                      <div class="field">
+                        <label for="privBankHolder">Titular respaldo (opcional)</label>
+                        <input type="text" id="privBankHolder" placeholder="Nombre titular" />
+                      </div>
+                    </div>
+                    <div class="form-grid-2">
+                      <div class="field">
+                        <label for="privBankAccount">Cuenta respaldo</label>
+                        <input type="text" id="privBankAccount" placeholder="19102058676069" />
+                      </div>
+                      <div class="field">
+                        <label for="privBankCci">CCI respaldo (opcional)</label>
+                        <input type="text" id="privBankCci" placeholder="20 dígitos (opcional)" />
+                      </div>
+                    </div>
+                    <button type="button" class="btn btn-primary" id="btnSavePrivateDelivery">Guardar datos privados</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 4. OFERTAS, HERRAMIENTAS Y CATÁLOGO ==================== -->
+        <section class="view" id="view-offers">
+          <div class="page-body">
+            <div class="page-toolbar">
+              <div class="subtabs" id="offersSubtabs">
+                <button class="subtab active" data-subtab="offers-list">Ofertas activas</button>
+                <button class="subtab" data-subtab="offers-toolkit">Generador de herramientas</button>
+                <button class="subtab" data-subtab="offers-catalog">Catálogo y negocio</button>
+              </div>
+              <div class="toolbar-actions">
+                <button class="btn btn-primary" id="btnAddOfferTop">Nueva oferta</button>
+                <button class="btn btn-primary hidden" id="saveCatalogPageBtn">Guardar catálogo</button>
+              </div>
+            </div>
+
+            <!-- Subtab 4.1: Offers List -->
+            <div class="subtab-panel active" id="subtab-offers-list">
+              <div class="info-note">
+                <strong>Conectado al cerebro del Agente Comercial:</strong> Las ofertas activas se inyectan automáticamente al agente para rebatir objeciones de precio y acelerar el cierre según la regla que definas.
+              </div>
+              <div class="offers-grid" id="offersGrid"></div>
+            </div>
+
+            <!-- Subtab 4.2: AI Sales Toolkit Generator by Offer -->
+            <div class="subtab-panel" id="subtab-offers-toolkit">
+              <div class="panel-card">
+                <div class="toolkit-bar">
+                  <div class="field inline-grow">
+                    <label for="toolkitOfferSelect">Selecciona una oferta para construir su kit de ventas</label>
+                    <select id="toolkitOfferSelect"></select>
+                  </div>
+                  <button class="btn btn-primary" id="btnGenerateToolkit">Generar herramientas con IA</button>
+                </div>
+              </div>
+
+              <div class="toolkit-empty" id="toolkitEmptyState">
+                <h3>Construye herramientas accionables para tu oferta</h3>
+                <p>Genera en segundos un enlace directo de WhatsApp con código QR descargable, disparador automático por palabra clave, guión para objeción de precio y mensajes listos para enviar a tus leads interesados.</p>
+              </div>
+
+              <div class="toolkit-result hidden" id="toolkitResultArea">
+                <div class="toolkit-two-col">
+                  <!-- Left: Capture Link + QR + Keyword Rule -->
+                  <div class="stack-col">
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <div>
+                          <h3 id="tkOfferTitle">Kit de Oferta</h3>
+                          <p class="panel-sub">Enlace directo y QR listos para anuncios, Instagram, TikTok o volantes</p>
+                        </div>
+                        <span class="tag-pill accent" id="tkOfferBadge">OFERTA</span>
+                      </div>
+
+                      <div class="qr-toolkit-box">
+                        <img id="tkQrImg" src="" alt="Código QR de la oferta" class="tk-qr-img" />
+                        <div class="qr-toolkit-meta">
+                          <div class="field">
+                            <label>Enlace directo wa.me</label>
+                            <input type="text" id="tkWaLinkInput" readonly />
+                          </div>
+                          <div class="btn-row">
+                            <button type="button" class="btn btn-secondary btn-sm" id="btnCopyWaLink">Copiar enlace</button>
+                            <a class="btn btn-primary btn-sm" id="btnDownloadQr" download="qr-oferta-whatsapp.png" href="#">Descargar QR</a>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <div>
+                          <h3>Disparador automático del bot</h3>
+                          <p class="panel-sub">Cuando un cliente escriba esta palabra clave, se etiquetará y recibirá la oferta al instante</p>
+                        </div>
+                        <button type="button" class="btn btn-primary btn-sm" id="btnApplyTkKeyword">Activar en el bot</button>
+                      </div>
+                      <div class="kv-strip">
+                        <div><span>Palabra clave</span><strong id="tkKeywordText">—</strong></div>
+                        <div><span>Etiqueta CRM</span><strong id="tkTagText">—</strong></div>
+                      </div>
+                    </div>
+
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <div>
+                          <h3>Leads interesados compatibles</h3>
+                          <p class="panel-sub">Prospectos de tu bandeja listos para recibir esta oferta</p>
+                        </div>
+                      </div>
+                      <div class="targeted-leads-list" id="tkMatchedLeads"></div>
+                    </div>
+                  </div>
+
+                  <!-- Right: Ready-to-deploy scripts & ads -->
+                  <div class="stack-col">
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <h3>Mensaje de presentación de oferta</h3>
+                        <div class="btn-row">
+                          <button type="button" class="btn btn-ghost btn-xs" data-copy-el="tkOpeningPitch">Copiar</button>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btnApplyTkQuickReply">Guardar como atajo</button>
+                        </div>
+                      </div>
+                      <textarea class="script-box" id="tkOpeningPitch" rows="3"></textarea>
+                    </div>
+
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <h3>Respuesta a objeción de precio</h3>
+                        <div class="btn-row">
+                          <button type="button" class="btn btn-ghost btn-xs" data-copy-el="tkPriceObjection">Copiar</button>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btnApplyTkObjection">Añadir a objeciones</button>
+                        </div>
+                      </div>
+                      <textarea class="script-box" id="tkPriceObjection" rows="3"></textarea>
+                    </div>
+
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <h3>Seguimiento por urgencia</h3>
+                        <div class="btn-row">
+                          <button type="button" class="btn btn-ghost btn-xs" data-copy-el="tkUrgencyFollowUp">Copiar</button>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btnApplyTkFollowUp">Usar en seguimiento</button>
+                        </div>
+                      </div>
+                      <textarea class="script-box" id="tkUrgencyFollowUp" rows="3"></textarea>
+                    </div>
+
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <h3>Textos para anuncios y Estados de WhatsApp</h3>
+                      </div>
+                      <div class="ad-hooks-list" id="tkAdHooks"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtab 4.3: Catalog & Business Profile -->
+            <div class="subtab-panel" id="subtab-offers-catalog">
+              <div class="two-col-layout">
+                <div class="panel-card">
+                  <h3>Perfil del negocio</h3>
+                  <p class="panel-sub">Datos oficiales que respaldan las respuestas de tu agente comercial.</p>
+
+                  <div class="form-grid-2">
+                    <div class="field">
+                      <label for="cfgBusinessName">Nombre del negocio</label>
+                      <input type="text" id="cfgBusinessName" placeholder="Ej. Aula Prime" />
+                    </div>
+                    <div class="field">
+                      <label for="cfgAssistantName">Nombre del agente</label>
+                      <input type="text" id="cfgAssistantName" placeholder="Ej. Sofía — Asesora" />
+                    </div>
+                  </div>
+
+                  <div class="form-grid-3">
+                    <div class="field">
+                      <label for="cfgCurrency">Moneda</label>
+                      <input type="text" id="cfgCurrency" placeholder="S/" />
+                    </div>
+                    <div class="field">
+                      <label for="pbSchedule">Horario</label>
+                      <input type="text" id="pbSchedule" placeholder="Lun-Sáb 9am-8pm" />
+                    </div>
+                    <div class="field">
+                      <label for="pbLocation">Modalidad / Ubicación</label>
+                      <input type="text" id="pbLocation" placeholder="Online / Presencial" />
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label for="pbPayments">Métodos de pago oficiales</label>
+                    <input type="text" id="pbPayments" placeholder="Yape, Plin, BCP, Interbank, Tarjeta" />
+                  </div>
+
+                  <div class="field">
+                    <div class="label-between">
+                      <label for="cfgBusinessInfo">Políticas, garantías y preguntas frecuentes</label>
+                      <label class="file-link">
+                        Importar .txt / .md
+                        <input type="file" id="businessFileInput" accept=".txt,.md,.csv" hidden />
+                      </label>
+                    </div>
+                    <textarea id="cfgBusinessInfo" rows="7" placeholder="Describe tu propuesta de valor, garantías y políticas..."></textarea>
+                  </div>
+                </div>
+
+                <div class="panel-card">
+                  <div class="panel-head compact">
+                    <div>
+                      <h3>Catálogo de productos y servicios</h3>
+                      <p class="panel-sub">Precios exactos utilizados en cotizaciones</p>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-sm" id="addProductBtn">Añadir producto</button>
+                  </div>
+                  <div class="editor-stack" id="catalogList"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 5. AGENTE COMERCIAL (HORARIO, ENTRENAMIENTO, PALABRAS CLAVE, SIMULADOR) ==================== -->
+        <section class="view" id="view-agent">
+          <div class="page-body">
+            <div class="page-toolbar">
+              <div class="subtabs" id="agentSubtabs">
+                <button class="subtab active" data-subtab="agent-schedule">Horario y Guardia</button>
+                <button class="subtab" data-subtab="agent-training">Entrenamiento IA</button>
+                <button class="subtab" data-subtab="agent-keywords">Palabras Clave y Flujos</button>
+                <button class="subtab" data-subtab="agent-simulator">Simulador y Estrategia</button>
+              </div>
+              <div class="toolbar-actions">
+                <button class="btn btn-primary" id="saveScheduleBtn">Guardar horario</button>
+                <button class="btn btn-primary hidden" id="saveTrainingBtn">Guardar entrenamiento</button>
+                <button class="btn btn-primary hidden" id="btnNewKeywordRule">Nueva regla</button>
+                <button class="btn btn-secondary btn-sm hidden" id="resetSandboxBtn">Reiniciar chat</button>
+                <button class="btn btn-primary hidden" id="savePlaybookBtn">Guardar estrategia</button>
+              </div>
+            </div>
+
+            <!-- Subtab 5.1: Sleep Schedule & Overnight Guard -->
+            <div class="subtab-panel active" id="subtab-agent-schedule">
+              <div class="mode-cards-grid" id="scheduleModeGrid">
+                <button type="button" class="mode-card active" data-sch-mode="sleep">
+                  <div class="mode-card-top">
+                    <strong>Solo mientras duermo</strong>
+                    <span class="tag-pill accent">Recomendado</span>
+                  </div>
+                  <span>Responde automáticamente únicamente dentro de tu horario de descanso o ausencia.</span>
+                </button>
+                <button type="button" class="mode-card" data-sch-mode="always">
+                  <div class="mode-card-top">
+                    <strong>Siempre activo (24/7)</strong>
+                  </div>
+                  <span>Atiende todos los chats comerciales día y noche salvo que tú tomes el control.</span>
+                </button>
+                <button type="button" class="mode-card" data-sch-mode="keywords_only">
+                  <div class="mode-card-top">
+                    <strong>Solo palabras clave</strong>
+                  </div>
+                  <span>No improvisa con IA; solo ejecuta las reglas exactas y menús que hayas creado.</span>
+                </button>
+                <button type="button" class="mode-card" data-sch-mode="off">
+                  <div class="mode-card-top">
+                    <strong>Pausado</strong>
+                  </div>
+                  <span>Desactiva todas las respuestas automáticas. Control 100% manual.</span>
+                </button>
+              </div>
+              <input type="hidden" id="schModeInput" value="sleep" />
+
+              <div class="two-col-layout">
+                <div class="stack-col">
+                  <div class="panel-card" id="sleepWindowCard">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Ventana de guardia automática</h3>
+                        <p class="panel-sub" id="schLiveStatusText">Evaluando horario local...</p>
+                      </div>
+                      <label class="switch-inline" title="Activa la guardia nocturna inmediatamente si te acuestas temprano">
+                        <span>Activar ahora</span>
+                        <span class="toggle-control small">
+                          <input type="checkbox" id="schForceNow" />
+                          <span class="toggle-track"></span>
+                        </span>
+                      </label>
+                    </div>
+
+                    <!-- Visual 24-hour Schedule Timeline -->
+                    <div class="timeline-24h">
+                      <div class="timeline-track" id="schTimelineTrack"></div>
+                      <div class="timeline-labels">
+                        <span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00</span>
+                      </div>
+                    </div>
+
+                    <div class="form-grid-2" style="margin-top: 14px;">
+                      <div class="field">
+                        <label for="schStartTime">Empieza a responder</label>
+                        <input type="time" id="schStartTime" value="22:00" />
+                      </div>
+                      <div class="field">
+                        <label for="schEndTime">Deja de responder</label>
+                        <input type="time" id="schEndTime" value="08:00" />
+                      </div>
+                    </div>
+
+                    <div class="field">
+                      <label>Días activos</label>
+                      <div class="days-row" id="schDaysRow">
+                        <button type="button" class="day-pill active" data-day="1">L</button>
+                        <button type="button" class="day-pill active" data-day="2">M</button>
+                        <button type="button" class="day-pill active" data-day="3">X</button>
+                        <button type="button" class="day-pill active" data-day="4">J</button>
+                        <button type="button" class="day-pill active" data-day="5">V</button>
+                        <button type="button" class="day-pill active" data-day="6">S</button>
+                        <button type="button" class="day-pill active" data-day="0">D</button>
+                      </div>
+                    </div>
+
+                    <div class="field" style="margin-top: 12px;">
+                      <label for="schSleepInstruction">Indicación para el agente durante horario nocturno</label>
+                      <textarea id="schSleepInstruction" rows="3" placeholder="Ej. Indica amablemente que el equipo está descansando, responde sus dudas del catálogo y toma sus datos para confirmarle en la mañana."></textarea>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <h3>Escudo de privacidad y contactos excluidos</h3>
+                    <p class="panel-sub">Evita que el bot responda por error a familiares, amigos o chats personales mientras duermes.</p>
+
+                    <label class="switch-row" style="margin-top: 12px;">
+                      <div>
+                        <strong>Ignorar chats personales / no comerciales</strong>
+                        <span>Si el Analizador IA clasificó un chat como personal o no comercial, el bot nunca le responderá.</span>
+                      </div>
+                      <span class="toggle-control">
+                        <input type="checkbox" id="schExcludePersonal" checked />
+                        <span class="toggle-track"></span>
+                      </span>
+                    </label>
+
+                    <div class="field" style="margin-top: 14px;">
+                      <label>Contactos en lista "Nunca responder"</label>
+                      <div class="tags-container" id="excludedPhonesList"></div>
+                      <div class="inline-input-row" style="margin-top: 6px;">
+                        <select id="excludeContactPick">
+                          <option value="">Elegir de tus chats actuales...</option>
+                        </select>
+                        <button type="button" class="btn btn-secondary btn-xs" id="btnAddExcludedFromSelect">Excluir</button>
+                      </div>
+                      <div class="inline-input-row" style="margin-top: 6px;">
+                        <input type="text" id="excludeManualInput" placeholder="O escribe nombre / teléfono (ej. 51999888777)" />
+                        <button type="button" class="btn btn-secondary btn-xs" id="btnAddExcludedManual">Añadir</button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="panel-card">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Atendidos en la última guardia</h3>
+                        <p class="panel-sub">Resumen de conversaciones que el agente cubrió en las últimas 18 horas</p>
+                      </div>
+                    </div>
+                    <div id="overnightList" class="targeted-leads-list">
+                      <div class="empty-note">Aún no se registran atenciones nocturnas recientes.</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtab 5.2: WhatsApp Business AI / Intercom Fin Training Hub -->
+            <div class="subtab-panel" id="subtab-agent-training">
+              <div class="two-col-layout">
+                <!-- Left: Q&A Trainer + Guardrails -->
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Preguntas y respuestas entrenadas (Q&amp;A)</h3>
+                        <p class="panel-sub">Enseña respuestas exactas a dudas frecuentes de tus clientes</p>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btnAddQaPair">Añadir pregunta</button>
+                    </div>
+                    <div class="editor-stack" id="qaPairsList"></div>
+                  </div>
+
+                  <div class="panel-card">
+                    <h3>Reglas de conducta (Qué hacer / Qué evitar)</h3>
+                    <p class="panel-sub">Límites claros que el agente respeta en cada respuesta.</p>
+
+                    <div class="field" style="margin-top: 12px;">
+                      <label for="trDoRules">SIEMPRE hacer (una regla por línea)</label>
+                      <textarea id="trDoRules" rows="4" placeholder="Ej. Saludar con amabilidad y responder en máximo 3 líneas."></textarea>
+                    </div>
+                    <div class="field">
+                      <label for="trDontRules">NUNCA decir o hacer (una regla por línea)</label>
+                      <textarea id="trDontRules" rows="4" placeholder="Ej. Nunca inventar precios ni dar descuentos fuera de las ofertas activas."></textarea>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Right: Knowledge Sources (URL, Docs, Learn from Real Chats) -->
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <h3>Aprender de tus chats reales (estilo Meta Business AI)</h3>
+                    <p class="panel-sub">Analiza tus respuestas manuales pasadas en WhatsApp para extraer automáticamente preguntas frecuentes y tu estilo comercial.</p>
+                    <div class="btn-row" style="margin-top: 12px;">
+                      <button type="button" class="btn btn-primary btn-sm" id="btnLearnFromChats">Aprender de mis chats reales</button>
+                    </div>
+                    <div class="learned-preview hidden" id="learnedPreviewBox">
+                      <div class="insight-eyebrow" style="margin-bottom:4px;">Tono detectado</div>
+                      <p id="learnedToneText" class="panel-sub" style="color:var(--ink-primary);margin-bottom:10px;"></p>
+                      <div id="learnedQaSuggestions" class="editor-stack"></div>
+                    </div>
+                  </div>
+
+                  <div class="panel-card">
+                    <h3>Fuentes de conocimiento (Web y Documentos)</h3>
+                    <p class="panel-sub">Importa el contenido de tu sitio web o sube archivos con precios, temarios o políticas.</p>
+
+                    <div class="field" style="margin-top: 12px;">
+                      <label for="trUrlInput">Entrenar desde página web (URL)</label>
+                      <div class="input-action-row">
+                        <input type="text" id="trUrlInput" placeholder="https://tunegocio.com/servicios" />
+                        <button type="button" class="btn btn-secondary btn-sm" id="btnScrapeUrl">Importar web</button>
+                      </div>
+                    </div>
+
+                    <div class="btn-row" style="margin: 10px 0 14px;">
+                      <label class="btn btn-secondary btn-sm" style="cursor:pointer;">
+                        Subir documento (.txt, .md, .csv)
+                        <input type="file" id="trainingFileInput" accept=".txt,.md,.csv,.json" hidden />
+                      </label>
+                    </div>
+
+                    <div class="editor-stack" id="trainingSourcesList"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtab 5.3: Sendy Pro / ManyChat Keyword Automation & Interactive Menus -->
+            <div class="subtab-panel" id="subtab-agent-keywords">
+              <!-- Live Keyword Tester -->
+              <div class="panel-card">
+                <div class="toolkit-bar">
+                  <div class="field inline-grow">
+                    <label for="kwTestInput">Probador instantáneo de palabras clave</label>
+                    <input type="text" id="kwTestInput" placeholder="Escribe un mensaje de cliente (ej. &quot;hola cuanto cuesta&quot; o &quot;menu&quot; o &quot;asesor&quot;)..." />
+                  </div>
+                  <button type="button" class="btn btn-secondary" id="btnRunKwTest">Probar regla</button>
+                </div>
+                <div class="inline-alert hidden" id="kwTestResult"></div>
+              </div>
+
+              <!-- Quick Presets (Sendy Pro style) -->
+              <div class="presets-bar">
+                <span class="presets-label">Plantillas rápidas:</span>
+                <button type="button" class="scenario-pill" data-kw-preset="prices">+ Consulta de precios</button>
+                <button type="button" class="scenario-pill" data-kw-preset="menu">+ Menú interactivo 1-2-3</button>
+                <button type="button" class="scenario-pill" data-kw-preset="payment">+ Métodos de pago</button>
+                <button type="button" class="scenario-pill" data-kw-preset="shipping">+ Horarios y entregas</button>
+                <button type="button" class="scenario-pill" data-kw-preset="human">+ Derivar a asesor humano</button>
+                <button type="button" class="scenario-pill" data-kw-preset="night">+ Saludo nocturno automático</button>
+              </div>
+
+              <!-- Visual Keyword Rule Cards -->
+              <div class="rules-grid" id="keywordRulesGrid"></div>
+            </div>
+
+            <!-- Subtab 5.4: Live Sales Simulator + Commercial Strategy -->
+            <div class="subtab-panel" id="subtab-agent-simulator">
+              <div class="simulator-layout">
+                <div class="simulator-chat-card">
+                  <div class="sim-top-bar">
+                    <div>
+                      <strong>Simulador en vivo (Reglas + Entrenamiento + IA)</strong>
+                      <span>Ejecuta exactamente el mismo motor que tu WhatsApp real, incluyendo palabras clave, menús y guardia nocturna.</span>
+                    </div>
+                    <div class="btn-row">
+                      <label class="sim-sleep-check" title="Simula cómo responde el agente mientras duermes">
+                        <input type="checkbox" id="simSleepModeCheck" checked />
+                        <span>Horario nocturno</span>
+                      </label>
+                      <span class="model-runtime-pill" id="simModelPill">Motor listo</span>
+                    </div>
+                  </div>
+
+                  <div class="sim-error-banner hidden" id="simErrorBanner">
+                    <span id="simErrorText"></span>
+                    <button type="button" class="btn btn-secondary btn-xs" data-go-settings="ai">Revisar motor IA</button>
+                  </div>
+
+                  <div class="messages-viewport" id="sandboxCanvas">
+                    <div class="messages-stream" id="sandboxMessages"></div>
+                    <div class="typing-indicator hidden" id="sandboxTyping">
+                      <span class="typing-dots"><i></i><i></i><i></i></span>
+                      <span>Procesando respuesta...</span>
+                    </div>
+                  </div>
+
+                  <div class="sim-scenarios">
+                    <button type="button" class="scenario-pill" data-sandbox-prompt="Hola, quiero información sobre los Apuntes de Inglés del Profesor Capi.">Anuncio Meta (CAPI_VENTAS)</button>
+                    <button type="button" class="scenario-pill" data-sandbox-prompt="MUESTRA">Ver muestras (3 fotos)</button>
+                    <button type="button" class="scenario-pill" data-sandbox-prompt="¿Cuánto cuestan los Mapas Mentales?">Probar bloqueo Mapas</button>
+                    <button type="button" class="scenario-pill" data-sandbox-prompt="¿Puedo pagar por transferencia o CCI?">Transferencia respaldo</button>
+                  </div>
+                  <div style="padding: 6px 14px 0; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; color:var(--ink-secondary);">
+                    <label class="prop-checkbox" style="margin:0;">
+                      <input type="checkbox" id="simMapasEligCheck" />
+                      <span>Simular comprador verificado (ya pagó y recibió el libro → habilita oferta Mapas S/6)</span>
+                    </label>
+                  </div>
+
+                  <form class="composer-box compact" id="sandboxForm">
+                    <textarea id="sandboxInput" rows="1" placeholder="Escribe como cliente (ej. &quot;menu&quot;, luego &quot;1&quot;, o una pregunta abierta)..."></textarea>
+                    <button type="submit" class="send-submit">Enviar</button>
+                  </form>
+                </div>
+
+                <aside class="panel-card sim-radar-card">
+                  <h3>Diagnóstico en tiempo real</h3>
+                  <p class="panel-sub">Origen de la respuesta y clasificación CRM.</p>
+
+                  <div class="intent-card">
+                    <div class="intent-row">
+                      <span>Probabilidad de compra</span>
+                      <strong id="sbScoreVal">0%</strong>
+                    </div>
+                    <div class="intent-track">
+                      <div class="intent-bar" id="sbScoreBar" style="width: 0%"></div>
+                    </div>
+                  </div>
+
+                  <div class="radar-list">
+                    <div class="radar-row">
+                      <span>Motor / Regla ejecutada</span>
+                      <strong id="sbSource">—</strong>
+                    </div>
+                    <div class="radar-row">
+                      <span>Etapa detectada</span>
+                      <strong id="sbStageBadge"><span class="stage-pill new">Nuevo</span></strong>
+                    </div>
+                    <div class="radar-row">
+                      <span>Interés</span>
+                      <strong id="sbInterest">—</strong>
+                    </div>
+                    <div class="radar-row">
+                      <span>Objeción</span>
+                      <strong id="sbObjection">Ninguna</strong>
+                    </div>
+                    <div class="radar-row">
+                      <span>Derivación</span>
+                      <strong id="sbHuman">Agente atendiendo</strong>
+                    </div>
+                    <div class="radar-row">
+                      <span>Latencia</span>
+                      <strong id="sbLatency">—</strong>
+                    </div>
+                  </div>
+                </aside>
+              </div>
+
+              <!-- Collapsible Commercial Strategy, Objections, Auto-Followup & Quick Replies -->
+              <details class="strategy-accordion">
+                <summary>Estrategia comercial, objeciones, seguimiento automático y atajos rápidos</summary>
+                <div class="two-col-layout" style="margin-top: 16px;">
+                  <div class="stack-col">
+                    <div class="panel-card">
+                      <h3>Comportamiento comercial</h3>
+                      <div class="field" style="margin-top: 10px;">
+                        <label for="pbSalesStyle">Estilo de atención</label>
+                        <select id="pbSalesStyle">
+                          <option value="consultivo">Consultivo — califica necesidad y recomienda</option>
+                          <option value="directo">Directo — enfoque rápido en precio, oferta y cierre</option>
+                          <option value="soporte">Informativo — resuelve dudas sin presión comercial</option>
+                        </select>
+                      </div>
+                      <div class="field">
+                        <label for="pbQualQuestions">Preguntas de calificación (una por línea)</label>
+                        <textarea id="pbQualQuestions" rows="3"></textarea>
+                      </div>
+                      <div class="field">
+                        <label for="pbCtaClosing">Instrucción de cierre</label>
+                        <textarea id="pbCtaClosing" rows="2"></textarea>
+                      </div>
+                      <div class="field">
+                        <label for="cfgSystemRules">Reglas generales del sistema</label>
+                        <textarea id="cfgSystemRules" rows="4"></textarea>
+                      </div>
+                    </div>
+
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <div>
+                          <h3>Objeciones frecuentes</h3>
+                          <p class="panel-sub">Guías precisas para superar frenos de compra</p>
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-xs" id="addObjectionBtn">Añadir</button>
+                      </div>
+                      <div class="editor-stack" id="objectionsList"></div>
+                    </div>
+                  </div>
+
+                  <div class="stack-col">
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <div>
+                          <h3>Seguimiento automático</h3>
+                          <p class="panel-sub">Reactiva prospectos en etapa Interesado o Cotizado que dejaron de responder</p>
+                        </div>
+                        <label class="toggle-control">
+                          <input type="checkbox" id="pbFollowUpEnabled" />
+                          <span class="toggle-track"></span>
+                        </label>
+                      </div>
+                      <div class="field">
+                        <label for="pbFollowUpDelay">Tiempo de espera sin respuesta (minutos)</label>
+                        <input type="number" id="pbFollowUpDelay" min="5" max="10080" value="120" />
+                      </div>
+                      <div class="field">
+                        <label for="pbFollowUpMsg">Mensaje (usa <code>{nombre}</code> para personalizar)</label>
+                        <textarea id="pbFollowUpMsg" rows="3"></textarea>
+                      </div>
+                    </div>
+
+                    <div class="panel-card">
+                      <div class="panel-head compact">
+                        <div>
+                          <h3>Atajos rápidos del chat</h3>
+                          <p class="panel-sub">Disponibles en el compositor de Conversaciones</p>
+                        </div>
+                        <button type="button" class="btn btn-secondary btn-xs" id="addQuickReplyBtn">Añadir</button>
+                      </div>
+                      <div class="editor-stack" id="quickRepliesList"></div>
+                    </div>
+                  </div>
+                </div>
+              </details>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== 6. CONFIGURACIÓN (IA, WHATSAPP, ACTIVIDAD) ==================== -->
+        <section class="view" id="view-settings">
+          <div class="page-body">
+            <div class="page-toolbar">
+              <div class="subtabs" id="settingsSubtabs">
+                <button class="subtab active" data-subtab="settings-ai">Motor IA y Modelos</button>
+                <button class="subtab" data-subtab="settings-whatsapp">Conexión WhatsApp</button>
+                <button class="subtab" data-subtab="settings-logs">Registro de actividad</button>
+              </div>
+              <div class="toolbar-actions">
+                <button class="btn btn-primary" id="saveAiBtn">Guardar configuración</button>
+              </div>
+            </div>
+
+            <!-- Subtab 6.1: AI Engine & Verified Models -->
+            <div class="subtab-panel active" id="subtab-settings-ai">
+              <div class="two-col-layout">
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <h3>Proveedor y clave API</h3>
+                    <p class="panel-sub">Verificamos en vivo qué modelos responden en este momento para evitar errores de alta demanda o retiro.</p>
+
+                    <div class="provider-switch">
+                      <button type="button" class="provider-btn active" id="btnChooseGemini">
+                        <strong>Google Gemini</strong>
+                        <span>Capa gratuita en AI Studio</span>
+                      </button>
+                      <button type="button" class="provider-btn" id="btnChooseOpenAi">
+                        <strong>OpenAI</strong>
+                        <span>Pago por uso en API</span>
+                      </button>
+                    </div>
+                    <input type="hidden" id="cfgAiProvider" value="gemini" />
+
+                    <div class="field">
+                      <label for="cfgApiKey" id="lblApiKey">API Key de Google Gemini</label>
+                      <div class="input-action-row">
+                        <input type="password" id="cfgApiKey" placeholder="AIza... o AQ...." autocomplete="off" />
+                        <button type="button" class="btn btn-secondary btn-sm" id="toggleKeyVisBtn">Ver</button>
+                        <button type="button" class="btn btn-primary btn-sm" id="discoverModelsBtn">Detectar y verificar</button>
+                      </div>
+                      <small class="field-hint" id="apiKeyHint">
+                        Obtén una clave en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a>. Se almacena únicamente de forma local.
+                      </small>
+                    </div>
+
+                    <div class="inline-alert hidden" id="discoverFeedback"></div>
+                  </div>
+
+                  <div class="panel-card">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Modelos verificados en vivo</h3>
+                        <p class="panel-sub">Haz clic en cualquier modelo operativo para seleccionarlo</p>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-xs" id="testModelBtn">Probar seleccionado</button>
+                    </div>
+
+                    <div class="models-grid" id="recommendedModelsGrid"></div>
+
+                    <div class="field" style="margin-top: 12px;">
+                      <label for="cfgModelSelect">Todos los modelos detectados</label>
+                      <select id="cfgModelSelect">
+                        <option value="">Pulsa "Detectar y verificar" para listar modelos operativos...</option>
+                      </select>
+                    </div>
+
+                    <div class="field hidden" id="customModelWrap">
+                      <label for="cfgCustomModel">ID de modelo manual</label>
+                      <input type="text" id="cfgCustomModel" placeholder="Ej. gemini-3.1-flash-lite" />
+                    </div>
+
+                    <div class="inline-alert hidden" id="testModelFeedback"></div>
+                  </div>
+                </div>
+
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <h3>Estabilidad y control</h3>
+                    <p class="panel-sub">Protección frente a picos de demanda y control humano.</p>
+
+                    <div class="switch-list">
+                      <label class="switch-row">
+                        <div>
+                          <strong>Respaldo automático entre modelos (Failover)</strong>
+                          <span>Si el modelo principal sufre alta demanda (503) o límite, cambia al instante al siguiente modelo operativo sin interrumpir al cliente.</span>
+                        </div>
+                        <span class="toggle-control">
+                          <input type="checkbox" id="cfgAutoFailover" checked />
+                          <span class="toggle-track"></span>
+                        </span>
+                      </label>
+
+                      <label class="switch-row">
+                        <div>
+                          <strong>Agente IA encendido globalmente</strong>
+                          <span>Desactívalo para responder todos los chats solo de forma manual.</span>
+                        </div>
+                        <span class="toggle-control">
+                          <input type="checkbox" id="cfgBotEnabled" />
+                          <span class="toggle-track"></span>
+                        </span>
+                      </label>
+
+                      <label class="switch-row">
+                        <div>
+                          <strong>Pausar agente si respondo desde mi teléfono</strong>
+                          <span>Cede automáticamente el control al vendedor humano en esa conversación.</span>
+                        </div>
+                        <span class="toggle-control">
+                          <input type="checkbox" id="cfgPauseOnHuman" />
+                          <span class="toggle-track"></span>
+                        </span>
+                      </label>
+
+                      <label class="switch-row">
+                        <div>
+                          <strong>Responder en grupos de WhatsApp</strong>
+                          <span>Desactivado por defecto para uso comercial 1 a 1.</span>
+                        </div>
+                        <span class="toggle-control">
+                          <input type="checkbox" id="cfgReplyGroups" />
+                          <span class="toggle-track"></span>
+                        </span>
+                      </label>
+                    </div>
+
+                    <details class="advanced-section">
+                      <summary>Parámetros avanzados (temperatura, memoria, pausa, Base URL)</summary>
+                      <div class="advanced-body">
+                        <div class="field">
+                          <label for="cfgTemp">Temperatura (precisión de precios): <strong id="cfgTempVal">0.35</strong></label>
+                          <input type="range" id="cfgTemp" min="0" max="1.2" step="0.05" value="0.35" />
+                        </div>
+                        <div class="form-grid-2">
+                          <div class="field">
+                            <label for="cfgHistory">Memoria (mensajes)</label>
+                            <input type="number" id="cfgHistory" min="2" max="40" value="10" />
+                          </div>
+                          <div class="field">
+                            <label for="cfgDelay">Pausa natural (ms)</label>
+                            <input type="number" id="cfgDelay" min="0" max="10000" step="200" value="1200" />
+                          </div>
+                        </div>
+                        <div class="field" style="margin-bottom:0">
+                          <label for="cfgBaseUrl">Base URL personalizada (opcional)</label>
+                          <input type="text" id="cfgBaseUrl" placeholder="Vacío para API oficial" />
+                        </div>
+                      </div>
+                    </details>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtab 6.2: WhatsApp Device Connection -->
+            <div class="subtab-panel" id="subtab-settings-whatsapp">
+              <div class="panel-card wa-connect-card">
+                <div class="wa-connect-left">
+                  <div class="wa-badge-row">
+                    <span class="status-dot warn" id="qrStatusDot"></span>
+                    <span id="qrStatusText">Verificando sesión de WhatsApp...</span>
+                  </div>
+                  <h3>Vinculación de dispositivo</h3>
+                  <ol class="steps-list">
+                    <li>Abre <strong>WhatsApp</strong> o <strong>WhatsApp Business</strong> en tu teléfono.</li>
+                    <li>Ve a <strong>Dispositivos vinculados</strong> y pulsa <strong>Vincular un dispositivo</strong>.</li>
+                    <li>Escanea el código QR en pantalla. Tu sesión se guarda localmente en tu computador.</li>
+                  </ol>
+                  <div class="btn-row" style="margin-top: 20px;">
+                    <button type="button" class="btn btn-secondary" id="reconnectWaBtn">Reconectar</button>
+                    <button type="button" class="btn btn-danger-ghost" id="logoutWaBtn">Cerrar sesión</button>
+                  </div>
+                </div>
+
+                <div class="wa-connect-right">
+                  <div class="qr-box" id="fullQrFrame">
+                    <div class="qr-loader">
+                      <div class="spinner"></div>
+                      <span>Cargando código QR...</span>
+                    </div>
+                  </div>
+                  <div class="wa-connected-box hidden" id="connectedDeviceBox">
+                    <div class="connected-check">
+                      <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                    </div>
+                    <strong id="deviceAccountName">WhatsApp conectado</strong>
+                    <span id="deviceAccountPhone">—</span>
+                    <button type="button" class="btn btn-primary btn-sm" data-go-view="chats">Ir a Conversaciones</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Subtab 6.3: Activity Log -->
+            <div class="subtab-panel" id="subtab-settings-logs">
+              <div class="panel-card">
+                <div class="panel-head compact">
+                  <div>
+                    <h3>Registro de actividad del sistema</h3>
+                    <p class="panel-sub">Eventos en tiempo real de conexión, respuestas del agente y respaldos automáticos</p>
+                  </div>
+                </div>
+                <div class="logs-stream" id="logsList"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: NUEVO MENSAJE ==================== -->
+  <div class="modal-backdrop hidden" id="newChatModal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h3>Nuevo mensaje de WhatsApp</h3>
+        <button type="button" class="icon-btn xs" id="closeNewChatModal">&times;</button>
+      </div>
+      <form id="newChatForm">
+        <div class="field">
+          <label for="newChatPhone">Teléfono con código de país (sin + ni espacios)</label>
+          <input type="text" id="newChatPhone" placeholder="Ej. 51987654321" required />
+        </div>
+        <div class="field">
+          <label for="newChatText">Mensaje inicial</label>
+          <textarea id="newChatText" rows="3" placeholder="Hola, te escribimos de Aula Prime..." required></textarea>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="cancelNewChatBtn">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Enviar mensaje</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CREAR / EDITAR OFERTA ==================== -->
+  <div class="modal-backdrop hidden" id="offerModal">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3 id="offerModalTitle">Nueva oferta comercial</h3>
+        <button type="button" class="icon-btn xs" id="closeOfferModal">&times;</button>
+      </div>
+      <form id="offerForm">
+        <input type="hidden" id="offId" />
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="offName">Nombre de la oferta</label>
+            <input type="text" id="offName" placeholder="Ej. Descuento de Lanzamiento" required />
+          </div>
+          <div class="field">
+            <label for="offBadge">Etiqueta visible</label>
+            <input type="text" id="offBadge" placeholder="Ej. 20% OFF / 2x1 / Bono" required />
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="offType">Tipo</label>
+            <select id="offType">
+              <option value="discount">Descuento (%)</option>
+              <option value="special_price">Precio especial</option>
+              <option value="bundle">Combo / 2x1</option>
+              <option value="bonus">Bono incluido</option>
+              <option value="urgency">Cupos limitados</option>
+              <option value="guarantee">Garantía / Prueba</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="offProduct">Producto aplicable</label>
+            <input type="text" id="offProduct" placeholder="Ej. Plan Profesional" />
+          </div>
+          <div class="field">
+            <label for="offCoupon">Cupón / Código (opcional)</label>
+            <input type="text" id="offCoupon" placeholder="Ej. PROMO20" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="offValueText">Detalle exacto de la promoción</label>
+          <textarea id="offValueText" rows="2" placeholder="Ej. 20% de descuento reservando hoy (de S/ 149 a S/ 119)" required></textarea>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="offTrigger">Cuándo debe ofrecerla el agente IA</label>
+            <select id="offTrigger">
+              <option value="objection_price">Solo ante objeción de precio</option>
+              <option value="hesitant">Cuando el cliente dude o lo quiera pensar</option>
+              <option value="closing">Como incentivo final de cierre</option>
+              <option value="always">Ofrecer a todos los interesados</option>
+              <option value="manual">Solo si el cliente la solicita</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="offValidUntil">Vigencia / Condición</label>
+            <input type="text" id="offValidUntil" placeholder="Ej. Válido hasta el domingo" />
+          </div>
+        </div>
+        <div class="field">
+          <label for="offTriggerNote">Instrucción adicional para el agente (opcional)</label>
+          <input type="text" id="offTriggerNote" placeholder="Ej. Mencionar que quedan solo 5 cupos con este beneficio." />
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="cancelOfferModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar oferta</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==================== MODAL: CREAR / EDITAR REGLA PALABRA CLAVE (SENDY PRO STYLE) ==================== -->
+  <div class="modal-backdrop hidden" id="kwRuleModal">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h3 id="kwRuleModalTitle">Nueva regla de palabra clave</h3>
+        <button type="button" class="icon-btn xs" id="closeKwRuleModal">&times;</button>
+      </div>
+      <form id="kwRuleForm">
+        <input type="hidden" id="kwrId" />
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="kwrName">Nombre de la regla</label>
+            <input type="text" id="kwrName" placeholder="Ej. Consulta de precios" required />
+          </div>
+          <div class="field">
+            <label for="kwrMatchType">Tipo de coincidencia</label>
+            <select id="kwrMatchType">
+              <option value="contains">Contiene cualquiera de las palabras</option>
+              <option value="exact">Mensaje exacto</option>
+              <option value="starts_with">Empieza con la palabra</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="kwrKeywords">Palabras clave disparadoras (separadas por coma)</label>
+          <input type="text" id="kwrKeywords" placeholder="Ej. precio, cuanto cuesta, valor, costo, planes" required />
+        </div>
+
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="kwrActionType">Acción de respuesta</label>
+            <select id="kwrActionType">
+              <option value="exact">Respuesta exacta instantánea (0 tokens IA)</option>
+              <option value="menu">Menú interactivo numerado (Opciones 1, 2, 3)</option>
+              <option value="ai_guide">Guía obligatoria para el Agente IA</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="kwrWhen">Cuándo se ejecuta</label>
+            <select id="kwrWhen">
+              <option value="schedule">Solo en horario del bot (ej. mientras duermo)</option>
+              <option value="always">Siempre activo (24/7, incluso fuera de horario)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="kwrResponse" id="kwrResponseLabel">Mensaje a enviar (usa <code>---</code> en una línea para dividir en varios mensajes, y variables <code>{nombre}</code> <code>{negocio}</code> <code>{pagos}</code> <code>{horario}</code>)</label>
+          <textarea id="kwrResponse" rows="4" placeholder="Escribe exactamente qué responderá el bot..." required></textarea>
+        </div>
+
+        <!-- Optional WhatsApp Image Attachment -->
+        <div class="kwr-media-box" id="kwrMediaBox">
+          <div class="form-grid-2">
+            <div class="field" style="margin:0">
+              <label for="kwrMediaSelect">Imagen adjunta de WhatsApp (opcional)</label>
+              <select id="kwrMediaSelect">
+                <option value="">Sin imagen adjunta</option>
+              </select>
+            </div>
+            <div class="field" style="margin:0">
+              <label for="kwrMediaId">Identificador de recurso (ej. CAPI_VENTAS)</label>
+              <div class="input-action-row">
+                <input type="text" id="kwrMediaId" placeholder="Ej. CAPI_VENTAS" />
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer;white-space:nowrap;">
+                  Subir imagen
+                  <input type="file" id="kwrMediaUpload" accept="image/png,image/jpeg,image/webp" hidden />
+                </label>
+              </div>
+            </div>
+          </div>
+          <div class="kwr-media-preview hidden" id="kwrMediaPreviewWrap">
+            <img id="kwrMediaPreviewImg" alt="Vista previa" />
+            <div class="kwr-media-meta">
+              <strong id="kwrMediaPreviewName">—</strong>
+              <span>Se enviará adjunta por WhatsApp con el mensaje de arriba como pie de foto.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Menu Options Sub-editor (shown only when actionType === 'menu') -->
+        <div class="menu-opts-box hidden" id="kwrMenuBox">
+          <div class="panel-head compact" style="margin-bottom:8px;">
+            <strong style="font-size:12.5px;">Respuestas automáticas del menú (cuando responden 1, 2, 3...)</strong>
+            <button type="button" class="btn btn-secondary btn-xs" id="btnAddMenuOption">+ Opción</button>
+          </div>
+          <div class="editor-stack" id="kwrMenuOptionsList"></div>
+        </div>
+
+        <div class="form-grid-2" style="margin-top: 10px;">
+          <div class="field">
+            <label for="kwrStage">Mover etapa CRM</label>
+            <select id="kwrStage">
+              <option value="">Sin cambio de etapa</option>
+              <option value="interested">Interesado</option>
+              <option value="quoted">Cotizado</option>
+              <option value="won">Cerrado</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="kwrTag">Añadir etiqueta CRM (opcional)</label>
+            <input type="text" id="kwrTag" placeholder="Ej. Pidió precio" />
+          </div>
+        </div>
+
+        <label class="prop-checkbox" style="margin-top: 4px;">
+          <input type="checkbox" id="kwrSendOnce" />
+          <span>Enviar solo una vez por conversación (no repetir la ficha en cada saludo)</span>
+        </label>
+
+        <label class="prop-checkbox" style="margin-top: 4px;">
+          <input type="checkbox" id="kwrPauseHandoff" />
+          <span>Pausar agente en este chat y marcar "Requiere asesor humano" al dispararse</span>
+        </label>
+
+        <div class="modal-foot">
+          <button type="button" class="btn btn-secondary" id="cancelKwRuleModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar regla</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Toast notifications -->
+  <div class="toast-stack" id="toastContainer"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
