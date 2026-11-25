@@ -1,3 +1,4 @@
+import './env.js';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -9,6 +10,7 @@ import {
   ensureMediaDir,
   listMediaFiles,
   resolveMediaByIdOrFile,
+  resolvePrivateLinks,
   loadConfig,
   saveConfig,
   loadChats,
@@ -46,9 +48,11 @@ import {
   MAPAS_PROMO_MEDIA_ID,
   MAPAS_SAMPLE_MEDIA_FILE,
   MAPAS_SAMPLE_MEDIA_ID,
+  MAPAS_PROMO_VALIDITY_MS,
   PRIVATE_MEDIA_IDS,
   FIXED_RECEIPT_MESSAGES,
   FIXED_MAPAS_MESSAGES,
+  buildMapasOfferMessage,
   resolveReceiptImagePath,
   loadOrdersStore,
   getOrderById,
@@ -417,6 +421,7 @@ app.post('/api/sandbox/chat', async (req, res) => {
     const pendingMenuRuleId = String(req.body?.pendingMenuRuleId || '');
     const sentRuleIds = Array.isArray(req.body?.sentRuleIds) ? req.body.sentRuleIds.map(String) : [];
     const simulateMapasEligible = Boolean(req.body?.simulateMapasEligible);
+    const simulateMapasExpired = Boolean(req.body?.simulateMapasExpired);
 
     if (!userMessage) {
       return res.status(400).json({ ok: false, error: 'Escribe un mensaje para probar el agente.' });
@@ -486,6 +491,23 @@ app.post('/api/sandbox/chat', async (req, res) => {
           latencyMs: 3
         });
       }
+      if (simulateMapasExpired) {
+        return res.json({
+          ok: true,
+          source: 'keyword_rule',
+          matchedRuleName: 'Promoción Mapas vencida (5h cumplidas)',
+          reply: FIXED_MAPAS_MESSAGES.EXPIRED,
+          replies: [FIXED_MAPAS_MESSAGES.EXPIRED],
+          mediaUrl: '',
+          mediaUrls: [],
+          mediaId: '',
+          nextPendingMenuRuleId: '',
+          nextSentRuleIds: sentRuleIds,
+          crmMeta: { stage: 'interested', intentScore: 30, interest: 'Mapas (promo vencida)', objection: '', needsHuman: false },
+          modelUsed: 'Control vigencia 5h (0 tokens)',
+          latencyMs: 3
+        });
+      }
       if (wantsDeclineSim) {
         return res.json({
           ok: true,
@@ -507,7 +529,7 @@ app.post('/api/sandbox/chat', async (req, res) => {
         return res.json({
           ok: true,
           source: 'keyword_rule',
-          matchedRuleName: `Muestra privada Mapas (${MAPAS_SAMPLE_MEDIA_ID})`,
+          matchedRuleName: `Muestra privada Mapas (${MAPAS_SAMPLE_MEDIA_FILE})`,
           reply: FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION,
           replies: [FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION],
           mediaUrl: `/media/${MAPAS_SAMPLE_MEDIA_FILE}`,
@@ -537,12 +559,13 @@ app.post('/api/sandbox/chat', async (req, res) => {
           latencyMs: 3
         });
       }
+      const offerMsg = buildMapasOfferMessage(Date.now() + MAPAS_PROMO_VALIDITY_MS);
       return res.json({
         ok: true,
         source: 'keyword_rule',
-        matchedRuleName: `Oferta privada Mapas S/6 (${MAPAS_PROMO_MEDIA_FILE})`,
-        reply: FIXED_MAPAS_MESSAGES.OFFER_CAPTION,
-        replies: [FIXED_MAPAS_MESSAGES.OFFER_CAPTION],
+        matchedRuleName: `Oferta privada Mapas S/6 (${MAPAS_PROMO_MEDIA_FILE} · 5h)`,
+        reply: offerMsg,
+        replies: [offerMsg],
         mediaUrl: `/media/${MAPAS_PROMO_MEDIA_FILE}`,
         mediaUrls: [`/media/${MAPAS_PROMO_MEDIA_FILE}`],
         mediaId: MAPAS_PROMO_MEDIA_ID,
@@ -646,12 +669,16 @@ app.post('/api/sandbox/chat', async (req, res) => {
               const id = decodeURIComponent(u.split('/').pop() || '').replace(/\.[^.]+$/, '').toUpperCase();
               return !PRIVATE_MEDIA_IDS.has(id) || simulateMapasEligible;
             });
+          const simReplies = kwMatch.replyMessages.length ? [...kwMatch.replyMessages] : [''];
+          if (kwMatch.afterMediaText) simReplies.push(kwMatch.afterMediaText);
           return res.json({
             ok: true,
             source: 'keyword_rule',
             matchedRuleName: `${rule.name}${allowedUrls.length ? ` + 🖼️ ${allowedUrls.length} img` : ''} ("${kwMatch.matchedKeyword}")`,
-            reply: kwMatch.replyMessages.join('\n\n'),
-            replies: kwMatch.replyMessages.length ? kwMatch.replyMessages : [''],
+            reply: simReplies.join('\n\n'),
+            replies: simReplies,
+            afterMediaText: kwMatch.afterMediaText || '',
+            mediaIntervalMs: kwMatch.mediaIntervalMs || 5000,
             mediaUrl: allowedUrls[0] || '',
             mediaUrls: allowedUrls,
             mediaId: kwMatch.mediaId || '',
@@ -1027,6 +1054,7 @@ app.get('/api/sales/dashboard', (req, res) => {
   const range = String(req.query?.range || 'today');
   const config = loadConfig();
   const pd = config.privateDelivery || {};
+  const { libroLink, mapasLink } = resolvePrivateLinks(config);
   const metrics = getSalesDashboardMetrics(range);
   res.json({
     ok: true,
@@ -1034,12 +1062,12 @@ app.get('/api/sales/dashboard', (req, res) => {
     skus: [
       {
         ...SKUS.LIBRO_CAPI,
-        resourceReady: Boolean(String(pd.libroLink || pd.deliveryLink || '').trim()),
+        resourceReady: Boolean(libroLink),
         mediaId: 'CAPI_VENTAS'
       },
       {
         ...SKUS.MAPAS_CAPI,
-        resourceReady: Boolean(String(pd.mapasLink || '').trim()),
+        resourceReady: Boolean(mapasLink),
         mediaId: MAPAS_PROMO_MEDIA_ID
       }
     ],
@@ -1049,8 +1077,8 @@ app.get('/api/sales/dashboard', (req, res) => {
       backupTransferBank: pd.backupTransferBank || '',
       backupTransferHolder: pd.backupTransferHolder || '',
       backupTransferCci: pd.backupTransferCci || '',
-      libroLinkSet: Boolean(String(pd.libroLink || pd.deliveryLink || '').trim()),
-      mapasLinkSet: Boolean(String(pd.mapasLink || '').trim())
+      libroLinkSet: Boolean(libroLink),
+      mapasLinkSet: Boolean(mapasLink)
     }
   });
 });

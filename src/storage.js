@@ -1,3 +1,4 @@
+import './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +10,23 @@ export const DATA_DIR = path.join(ROOT_DIR, 'data');
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 export const AUTH_DIR = path.join(ROOT_DIR, 'auth_info_baileys');
 
+export const MEDIA_FILE_ALIASES = {
+  capi_mapas_oferta: 'Profesor_Capi_Mapas_Promo_Compradores.png',
+  capi_mapas_muestra: 'Muestra_Mapas_p110_Preposiciones.jpg',
+  capi_p018: 'Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg',
+  capi_p028: 'Muestra_Capi_p028_Pronombres.jpg',
+  capi_p041: 'Muestra_Capi_p041_Sustantivos_Contables.jpg',
+  capi_p048: 'Muestra_Capi_p048_Articulos.jpg',
+  capi_p059: 'Muestra_Capi_p059_Adjetivos.jpg'
+};
+
+export function resolvePrivateLinks(config = {}) {
+  const pd = config?.privateDelivery || {};
+  const libroLink = String(pd.libroLink || pd.deliveryLink || process.env.ACCESO_LIBRO || '').trim();
+  const mapasLink = String(pd.mapasLink || process.env.ACCESO_MAPAS || '').trim();
+  return { libroLink, mapasLink };
+}
+
 export function ensureMediaDir() {
   if (!fs.existsSync(MEDIA_DIR)) {
     fs.mkdirSync(MEDIA_DIR, { recursive: true });
@@ -16,8 +34,12 @@ export function ensureMediaDir() {
 }
 
 export function resolveMediaFilePath(mediaFile = '') {
-  const clean = path.basename(String(mediaFile || '').trim());
+  let clean = path.basename(String(mediaFile || '').trim());
   if (!clean || clean === '.' || clean === '..') return '';
+  const aliasKey = clean.toLowerCase().replace(/\.[^.]+$/, '');
+  if (MEDIA_FILE_ALIASES[aliasKey]) {
+    clean = MEDIA_FILE_ALIASES[aliasKey];
+  }
   const full = path.join(MEDIA_DIR, clean);
   return fs.existsSync(full) ? full : '';
 }
@@ -25,8 +47,9 @@ export function resolveMediaFilePath(mediaFile = '') {
 export function resolveMediaByIdOrFile(idOrFile = '') {
   let raw = String(idOrFile || '').trim();
   if (!raw) return null;
-  if (/^capi_mapas_oferta(\.png)?$/i.test(raw)) {
-    raw = 'Profesor_Capi_Mapas_Promo_Compradores.png';
+  const aliasKey = raw.toLowerCase().replace(/\.[^.]+$/, '');
+  if (MEDIA_FILE_ALIASES[aliasKey]) {
+    raw = MEDIA_FILE_ALIASES[aliasKey];
   }
   const direct = resolveMediaFilePath(raw);
   if (direct) {
@@ -421,6 +444,10 @@ export function normalizeKeywordRule(raw = {}, idx = 0) {
     mediaFiles: Array.isArray(raw.mediaFiles)
       ? raw.mediaFiles.map((f) => path.basename(String(f || '').trim())).filter(Boolean)
       : [],
+    afterMediaText: String(raw.afterMediaText || '').trim(),
+    mediaIntervalMs: Number.isFinite(Number(raw.mediaIntervalMs)) && Number(raw.mediaIntervalMs) > 0
+      ? Number(raw.mediaIntervalMs)
+      : 5000,
     response: String(raw.response || '').trim(),
     menuOptions,
     enabled: raw.enabled !== false
@@ -854,11 +881,16 @@ export function evaluateKeywordRules({ config, incomingText, chat = null, schedu
       const allMediaFiles = hasMedia
         ? [rule.mediaFile, ...extraMediaFiles.filter((f) => f !== rule.mediaFile)]
         : extraMediaFiles;
+      const afterMediaText = rule.afterMediaText
+        ? renderTemplateVars(rule.afterMediaText, { config, chatName: chat?.name }).trim()
+        : '';
       return {
         type: 'rule',
         rule,
         matchedKeyword: matchedKw,
         replyMessages,
+        afterMediaText,
+        mediaIntervalMs: rule.mediaIntervalMs || 5000,
         mediaFile: allMediaFiles[0] || '',
         mediaFiles: allMediaFiles,
         mediaId: allMediaFiles[0] ? (rule.mediaId || allMediaFiles[0].replace(/\.[^.]+$/, '')) : '',

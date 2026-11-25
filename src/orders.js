@@ -1,14 +1,21 @@
+import './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR } from './storage.js';
+import { DATA_DIR, resolvePrivateLinks } from './storage.js';
 
 export const ORDERS_PATH = path.join(DATA_DIR, 'orders.json');
 export const RECEIPTS_DIR = path.join(DATA_DIR, 'receipts');
 
 export const MAPAS_PROMO_MEDIA_FILE = 'Profesor_Capi_Mapas_Promo_Compradores.png';
-export const MAPAS_PROMO_MEDIA_ID = 'Profesor_Capi_Mapas_Promo_Compradores';
-export const MAPAS_SAMPLE_MEDIA_FILE = 'CAPI_MAPAS_MUESTRA.jpg';
-export const MAPAS_SAMPLE_MEDIA_ID = 'CAPI_MAPAS_MUESTRA';
+export const MAPAS_PROMO_MEDIA_ID = 'CAPI_MAPAS_OFERTA';
+export const MAPAS_SAMPLE_MEDIA_FILE = 'Muestra_Mapas_p110_Preposiciones.jpg';
+export const MAPAS_SAMPLE_MEDIA_ID = 'Muestra_Mapas_p110_Preposiciones';
+
+export const MAPAS_PROMO_VALIDITY_MS = 5 * 3600 * 1000;
+export const MAPAS_OFFER_DELAY_MIN_MS = 5 * 60 * 1000;
+export const MAPAS_OFFER_DELAY_MAX_MS = 10 * 60 * 1000;
+export const RECEIPT_FOLLOWUP_DELAY_MIN_MS = 5 * 60 * 1000;
+export const RECEIPT_FOLLOWUP_DELAY_MAX_MS = 10 * 60 * 1000;
 
 export const PRIVATE_MEDIA_IDS = new Set([
   'PROFESOR_CAPI_MAPAS_PROMO_COMPRADORES',
@@ -16,6 +23,113 @@ export const PRIVATE_MEDIA_IDS = new Set([
   'CAPI_MAPAS_MUESTRA',
   'MUESTRA_MAPAS_P110_PREPOSICIONES'
 ]);
+
+export function randomBetweenMs(minMs, maxMs) {
+  const lo = Math.max(0, Math.round(Number(minMs) || 0));
+  const hi = Math.max(lo, Math.round(Number(maxMs) || lo));
+  return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
+export function formatPeruDateTime(ts, referenceTs = Date.now()) {
+  const target = Number(ts);
+  if (!Number.isFinite(target) || target <= 0) return '';
+  // America/Lima is fixed UTC-5 (no daylight saving time)
+  const d = new Date(target - 5 * 3600 * 1000);
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = d.getUTCFullYear();
+  let h = d.getUTCHours();
+  const min = String(d.getUTCMinutes()).padStart(2, '0');
+  const ampm = h >= 12 ? 'p. m.' : 'a. m.';
+  h = h % 12;
+  if (h === 0) h = 12;
+
+  const ref = new Date(Number(referenceTs || Date.now()) - 5 * 3600 * 1000);
+  const crossesMidnight =
+    d.getUTCFullYear() !== ref.getUTCFullYear() ||
+    d.getUTCMonth() !== ref.getUTCMonth() ||
+    d.getUTCDate() !== ref.getUTCDate();
+
+  return crossesMidnight
+    ? `${dd}/${mm}/${yyyy} a las ${h}:${min} ${ampm} (hora de Perú)`
+    : `${dd}/${mm}/${yyyy} a las ${h}:${min} ${ampm} (hora de Perú)`;
+}
+
+export function parseLimaVisibleTimestamp(fechaHoraStr = '', fallbackNow = Date.now()) {
+  const raw = String(fechaHoraStr || '').trim().toLowerCase();
+  if (!raw) return null;
+
+  const months = {
+    ene: 0, enero: 0, jan: 0,
+    feb: 1, febrero: 1,
+    mar: 2, marzo: 2,
+    abr: 3, abril: 3, apr: 3,
+    may: 4, mayo: 4,
+    jun: 5, junio: 5,
+    jul: 6, julio: 6,
+    ago: 7, agosto: 7, aug: 7,
+    sep: 8, set: 8, septiembre: 8, setiembre: 8,
+    oct: 9, octubre: 9,
+    nov: 10, noviembre: 10,
+    dic: 11, diciembre: 11, dec: 11
+  };
+
+  const refLima = new Date(Number(fallbackNow) - 5 * 3600 * 1000);
+  let day = null;
+  let month = null;
+  let year = refLima.getUTCFullYear();
+
+  // Pattern 1: YYYY-MM-DD
+  let m = raw.match(/(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (m) {
+    year = Number(m[1]);
+    month = Number(m[2]) - 1;
+    day = Number(m[3]);
+  } else {
+    // Pattern 2: DD/MM/YYYY or DD-MM-YYYY
+    m = raw.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
+    if (m) {
+      day = Number(m[1]);
+      month = Number(m[2]) - 1;
+      year = Number(m[3]) < 100 ? 2000 + Number(m[3]) : Number(m[3]);
+    } else {
+      // Pattern 3: 25 nov 2026 / 25 de noviembre 2026
+      m = raw.match(/(\d{1,2})\s*(?:de\s+)?([a-záéíóú]{3,12})\.?(?:\s*(?:de\s+)?(\d{4}))?/);
+      if (m && months[m[2]] !== undefined) {
+        day = Number(m[1]);
+        month = months[m[2]];
+        if (m[3]) year = Number(m[3]);
+      }
+    }
+  }
+
+  // Time pattern: HH:MM (optional :SS) (optional am/pm)
+  const tm = raw.match(/(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(a\.?\s*m\.?|p\.?\s*m\.?)?/);
+  if (!tm || day === null || month === null || month < 0 || month > 11 || day < 1 || day > 31) {
+    return null;
+  }
+
+  let hour = Number(tm[1]);
+  const minute = Number(tm[2]);
+  const second = tm[3] ? Number(tm[3]) : 0;
+  const mer = (tm[4] || '').replace(/[\s.]/g, '');
+  if (mer === 'pm' && hour < 12) hour += 12;
+  if (mer === 'am' && hour === 12) hour = 0;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+
+  // Convert America/Lima (UTC-5) to UTC ms
+  return Date.UTC(year, month, day, hour, minute, second) + 5 * 3600 * 1000;
+}
+
+export function canPersistExpiryControl() {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.accessSync(DATA_DIR, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export const SKUS = {
   LIBRO_CAPI: {
@@ -40,9 +154,15 @@ export const SKUS = {
 };
 
 export const FIXED_RECEIPT_MESSAGES = {
-  LEGIBLE: 'Gracias, recibí tu captura. Estoy verificando el abono. Cuando esté confirmado, recibirás tu material digital por aquí.',
+  LEGIBLE: 'Gracias, recibí tu comprobante. Estamos verificando el abono con calma. En cuanto quede confirmado, recibirás tu material digital por este chat.',
   LEGIBLE_MAPAS:
     '📸 Gracias, recibí tu comprobante. Estamos verificando el abono de tu compra de mapas. Cuando esté confirmado, recibirás el material por este chat.',
+  FOLLOWUP_STILL_REVIEW:
+    'Hola, te cuento con tranquilidad que tu comprobante sigue en revisión. En cuanto se valide el abono, te enviaré el material por este chat.',
+  FOLLOWUP_STILL_REVIEW_MAPAS:
+    'Hola, te cuento con tranquilidad que tu comprobante de los mapas sigue en revisión. En cuanto se valide el abono, te enviaré el PDF por este chat.',
+  PAGO_TARDIO_MAPAS:
+    'Recibí tu comprobante de los mapas. Como la promoción de 5 horas ya había vencido, tu pago pasó a revisión de Aula Prime para verificar la hora del abono antes de continuar.',
   SIN_CAPTURA: 'Gracias. ¿Puedes enviarme el comprobante por este chat para que podamos verificar el abono?',
   BORROSA: '¿Puedes enviarme una captura más clara donde se vea el monto, la fecha y el número de operación, si aparece?',
   NO_ES_PAGO: 'Recibí tu imagen. Si es por una compra, envíame el comprobante donde se vea el monto y la fecha de la operación.',
@@ -53,47 +173,62 @@ export const FIXED_RECEIPT_MESSAGES = {
 
 export const FIXED_MAPAS_MESSAGES = {
   NOT_ELIGIBLE:
-    'Los Mapas Mentales de Inglés son un segundo material reservado para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro?',
+    '📚 Los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro? 😊',
   OTHER_NUMBER_REVIEW:
-    'Entiendo. Como los Mapas Mentales de Inglés son exclusivos para quienes ya compraron y recibieron el libro, voy a pedir al equipo de *Aula Prime* que revise tu compra realizada con otro número antes de habilitarte la promoción. Si deseas, indícanos el número con el que realizaste la compra para agilizar la verificación.',
-  OFFER_CAPTION: [
-    '🧠 *Mapas Mentales de Inglés por S/6, solo para quienes ya compraron el libro.*',
-    '',
-    'Son *301 páginas en PDF* para repasar gramática, tiempos verbales y vocabulario con esquemas y ejemplos.',
-    '',
-    '💰 *Precio para compradores del libro: S/6*',
-    'Precio anterior: S/12.',
-    '',
-    '¿Quieres ver una muestra o comprarlos por separado?'
-  ].join('\n'),
-  SAMPLE_CAPTION: [
-    '📚 Aquí puedes ver una página real de los *Mapas Mentales de Inglés*. Este ejemplo muestra cómo usar *in*, *on* y *at* para hablar del tiempo.',
-    '',
-    '¿Te gustaría comprar el PDF completo por S/6?'
-  ].join('\n'),
+    'Entiendo. Como los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron el libro, voy a pedir al equipo de *Aula Prime* que revise tu compra realizada con otro número antes de habilitarte la promoción. Si deseas, compártenos el número con el que compraste para agilizar la revisión.',
+  EXPIRED:
+    '⏳ La promoción de los mapas ya terminó. Si hiciste el pago mientras estaba activa, envíame tu comprobante y revisaremos la hora del abono. 😊',
+  SAMPLE_CAPTION:
+    '👀 ¡Aquí tienes una página real de los *Mapas Mentales de Inglés*! Este ejemplo muestra cuándo usar *in*, *on* y *at* para hablar del tiempo. 🧠📖',
   PAYMENT_YAPE: [
     '🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.',
     '',
-    '📲 Yapea al *934 468 688* y envíame el comprobante por este chat.',
-    '',
-    'Cuando confirmemos el abono, te enviaré el PDF de los mapas.'
+    '📲 Yapea al *934 468 688* y envíame tu comprobante por aquí. Cuando validemos el abono, recibirás el PDF. 📩'
   ].join('\n'),
+  AMBIGUOUS_CONFIRM:
+    '😊 Para confirmar antes de abrir tu pedido: ¿quieres ver una muestra (*MUESTRA DE MAPAS*) o prefieres los datos de pago para comprarlos por *S/6*?',
   DECLINE: '😊 ¡Gracias por tu compra del libro! Si necesitas ayuda para acceder a tus archivos, escríbeme por aquí.'
 };
+
+export function buildMapasOfferMessage(expiresAt = 0, referenceTs = Date.now()) {
+  const hasRealExpiry = Number.isFinite(Number(expiresAt)) && Number(expiresAt) > 0;
+  const lines = [
+    '🎉 *¡Tienes una promoción exclusiva por tu compra del Profesor Capi!*',
+    '',
+    '🧠📚 Llévate los *Mapas Mentales de Inglés Visual* por *S/6*. Antes S/12.',
+    '',
+    'Son *301 páginas en PDF* para repasar gramática, tiempos verbales y vocabulario con esquemas y ejemplos. ✨'
+  ];
+  if (hasRealExpiry) {
+    lines.push(
+      '',
+      '⏳ *Tu promoción dura 5 horas desde este mensaje.*',
+      `Vence el *${formatPeruDateTime(expiresAt, referenceTs)}*.`
+    );
+  }
+  lines.push(
+    '',
+    '👀 ¿Quieres ver una muestra? Escribe *MUESTRA DE MAPAS*.',
+    '🙌 Si te interesan, responde a este mensaje y te paso los datos de pago.'
+  );
+  return lines.join('\n');
+}
 
 export function buildDeliveryMessage(sku, accessLink) {
   const link = String(accessLink || '').trim();
   if (sku === 'MAPAS_CAPI') {
     return [
-      '✅ *¡Pago confirmado! Gracias por tu compra.*',
+      '✅ *¡Pago confirmado! Gracias por tu compra.* 🎉',
       '',
-      'Aquí tienes tus *Mapas Mentales de Inglés Visual* 🧠📚',
+      '🧠 Aquí tienes tus *Mapas Mentales de Inglés Visual*.',
       '',
       '📥 *Abre o descarga tu PDF aquí:*',
-      link,
+      '{{ACCESO_MAPAS}}',
       '',
-      'Puedes elegir un tema del libro y usar su mapa para repasarlo visualmente. Si tienes problemas para abrir el archivo, escríbeme *ACCESO* y te ayudaré.'
-    ].join('\n');
+      'Si tienes problemas para abrirlo, escríbeme *ACCESO*. 😊'
+    ]
+      .join('\n')
+      .replace('{{ACCESO_MAPAS}}', link);
   }
   return [
     '✅ *Pago confirmado. ¡Gracias por comprar en Aula Prime!*',
@@ -101,10 +236,12 @@ export function buildDeliveryMessage(sku, accessLink) {
     'Aquí tienes tus *Apuntes de Inglés del Profesor Capi* (435 páginas) y las *200 tarjetas de regalo*.',
     '',
     '📥 *Abre o descarga tus dos PDF aquí:*',
-    link,
+    '{{ACCESO_LIBRO}}',
     '',
     'Si te aparece algún problema al abrir los archivos, escríbeme *ACCESO*.'
-  ].join('\n');
+  ]
+    .join('\n')
+    .replace('{{ACCESO_LIBRO}}', link);
 }
 
 export function ensureReceiptsDir() {
@@ -198,9 +335,9 @@ export function findOpenOrdersByJid(jid) {
   return getOrdersByJid(jid).filter((o) => o.paymentStatus === 'PENDIENTE' || o.paymentStatus === 'EN_REVISION');
 }
 
-export function canAccessMapasOffer(jid, config = {}) {
+export function canAccessMapasOffer(jid, config = {}, now = Date.now()) {
   const orders = getOrdersByJid(jid);
-  const pd = config?.privateDelivery || {};
+  const { mapasLink } = resolvePrivateLinks(config);
   const libroOrders = orders.filter((o) => o.sku === 'LIBRO_CAPI');
   const paidLibro = libroOrders.find((o) => o.paymentStatus === 'CONFIRMADO') || null;
   const hasAnyAccessIssue = orders.some((o) => o.paymentStatus === 'CONFIRMADO' && o.hasAccessIssue);
@@ -212,28 +349,50 @@ export function canAccessMapasOffer(jid, config = {}) {
   const mapasOrders = orders.filter((o) => o.sku === 'MAPAS_CAPI');
   const paidMapas = mapasOrders.find((o) => o.paymentStatus === 'CONFIRMADO') || null;
   const openMapas = mapasOrders.find((o) => o.paymentStatus === 'PENDIENTE' || o.paymentStatus === 'EN_REVISION') || null;
-  const mapasResourceReady = Boolean(String(pd.mapasLink || '').trim());
-  const mapsOfferAlreadySent = Boolean(deliveredLibro?.mapsOfferSentAt);
+  const mapasResourceReady = Boolean(mapasLink);
+  const mapsOfferSentAt = Number(deliveredLibro?.mapsOfferSentAt) || 0;
+  const mapsOfferScheduledAt = Number(deliveredLibro?.mapsOfferScheduledAt) || 0;
+  const mapsOfferExpiresAt = Number(deliveredLibro?.mapsOfferExpiresAt) || 0;
+  const mapsOfferAlreadySent = mapsOfferSentAt > 0;
+  const mapsOfferExpired = Boolean(mapsOfferExpiresAt > 0 && now > mapsOfferExpiresAt);
+  const mapsOfferActive = Boolean(mapsOfferExpiresAt > 0 && now <= mapsOfferExpiresAt);
 
   return {
     eligible: Boolean(deliveredLibro && !hasAnyAccessIssue && mapasResourceReady),
+    canOfferPromoPrice: Boolean(deliveredLibro && !hasAnyAccessIssue && mapasResourceReady && !mapsOfferExpired),
     hasPaidLibro: Boolean(paidLibro),
     hasDeliveredLibro: Boolean(deliveredLibro && !hasAnyAccessIssue),
     hasAccessIssue: hasAnyAccessIssue,
     mapasResourceReady,
     alreadyBoughtMapas: Boolean(paidMapas),
     mapsOfferAlreadySent,
+    mapsOfferSentAt,
+    mapsOfferScheduledAt,
+    mapsOfferExpiresAt,
+    mapsOfferExpiresLabel: mapsOfferExpiresAt > 0 ? (deliveredLibro?.mapsOfferExpiresLabel || formatPeruDateTime(mapsOfferExpiresAt, now)) : '',
+    mapsOfferExpired,
+    mapsOfferActive,
     libroOrder: deliveredLibro || paidLibro || libroOrders[0] || null,
     mapasOrder: paidMapas || openMapas || mapasOrders[0] || null
   };
 }
 
-export function createOrReuseOpenOrder({ jid, chatName = '', phone = '', sku = 'LIBRO_CAPI', paymentMethod = 'yape', config = {} }) {
+export function createOrReuseOpenOrder({
+  jid,
+  chatName = '',
+  phone = '',
+  sku = 'LIBRO_CAPI',
+  paymentMethod = 'yape',
+  config = {},
+  now = Date.now(),
+  allowAfterExpiryForReview = false
+}) {
   const skuMeta = SKUS[sku];
   if (!skuMeta) return { ok: false, error: 'SKU inválido.' };
 
+  let promoExpiresAt = 0;
   if (sku === 'MAPAS_CAPI') {
-    const elig = canAccessMapasOffer(jid, config);
+    const elig = canAccessMapasOffer(jid, config, now);
     if (!elig.hasDeliveredLibro) {
       return { ok: false, error: 'MAPAS_NOT_ELIGIBLE', message: FIXED_MAPAS_MESSAGES.NOT_ELIGIBLE };
     }
@@ -247,6 +406,13 @@ export function createOrReuseOpenOrder({ jid, chatName = '', phone = '', sku = '
     if (elig.alreadyBoughtMapas) {
       return { ok: true, reused: true, alreadyPaid: true, order: elig.mapasOrder };
     }
+    promoExpiresAt = elig.mapsOfferExpiresAt || 0;
+    const hasOpenMapas = Boolean(
+      elig.mapasOrder && (elig.mapasOrder.paymentStatus === 'PENDIENTE' || elig.mapasOrder.paymentStatus === 'EN_REVISION')
+    );
+    if (elig.mapsOfferExpired && !hasOpenMapas && !allowAfterExpiryForReview) {
+      return { ok: false, error: 'MAPAS_PROMO_EXPIRED', message: FIXED_MAPAS_MESSAGES.EXPIRED };
+    }
   }
 
   const store = loadOrdersStore();
@@ -256,7 +422,10 @@ export function createOrReuseOpenOrder({ jid, chatName = '', phone = '', sku = '
   if (existing) {
     if (chatName) existing.chatName = chatName;
     if (phone) existing.phoneMasked = maskPhone(phone, jid);
-    existing.updatedAt = Date.now();
+    if (sku === 'MAPAS_CAPI' && !existing.promoExpiresAt && promoExpiresAt > 0) {
+      existing.promoExpiresAt = promoExpiresAt;
+    }
+    existing.updatedAt = now;
     persistStore(store);
     return { ok: true, reused: true, order: existing };
   }
@@ -264,7 +433,7 @@ export function createOrReuseOpenOrder({ jid, chatName = '', phone = '', sku = '
   store.seq = (Number(store.seq) || 1000) + 1;
   const code = `AP-${store.seq}`;
   const order = {
-    id: `ord_${Date.now()}_${store.seq}`,
+    id: `ord_${now}_${store.seq}`,
     code,
     jid,
     chatName: chatName || maskPhone(phone, jid),
@@ -279,7 +448,15 @@ export function createOrReuseOpenOrder({ jid, chatName = '', phone = '', sku = '
     deliveryMsgId: '',
     confirmedAt: 0,
     deliveredAt: 0,
+    mapsOfferScheduledAt: 0,
     mapsOfferSentAt: 0,
+    mapsOfferExpiresAt: 0,
+    mapsOfferExpiresLabel: '',
+    mapsOfferDeliveryMsgId: '',
+    promoExpiresAt,
+    firstReceiptAt: 0,
+    receiptFollowUpScheduledAt: 0,
+    receiptFollowUpSentAt: 0,
     hasAccessIssue: false,
     receiptIds: [],
     matchedMovementId: '',
@@ -457,11 +634,14 @@ export function recordReceiptAndEvaluate({
       !normalizedOcr.estado_visible);
   const isPendingTransfer = /pendiente|programad|en proceso|en transito|en tránsito|por confirmar/.test(estadoStr);
 
+  const now = Date.now();
+  const elig = canAccessMapasOffer(jid, config, now);
+
   // If no open order exists yet, create a separate LIBRO_CAPI order (if not paid)
   // or MAPAS_CAPI order ONLY if verified delivered book buyer sent a S/6 / post-promo receipt
+  // (including receipts sent after expiry so we can check if the abono occurred inside the 5h window)
   let order = openOrders[0] || null;
   if (!order) {
-    const elig = canAccessMapasOffer(jid, config);
     if (!elig.hasPaidLibro) {
       const created = createOrReuseOpenOrder({
         jid,
@@ -469,7 +649,8 @@ export function recordReceiptAndEvaluate({
         phone,
         sku: 'LIBRO_CAPI',
         paymentMethod: normalizedOcr.tipo || 'yape',
-        config
+        config,
+        now
       });
       if (created.ok) order = created.order;
     } else if (elig.eligible && !elig.alreadyBoughtMapas && !isNonPayment && (ocrAmountCents === 600 || elig.mapsOfferAlreadySent)) {
@@ -479,7 +660,9 @@ export function recordReceiptAndEvaluate({
         phone,
         sku: 'MAPAS_CAPI',
         paymentMethod: normalizedOcr.tipo || 'yape',
-        config
+        config,
+        now,
+        allowAfterExpiryForReview: true
       });
       if (created.ok) order = created.order;
     }
@@ -492,6 +675,15 @@ export function recordReceiptAndEvaluate({
   let replyText = defaultLegibleReply;
   let autoConfirmed = false;
   let matchedMovement = null;
+
+  // Check Mapas promo 5-hour window for late vs on-time payment
+  const mapasPromoExpiresAt =
+    order?.sku === 'MAPAS_CAPI' ? (Number(order.promoExpiresAt) || Number(elig.mapsOfferExpiresAt) || 0) : 0;
+  const ocrPaymentTs = parseLimaVisibleTimestamp(normalizedOcr.fecha_hora_visible, now);
+  const receiptArrivedAfterExpiry = Boolean(mapasPromoExpiresAt > 0 && now > mapasPromoExpiresAt);
+  const ocrClearlyLateForMapas = Boolean(
+    mapasPromoExpiresAt > 0 && ocrPaymentTs !== null && ocrPaymentTs > mapasPromoExpiresAt
+  );
 
   // Check duplicate reconciled reference across ALL movements
   const cleanRef = normalizedOcr.referencia_visible ? normalizedOcr.referencia_visible.toUpperCase() : '';
@@ -534,6 +726,10 @@ export function recordReceiptAndEvaluate({
     classification = 'DESTINO_DISTINTO';
     reason = `Destino visible (${normalizedOcr.destino_ultimos_digitos_visibles}) no coincide con las cuentas registradas.`;
     replyText = FIXED_RECEIPT_MESSAGES.REVISION;
+  } else if (ocrClearlyLateForMapas) {
+    classification = 'PAGO_TARDIO_MAPAS';
+    reason = `Abono de mapas posterior al vencimiento (${formatPeruDateTime(mapasPromoExpiresAt, now)}). Derivado a revisión humana.`;
+    replyText = FIXED_RECEIPT_MESSAGES.PAGO_TARDIO_MAPAS;
   } else if (order) {
     // Attempt strict deterministic reconciliation against OFFICIAL unreconciled receiver movements
     const candidates = store.movements.filter(
@@ -550,40 +746,56 @@ export function recordReceiptAndEvaluate({
       : candidates;
 
     if (exactRefMatches.length === 1) {
-      matchedMovement = exactRefMatches[0];
-      matchedMovement.reconciledOrderId = order.id;
-      order.paymentStatus = 'CONFIRMADO';
-      order.matchedMovementId = matchedMovement.id;
-      order.reconciledTxRef = matchedMovement.txRef || cleanRef;
-      order.confirmedAt = Date.now();
-      order.deliveryStatus = 'EN_COLA';
-      autoConfirmed = true;
-      classification = 'CONCILIADO_AUTO';
-      reason = `Abono único conciliado (${matchedMovement.source} · ref ${matchedMovement.txRef || matchedMovement.id}).`;
-      addOrderTimeline(order, 'payment_confirmed', 'Abono conciliado automáticamente', reason);
-      pushAudit(store, {
-        type: 'order_auto_reconciled',
-        orderId: order.id,
-        movementId: matchedMovement.id,
-        txRef: matchedMovement.txRef
-      });
+      const candidateMov = exactRefMatches[0];
+      // For Mapas with 5h expiry: verify the official movement timestamp happened BEFORE expiry!
+      if (mapasPromoExpiresAt > 0 && Number(candidateMov.receivedAt || 0) > mapasPromoExpiresAt) {
+        classification = 'PAGO_TARDIO_MAPAS';
+        reason = `Movimiento ${candidateMov.txRef || candidateMov.id} abonado tras el vencimiento de 5h (${formatPeruDateTime(mapasPromoExpiresAt, now)}). Derivado a revisión humana.`;
+        replyText = FIXED_RECEIPT_MESSAGES.PAGO_TARDIO_MAPAS;
+      } else {
+        matchedMovement = candidateMov;
+        matchedMovement.reconciledOrderId = order.id;
+        order.paymentStatus = 'CONFIRMADO';
+        order.matchedMovementId = matchedMovement.id;
+        order.reconciledTxRef = matchedMovement.txRef || cleanRef;
+        order.confirmedAt = now;
+        order.deliveryStatus = 'EN_COLA';
+        autoConfirmed = true;
+        classification = 'CONCILIADO_AUTO';
+        reason =
+          receiptArrivedAfterExpiry && mapasPromoExpiresAt > 0
+            ? `Abono realizado dentro de las 5h de vigencia (${matchedMovement.source} · ref ${matchedMovement.txRef || matchedMovement.id}); se conserva S/6.`
+            : `Abono único conciliado (${matchedMovement.source} · ref ${matchedMovement.txRef || matchedMovement.id}).`;
+        addOrderTimeline(order, 'payment_confirmed', 'Abono conciliado automáticamente', reason);
+        pushAudit(store, {
+          type: 'order_auto_reconciled',
+          orderId: order.id,
+          movementId: matchedMovement.id,
+          txRef: matchedMovement.txRef
+        });
+      }
     } else if (candidates.length > 1) {
       classification = 'MULTIPLES_ABONOS';
       reason = `Existen ${candidates.length} abonos del mismo monto sin referencia única: requiere revisión humana.`;
       replyText = defaultLegibleReply;
+    } else if (receiptArrivedAfterExpiry && mapasPromoExpiresAt > 0 && ocrPaymentTs === null) {
+      classification = 'PAGO_TARDIO_MAPAS';
+      reason = `Captura recibida fuera de la vigencia de 5h sin hora de abono legible; derivada a revisión.`;
+      replyText = FIXED_RECEIPT_MESSAGES.PAGO_TARDIO_MAPAS;
     }
   }
 
   const rcpt = {
-    id: `rcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: `rcp_${now}_${Math.random().toString(36).slice(2, 6)}`,
     orderId: order?.id || '',
     jid,
     chatName: chatName || maskPhone(phone, jid),
     msgId,
     imageFile,
-    createdAt: Date.now(),
+    createdAt: now,
     ocr: normalizedOcr,
     ocrAmountCents,
+    ocrPaymentTs,
     ocrStatus: classification,
     reason,
     fixedReplyUsed: replyText
@@ -595,6 +807,18 @@ export function recordReceiptAndEvaluate({
     order.receiptIds.push(rcpt.id);
     if (!autoConfirmed && order.paymentStatus === 'PENDIENTE') {
       order.paymentStatus = 'EN_REVISION';
+    }
+    // Schedule 5-10 min follow-up ONCE from the FIRST valid receipt of this order (repeated screenshots NEVER reset!)
+    if (!isNonPayment && !order.firstReceiptAt) {
+      order.firstReceiptAt = now;
+      order.receiptFollowUpScheduledAt =
+        now + randomBetweenMs(RECEIPT_FOLLOWUP_DELAY_MIN_MS, RECEIPT_FOLLOWUP_DELAY_MAX_MS);
+      addOrderTimeline(
+        order,
+        'receipt_followup_scheduled',
+        'Seguimiento de revisión programado (5–10 min desde primera captura)',
+        `Programado para ${formatPeruDateTime(order.receiptFollowUpScheduledAt, now)}`
+      );
     }
     addOrderTimeline(
       order,
@@ -718,14 +942,35 @@ export function markOrderDeliverySent(orderId, msgId = '', isResend = false) {
   return order;
 }
 
+export function scheduleMapasOfferForLibroOrder(order, now = Date.now()) {
+  if (!order || order.sku !== 'LIBRO_CAPI') return 0;
+  if (order.mapsOfferSentAt > 0 || order.mapsOfferScheduledAt > 0) {
+    return Number(order.mapsOfferScheduledAt) || 0;
+  }
+  const baseTs = Number(order.deliveredAt) || now;
+  const scheduledAt = baseTs + randomBetweenMs(MAPAS_OFFER_DELAY_MIN_MS, MAPAS_OFFER_DELAY_MAX_MS);
+  order.mapsOfferScheduledAt = scheduledAt;
+  addOrderTimeline(
+    order,
+    'maps_offer_scheduled',
+    'Promoción Mapas Mentales S/6 programada (5–10 min tras entrega)',
+    `Programado para ${formatPeruDateTime(scheduledAt, baseTs)}`
+  );
+  return scheduledAt;
+}
+
 export function markOrderDeliveredByMsgId(msgId) {
   if (!msgId) return null;
   const store = loadOrdersStore();
   const order = store.orders.find((o) => o.deliveryMsgId === msgId && o.deliveryStatus === 'ENVIADO');
   if (!order) return null;
+  const now = Date.now();
   order.deliveryStatus = 'ENTREGADO';
-  order.deliveredAt = Date.now();
+  order.deliveredAt = now;
   addOrderTimeline(order, 'delivery_ack', 'WhatsApp confirmó entrega (ENTREGADO)', `Msg: ${msgId}`);
+  if (order.sku === 'LIBRO_CAPI' && order.paymentStatus === 'CONFIRMADO' && !order.hasAccessIssue) {
+    scheduleMapasOfferForLibroOrder(order, now);
+  }
   pushAudit(store, { type: 'delivery_confirmed_ack', orderId: order.id, msgId });
   persistStore(store);
   return order;
@@ -735,10 +980,14 @@ export function markOrderDeliveredManually(orderId, reason = 'Confirmado por ope
   const store = loadOrdersStore();
   const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
   if (!order) return null;
+  const now = Date.now();
   order.deliveryStatus = 'ENTREGADO';
-  order.deliveredAt = order.deliveredAt || Date.now();
+  order.deliveredAt = order.deliveredAt || now;
   order.hasAccessIssue = false;
   addOrderTimeline(order, 'delivery_confirmed', 'Entrega verificada (ENTREGADO)', reason);
+  if (order.sku === 'LIBRO_CAPI' && order.paymentStatus === 'CONFIRMADO') {
+    scheduleMapasOfferForLibroOrder(order, now);
+  }
   pushAudit(store, { type: 'delivery_confirmed_manual', orderId: order.id, reason });
   persistStore(store);
   return order;
@@ -755,15 +1004,92 @@ export function markOrderDeliveryError(orderId, errMsg = '') {
   return order;
 }
 
-export function markOrderMapsOfferSent(orderId) {
+export function reserveMapasOfferExpiry(orderId, now = Date.now()) {
   const store = loadOrdersStore();
-  const order = store.orders.find((o) => o.id === orderId);
+  const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
+  if (!order) return { canPersist: false, expiresAt: 0, alreadySet: false };
+  // Never change or extend original expiry on retry/resend!
+  if (Number(order.mapsOfferExpiresAt) > 0) {
+    return { canPersist: true, expiresAt: Number(order.mapsOfferExpiresAt), alreadySet: true };
+  }
+  const canPersist = canPersistExpiryControl();
+  if (!canPersist) {
+    return { canPersist: false, expiresAt: 0, alreadySet: false };
+  }
+  return { canPersist: true, expiresAt: now + MAPAS_PROMO_VALIDITY_MS, alreadySet: false };
+}
+
+export function markOrderMapsOfferSent(orderId, { sentAt = Date.now(), expiresAt = 0, msgId = '' } = {}) {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
   if (!order) return null;
-  order.mapsOfferSentAt = Date.now();
-  addOrderTimeline(order, 'maps_offer_sent', 'Oferta privada Mapas Mentales S/6 enviada (1 vez)');
-  pushAudit(store, { type: 'maps_offer_sent', orderId: order.id, jid: order.jid });
+  const alreadySent = Number(order.mapsOfferSentAt) > 0;
+  // Conserve original sentAt and expiresAt on retries or resends
+  if (!alreadySent) {
+    order.mapsOfferSentAt = sentAt;
+    const finalExpiry = Number(order.mapsOfferExpiresAt) > 0
+      ? Number(order.mapsOfferExpiresAt)
+      : (Number(expiresAt) > 0 ? Number(expiresAt) : sentAt + MAPAS_PROMO_VALIDITY_MS);
+    order.mapsOfferExpiresAt = finalExpiry;
+    order.mapsOfferExpiresLabel = formatPeruDateTime(finalExpiry, sentAt);
+    if (msgId) order.mapsOfferDeliveryMsgId = msgId;
+    addOrderTimeline(
+      order,
+      'maps_offer_sent',
+      'Oferta privada Mapas Mentales S/6 enviada (vigencia 5h)',
+      `Vence el ${order.mapsOfferExpiresLabel}`
+    );
+    pushAudit(store, {
+      type: 'maps_offer_sent',
+      orderId: order.id,
+      jid: order.jid,
+      expiresAt: order.mapsOfferExpiresAt
+    });
+  } else {
+    if (msgId && !order.mapsOfferDeliveryMsgId) order.mapsOfferDeliveryMsgId = msgId;
+    addOrderTimeline(
+      order,
+      'maps_offer_resent',
+      'Reintento/reenvío de oferta Mapas (vencimiento original conservado)',
+      order.mapsOfferExpiresLabel ? `Vence el ${order.mapsOfferExpiresLabel}` : ''
+    );
+  }
   persistStore(store);
   return order;
+}
+
+export function markOrderReceiptFollowUpSent(orderId, outcome = '') {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
+  if (!order) return null;
+  if (!order.receiptFollowUpSentAt) {
+    order.receiptFollowUpSentAt = Date.now();
+    addOrderTimeline(order, 'receipt_followup_sent', 'Seguimiento de comprobante ejecutado', outcome);
+    pushAudit(store, { type: 'receipt_followup_sent', orderId: order.id, outcome });
+    persistStore(store);
+  }
+  return order;
+}
+
+export function getDueScheduledOrders(now = Date.now()) {
+  const store = loadOrdersStore();
+  const dueMapasOffers = store.orders.filter(
+    (o) =>
+      o.sku === 'LIBRO_CAPI' &&
+      o.paymentStatus === 'CONFIRMADO' &&
+      o.deliveryStatus === 'ENTREGADO' &&
+      !o.hasAccessIssue &&
+      Number(o.mapsOfferScheduledAt) > 0 &&
+      !Number(o.mapsOfferSentAt) &&
+      now >= Number(o.mapsOfferScheduledAt)
+  );
+  const dueReceiptFollowUps = store.orders.filter(
+    (o) =>
+      Number(o.receiptFollowUpScheduledAt) > 0 &&
+      !Number(o.receiptFollowUpSentAt) &&
+      now >= Number(o.receiptFollowUpScheduledAt)
+  );
+  return { dueMapasOffers, dueReceiptFollowUps };
 }
 
 export function markOrderAccessIssue(jid, hasIssue = true, detail = '') {

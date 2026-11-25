@@ -832,9 +832,9 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
       ? [
           `- Recursos de imagen permitidos en este chat: ${mediaList.map((m) => m.id).join(', ')}.`,
           `- Puedes devolver "sendImages": ["ID1", "ID2"] (o "sendImage":"ID1") para adjuntar imágenes reales del catálogo permitido.`,
-          `- Si piden ver muestras o el interior del libro ("MUESTRA", "ver páginas", "cómo es por dentro"): usa ["CAPI_CONTENIDO","CAPI_P048","CAPI_P059"]. Si preguntan quién es Capi usa ["CAPI_P018"]; si preguntan pronombres demostrativos usa ["CAPI_P028"]; si piden las 4 páginas usa ["CAPI_CONTENIDO","CAPI_P018","CAPI_P028","CAPI_P048","CAPI_P059"].`,
+          `- Si piden ver muestras o el interior del libro ("MUESTRA", "quiero ver por dentro"): usa las 5 páginas en orden ["Muestra_Capi_p018_Conoce_al_Profesor_Capi","Muestra_Capi_p028_Pronombres","Muestra_Capi_p041_Sustantivos_Contables","Muestra_Capi_p048_Articulos","Muestra_Capi_p059_Adjetivos"]. Si preguntan un tema concreto, envía primero la muestra correspondiente: quién es Capi ["Muestra_Capi_p018_Conoce_al_Profesor_Capi"], pronombres demostrativos ["Muestra_Capi_p028_Pronombres"], sustantivos contables ["Muestra_Capi_p041_Sustantivos_Contables"], artículos a/an/the o principiantes ["Muestra_Capi_p048_Articulos"], adjetivos ["Muestra_Capi_p059_Adjetivos"].`,
           `- Estado de la ficha visual CAPI_VENTAS en este chat: ${runtimeOpts.alreadySentCard ? 'YA FUE ENVIADA anteriormente (NO pongas CAPI_VENTAS salvo que pida volver a ver la ficha/imagen).' : 'AÚN NO SE HA ENVIADO. Si es el primer saludo o primera duda de interés sobre el libro, incluye "CAPI_VENTAS" en sendImages.'}`,
-          `- Estado de la promoción privada de Mapas Mentales: ${mapasEligible ? 'COMPRADOR VERIFICADO Y LIBRO ENTREGADO (sin problemas de acceso pendientes). Los Mapas Mentales de Inglés Visual (PDF de 301 páginas) se ofrecen por separado a S/6 (precio anterior S/12). Si pide ver una muestra de mapas, adjunta ["CAPI_MAPAS_MUESTRA"] y responde: "📚 Aquí puedes ver una página real de los *Mapas Mentales de Inglés*. Este ejemplo muestra cómo usar *in*, *on* y *at* para hablar del tiempo.\n\n¿Te gustaría comprar el PDF completo por S/6?". Si quiere comprar los mapas, responde exactamente: "🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.\n\n📲 Yapea al *934 468 688* y envíame el comprobante por este chat.\n\nCuando confirmemos el abono, te enviaré el PDF de los mapas." y marca "orderIntent":"MAPAS_CAPI". Si no quiere comprar los mapas, responde: "😊 ¡Gracias por tu compra del libro! Si necesitas ayuda para acceder a tus archivos, escríbeme por aquí.". NUNCA envíes enlaces de Drive; la entrega la hace el servidor solo tras confirmar el pago de S/6.' : 'NO ELEGIBLE (aún no compró y recibió el libro o tiene un problema de acceso pendiente). NUNCA menciones el precio de S/6 ni S/12 ni adjuntes imágenes de Mapas (Profesor_Capi_Mapas_Promo_Compradores ni CAPI_MAPAS_MUESTRA). Si pregunta por mapas, responde exactamente: "Los Mapas Mentales de Inglés son un segundo material reservado para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro?". Si dice que compró el libro con otro número, pide al equipo de Aula Prime que revise su compra antes de mostrarle la promoción y marca needsHuman=true.'}`,
+          `- Estado de la promoción privada de Mapas Mentales: ${mapasEligible ? (runtimeOpts.mapasExpired ? 'PROMOCIÓN VENCIDA (ya pasaron las 5 horas). NO ofrezcas S/6 ni cotices otro precio. Responde exactamente: "⏳ La promoción de los mapas ya terminó. Si hiciste el pago mientras estaba activa, envíame tu comprobante y revisaremos la hora del abono. 😊".' : `COMPRADOR VERIFICADO Y LIBRO ENTREGADO (sin problemas de acceso pendientes)${runtimeOpts.mapasExpiresLabel ? ` · Promoción activa hasta el ${runtimeOpts.mapasExpiresLabel}` : ''}. Los Mapas Mentales de Inglés Visual (PDF de 301 páginas) se ofrecen por separado a S/6 (antes S/12). Si pide muestra de mapas ("MUESTRA DE MAPAS"), adjunta ["Muestra_Mapas_p110_Preposiciones"] y responde: "👀 ¡Aquí tienes una página real de los *Mapas Mentales de Inglés*! Este ejemplo muestra cuándo usar *in*, *on* y *at* para hablar del tiempo. 🧠📖". Si confirma claramente que quiere comprar, responde exactamente: "🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.\n\n📲 Yapea al *934 468 688* y envíame tu comprobante por aquí. Cuando validemos el abono, recibirás el PDF. 📩" y marca "orderIntent":"MAPAS_CAPI". Si la respuesta es ambigua, confirma primero qué desea antes de abrir pedido. NUNCA envíes enlaces de Drive; la entrega la hace el servidor solo tras confirmar el pago.`) : 'NO ELEGIBLE (aún no compró y recibió el libro o tiene un problema de acceso pendiente). NUNCA menciones el precio de S/6 ni S/12 ni adjuntes imágenes de Mapas (Profesor_Capi_Mapas_Promo_Compradores, CAPI_MAPAS_OFERTA ni Muestra_Mapas_p110_Preposiciones). Si pregunta por mapas, responde exactamente: "📚 Los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro? 😊". Si dice que compró el libro con otro número, pide al equipo de Aula Prime que revise su compra antes de mostrarle la promoción y marca needsHuman=true.'}`,
           '- ATENCIÓN: Si el cliente escribe en texto "imagen", "foto" o "ficha" SIN adjuntar un archivo real ([Imagen enviada]), quiere VER la imagen de la oferta ("CAPI_VENTAS"), NUNCA asumas que envió un comprobante.'
         ]
       : [];
@@ -928,7 +928,9 @@ export async function generateAIReply({
   keywordGuide = '',
   availableMedia = [],
   alreadySentCard = false,
-  mapasEligible = false
+  mapasEligible = false,
+  mapasExpired = false,
+  mapasExpiresLabel = ''
 }) {
   const maxHistory = Math.max(4, Number(config.maxHistoryMessages) || 14);
   const turns = [];
@@ -960,7 +962,9 @@ export async function generateAIReply({
       keywordGuide,
       availableMedia,
       alreadySentCard,
-      mapasEligible
+      mapasEligible,
+      mapasExpired,
+      mapasExpiresLabel
     }),
     turns
   });

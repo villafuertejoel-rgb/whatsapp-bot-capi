@@ -1,41 +1,68 @@
-# WhatsApp AI Bot (Gratis, Open Source y Local)
+# WhatsApp Business Agent · Aula Prime (Profesor Capi)
 
-Bot de WhatsApp instalado localmente en tu computador con **interfaz tipo WhatsApp Web**, conexión mediante **código QR** e inteligencia artificial conectada a tu propia **clave API de OpenAI** y la **información de tu negocio**.
+Bot comercial de WhatsApp con interfaz tipo WhatsApp Web, conexión por código QR, IA con Google Gemini (incluyendo OCR Vision de comprobantes), gestión de pedidos y entregas privadas para **Apuntes de Inglés del Profesor Capi** y **Mapas Mentales de Inglés Visual**.
 
-## Características principales
+## Funcionalidades principales
 
-- **100% gratis y open source:** Construido con Node.js, [Baileys](https://github.com/WhiskeySockets/Baileys) (protocolo abierto de WhatsApp Web), Express, Socket.IO y el SDK oficial de OpenAI.
-- **Pantalla estilo WhatsApp Web:** Ve tus chats en tiempo real, envía mensajes manuales desde el computador y distingue fácilmente qué mensajes envió el **Bot IA** vs. tú.
-- **Conexión por código QR:** Escanea el QR desde *WhatsApp → Dispositivos vinculados* y tu sesión queda guardada localmente en `auth_info_baileys/`.
-- **OpenAI + Información de tu negocio:** Conecta tu API Key (`sk-...`), elige el modelo (`gpt-4o-mini`, `gpt-4.1-mini`, `gpt-4o`, etc.), pega los datos de tu negocio o carga un archivo `.txt`/`.md`, y prueba la conexión con un clic.
-- **Control inteligente:**
-  - Interruptor global para encender o pausar el bot en cualquier momento.
-  - Control individual por chat (*Bot IA activo* / *Modo manual*).
-  - Pausa automática en un chat cuando tú respondes manualmente desde tu teléfono (para que el bot no te interrumpa).
-  - Por seguridad, no responde en grupos a menos que lo actives explícitamente.
-- **Simulador integrado (Probar Bot):** Chatea con tu bot en un entorno de prueba local antes de atender clientes reales.
+- **Ritmo natural de respuestas:**
+  - Pausa variable entre **5 y 10 segundos** antes de responder a cada intervención del cliente, aplicada de forma asíncrona por chat sin bloquear la recepción de otros mensajes.
+  - Secuencias de imágenes con **5 segundos entre imágenes**, texto introductorio en la primera imagen y una sola pregunta breve al final.
+  - **Interrupción por cambio de tema:** si el cliente escribe un mensaje nuevo mientras hay imágenes pendientes, la secuencia se detiene inmediatamente para atender el nuevo tema; las muestras se retoman si vuelve a pedirlas.
+  - Protección contra duplicados en reintentos.
 
-## Cómo iniciarlo
+- **Cinco muestras ilustradas del libro (`MUESTRA` / «quiero ver por dentro»):**
+  1. Pág. 18 — `Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg`
+  2. Pág. 28 — `Muestra_Capi_p028_Pronombres.jpg`
+  3. Pág. 41 — `Muestra_Capi_p041_Sustantivos_Contables.jpg`
+  4. Pág. 48 — `Muestra_Capi_p048_Articulos.jpg`
+  5. Pág. 59 — `Muestra_Capi_p059_Adjetivos.jpg`
+  - Si el cliente pregunta por un tema concreto, el bot envía primero la muestra correspondiente.
 
-1. Haz doble clic en **`INICIAR_BOT.bat`** (o ejecuta `npm start` dentro de la carpeta `whatsapp-bot`).
-2. Se abrirá automáticamente tu navegador en: **http://localhost:3000**
+- **Oferta exclusiva de Mapas Mentales (S/6 · vigencia real de 5 horas):**
+  - Reservada exclusivamente a compradores con pago confirmado y entrega verificada (`ENTREGADO`) del libro y sin problemas de acceso pendientes.
+  - **Programación automática:** se programa entre **5 y 10 minutos después de la entrega del libro**, persiste en `data/orders.json` y se envía una sola vez usando `Profesor_Capi_Mapas_Promo_Compradores.png` (vinculada a `CAPI_MAPAS_OFERTA`).
+  - **Vigencia real de 5 horas (`America/Lima`):** inicia cuando se confirma el primer envío de la promoción y conserva exactamente la misma fecha y hora de vencimiento en reenvíos, reintentos y respuestas posteriores.
+  - Si el abono se realizó dentro de las 5 horas, conserva S/6 aunque se confirme después; pagos posteriores al vencimiento pasan a revisión humana sin cotizar otro importe.
+  - Muestra privada bajo demanda (`MUESTRA DE MAPAS`): adjunta `Muestra_Mapas_p110_Preposiciones.jpg`.
 
-## Pasos rápidos de configuración
+- **Validación y seguimiento de comprobantes (Libro y Mapas):**
+  - Registra el libro (`LIBRO_CAPI` · S/10) y los mapas (`MAPAS_CAPI` · S/6) como pedidos independientes.
+  - Programa automáticamente una revisión de seguimiento entre **5 y 10 minutos desde la primera captura recibida del pedido** (las capturas repetidas no reinician la espera ni duplican envíos).
+  - Si el abono ya está validado al cumplirse el plazo, envía la confirmación y el material; si sigue en revisión, informa el estado en tono tranquilo sin prometer una hora de entrega.
 
-1. **Conecta WhatsApp por QR:**
-   - En la pantalla principal verás el código QR.
-   - En tu teléfono abre **WhatsApp → Dispositivos vinculados → Vincular un dispositivo** y escanea el QR.
-2. **Conecta tu clave de OpenAI y los datos de tu negocio:**
-   - Haz clic en el ícono de cerebro/ajustes (o en **Configurar OpenAI y Negocio**).
-   - Pega tu clave API de OpenAI (la obtienes en https://platform.openai.com/api-keys) y pulsa **Probar conexión**.
-   - Completa el **nombre de tu negocio**, horarios, productos, precios, políticas y preguntas frecuentes (o sube un archivo `.txt` / `.md`).
-   - Haz clic en **Guardar cambios**.
-3. **Prueba tu bot:**
-   - Entra a la pestaña **🧪 Probar Bot** en el menú izquierdo y haz preguntas como si fueras un cliente.
+## Configuración privada de variables de entorno
 
-## Dónde se guardan tus datos
+No subas claves API ni enlaces reales de entrega a GitHub. Usa un archivo `.env` local (ignorado por `.gitignore`) o configura las variables en **Render → Environment**.
 
-Todo permanece en tu computador (el servidor solo escucha en `127.0.0.1:3000`):
-- `data/config.json` — Tu clave de OpenAI, modelo e información del negocio.
-- `data/chats.json` — Historial local de chats y estado de pausa por conversación.
-- `auth_info_baileys/` — Credenciales locales de tu sesión vinculada de WhatsApp.
+Consulta [`.env.example`](.env.example):
+
+```env
+PORT=3000
+HOST=127.0.0.1
+
+# Clave API de Google Gemini (o OPENAI_API_KEY)
+GEMINI_API_KEY=REEMPLAZAR_CON_TU_GEMINI_API_KEY
+
+# Enlaces privados de entrega (el servidor los sustituye solo tras confirmar el pago)
+ACCESO_LIBRO=https://drive.google.com/drive/folders/EJEMPLO_ENLACE_PRIVADO_LIBRO_Y_TARJETAS
+ACCESO_MAPAS=https://drive.google.com/drive/folders/EJEMPLO_ENLACE_PRIVADO_MAPAS_MENTALES
+```
+
+- `ACCESO_LIBRO`: enlace privado de entrega para los Apuntes de 435 páginas + 200 tarjetas de regalo (`LIBRO_CAPI`).
+- `ACCESO_MAPAS`: enlace privado de entrega para los Mapas Mentales de Inglés Visual de 301 páginas (`MAPAS_CAPI`). El servidor sustituye `{{ACCESO_MAPAS}}` únicamente después de validar el abono de los mapas.
+
+## Inicio local y despliegue en Render
+
+```bash
+npm install
+npm start
+```
+
+- **Local:** disponible en `http://localhost:3000` (o haz doble clic en `INICIAR_BOT.bat`).
+- **Render:** incluye [`render.yaml`](render.yaml) y endpoint `GET /health` para monitoreo continuo. Configura `GEMINI_API_KEY`, `ACCESO_LIBRO` y `ACCESO_MAPAS` en **Environment** antes de desplegar.
+
+## Pruebas automatizadas
+
+```bash
+node tests/verify_update.mjs
+```

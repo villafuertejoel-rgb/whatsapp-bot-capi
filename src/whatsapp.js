@@ -25,6 +25,7 @@ import {
   evaluateKeywordRules,
   resolveMediaFilePath,
   resolveMediaByIdOrFile,
+  resolvePrivateLinks,
   listMediaFiles
 } from './storage.js';
 import { generateAIReply, analyzeReceiptImageWithGemini, resolveAiSettings } from './ai.js';
@@ -34,15 +35,21 @@ import {
   MAPAS_SAMPLE_MEDIA_FILE,
   MAPAS_SAMPLE_MEDIA_ID,
   PRIVATE_MEDIA_IDS,
+  FIXED_RECEIPT_MESSAGES,
   FIXED_MAPAS_MESSAGES,
+  buildMapasOfferMessage,
   buildDeliveryMessage,
+  randomBetweenMs,
   canAccessMapasOffer,
   createOrReuseOpenOrder,
   recordReceiptAndEvaluate,
   markOrderDeliverySent,
   markOrderDeliveredByMsgId,
   markOrderDeliveryError,
+  reserveMapasOfferExpiry,
   markOrderMapsOfferSent,
+  markOrderReceiptFollowUpSent,
+  getDueScheduledOrders,
   markOrderAccessIssue,
   getOrdersByJid
 } from './orders.js';
@@ -169,9 +176,94 @@ export class WhatsAppManager extends EventEmitter {
     this.uiSentIds = new Map();
     this.chatLocks = new Map();
     this.incomingBuffers = new Map();
+    this.chatTurnEpoch = new Map();
+    this.activeSequences = new Map();
+    this.recentDedupe = new Map();
+    this.runningScheduledIds = new Set();
+    this.testTimingOverrides = null;
     this.contactsMap = new Map();
     this.connectedAt = 0;
     this.followUpTimer = setInterval(() => this.checkAutoFollowUps(), 60000);
+    this.schedulerTimer = setInterval(() => this.runScheduledJobs().catch(() => {}), 15000);
+  }
+
+  computeInitialReplyDelayMs(config = {}) {
+    if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.initialDelayMs)) {
+      return Math.max(0, this.testTimingOverrides.initialDelayMs);
+    }
+    const minMs = Math.max(5000, Math.min(10000, Number(config.replyDelayMinMs) || 5000));
+    const maxMs = Math.max(minMs, Math.min(10000, Number(config.replyDelayMaxMs) || 10000));
+    return randomBetweenMs(minMs, maxMs);
+  }
+
+  computeMediaIntervalMs(config = {}, requestedMs = 0) {
+    if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.mediaIntervalMs)) {
+      return Math.max(0, this.testTimingOverrides.mediaIntervalMs);
+    }
+    const val = Number(requestedMs) || Number(config.mediaSequenceIntervalMs) || 5000;
+    return Math.max(5000, val);
+  }
+
+  computeAfterMediaPauseMs() {
+    if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.afterMediaPauseMs)) {
+      return Math.max(0, this.testTimingOverrides.afterMediaPauseMs);
+    }
+    return 1500;
+  }
+
+  abortActiveSequence(chatKeyJid, reason = 'topic_change') {
+    const nextEpoch = (this.chatTurnEpoch.get(chatKeyJid) || 0) + 1;
+    this.chatTurnEpoch.set(chatKeyJid, nextEpoch);
+    const active = this.activeSequences.get(chatKeyJid);
+    if (active && !active.aborted) {
+      active.aborted = true;
+      active.abortReason = reason;
+      if (typeof active.cancelSleep === 'function') {
+        active.cancelSleep();
+      }
+      this.emit('log', {
+        level: 'info',
+        text: `Secuencia de imágenes pendiente detenida en ${chatKeyJid} (${reason}).`
+      });
+    }
+    return nextEpoch;
+  }
+
+  interruptibleSleep(ms, seqState) {
+    if (!ms || ms <= 0 || seqState?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        if (seqState && seqState.cancelSleep === cancel) seqState.cancelSleep = null;
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      const cancel = () => {
+        clearTimeout(timer);
+        finish();
+      };
+      if (seqState) {
+        seqState.cancelSleep = cancel;
+        if (seqState.aborted) cancel();
+      }
+    });
+  }
+
+  isDuplicateSend(dedupeKey, ttlMs = 300000) {
+    if (!dedupeKey) return false;
+    const now = Date.now();
+    for (const [k, ts] of this.recentDedupe.entries()) {
+      if (now - ts > ttlMs) this.recentDedupe.delete(k);
+    }
+    const prev = this.recentDedupe.get(dedupeKey);
+    return Boolean(prev && now - prev <= ttlMs);
+  }
+
+  markDedupeSent(dedupeKey) {
+    if (!dedupeKey) return;
+    this.recentDedupe.set(dedupeKey, Date.now());
   }
 
   getState() {
@@ -411,15 +503,12 @@ export class WhatsAppManager extends EventEmitter {
                   level: 'success',
                   text: `WhatsApp confirmó entrega (ENTREGADO) de ${deliveredOrder.code} (${deliveredOrder.sku}) a "${deliveredOrder.chatName}".`
                 });
-                // Auto-send private Mapas Mentales S/6 offer ONCE after confirmed book delivery if resource ready
-                if (deliveredOrder.sku === 'LIBRO_CAPI') {
-                  const cfg = loadConfig();
-                  const elig = canAccessMapasOffer(deliveredOrder.jid, cfg);
-                  if (elig.eligible && !elig.mapsOfferAlreadySent && !elig.alreadyBoughtMapas) {
-                    setTimeout(() => {
-                      this.sendPrivateMapasOffer(deliveredOrder.jid, deliveredOrder.id).catch(() => {});
-                    }, 4500);
-                  }
+                // Automatic private Mapas Mentales S/6 offer is scheduled persistently 5-10 min after book delivery
+                if (deliveredOrder.sku === 'LIBRO_CAPI' && deliveredOrder.mapsOfferScheduledAt) {
+                  this.emit('log', {
+                    level: 'info',
+                    text: `Oferta exclusiva Mapas S/6 programada automáticamente (5–10 min) para "${deliveredOrder.chatName}".`
+                  });
                 }
               }
             }
@@ -595,6 +684,9 @@ export class WhatsAppManager extends EventEmitter {
       return;
     }
 
+    // Stop any in-flight multi-image sequence immediately if customer sends a new message / changes topic
+    this.abortActiveSequence(chat.jid, 'nuevo_mensaje_cliente');
+
     // 2. Evaluate Sleep / Operating Schedule
     const schedule = evaluateSchedule(config);
 
@@ -613,11 +705,14 @@ export class WhatsAppManager extends EventEmitter {
 
     if (!isTextual) return;
 
-    // 3. Natural human debounce & multi-message batching (waits ~5s to read consecutive messages together)
+    // 3. Natural human variable pacing (5-10s) & multi-message batching (non-blocking)
     this.scheduleBufferedTurn(chat.jid, remoteJid, text, senderName || chat.name, config);
   }
 
   async handleIncomingReceiptImage({ rawMsg, chat, remoteJid, config, schedule }) {
+    const startedAt = Date.now();
+    const targetPacingMs = this.computeInitialReplyDelayMs(config);
+
     // Rate-limit bursts (e.g. if user sends 10 gallery photos in 1 second, process only 1 every 12s per chat)
     const now = Date.now();
     const lastImgAt = this.lastReceiptAt?.get(chat.jid) || 0;
@@ -671,22 +766,41 @@ export class WhatsAppManager extends EventEmitter {
 
     this.emit('orders-updated');
 
-    if (evalRes.autoConfirmed && evalRes.order) {
-      await this.deliverConfirmedOrder(evalRes.order);
-      return;
+    // Enforce natural 5-10s pacing before replying without blocking other incoming messages
+    const elapsed = Date.now() - startedAt;
+    const remainingWait = Math.max(0, targetPacingMs - elapsed);
+    const dispatchReceiptResponse = async () => {
+      if (evalRes.autoConfirmed && evalRes.order) {
+        await this.deliverConfirmedOrder(evalRes.order);
+        return;
+      }
+
+      updateChatCrm(chat.jid, {
+        needsHuman: evalRes.classification !== 'NO_ES_PAGO' && evalRes.classification !== 'BORROSA',
+        addTag:
+          evalRes.classification === 'BORROSA'
+            ? 'Pedir captura clara'
+            : evalRes.classification === 'PAGO_TARDIO_MAPAS'
+              ? 'Pago tardío mapas'
+              : 'Comprobante en revisión',
+        stage: 'quoted'
+      });
+      this.emit('chats-updated');
+
+      this.enqueueFixedReplies(chat.jid, remoteJid, [evalRes.replyText], {
+        senderLabel: `Conciliación OCR (${evalRes.classification})`,
+        duringSleep: schedule.isSleepWindow,
+        dedupeKey: rawMsg.key?.id ? `rcpt_reply_${rawMsg.key.id}` : ''
+      });
+    };
+
+    if (remainingWait > 0) {
+      setTimeout(() => {
+        dispatchReceiptResponse().catch((err) => console.error('Error respondiendo captura:', err.message));
+      }, remainingWait);
+    } else {
+      await dispatchReceiptResponse();
     }
-
-    updateChatCrm(chat.jid, {
-      needsHuman: evalRes.classification !== 'NO_ES_PAGO' && evalRes.classification !== 'BORROSA',
-      addTag: evalRes.classification === 'BORROSA' ? 'Pedir captura clara' : 'Comprobante en revisión',
-      stage: 'quoted'
-    });
-    this.emit('chats-updated');
-
-    this.enqueueFixedReplies(chat.jid, remoteJid, [evalRes.replyText], {
-      senderLabel: `Conciliación OCR (${evalRes.classification})`,
-      duringSleep: schedule.isSleepWindow
-    });
   }
 
   scheduleBufferedTurn(chatKeyJid, remoteJid, text, senderName, config) {
@@ -704,20 +818,21 @@ export class WhatsAppManager extends EventEmitter {
       senderName,
       texts: [text],
       timer: null,
-      typingTimer: null
+      typingTimer: null,
+      scheduledDelayMs: 0
     };
 
-    // Wait naturally (default 5s, configurable 1.5s–10s) so multi-bubble messages are read together
-    const rawDelay = Number(config.replyDelayMs);
-    const debounceMs = Number.isFinite(rawDelay) ? Math.max(1500, Math.min(10000, rawDelay)) : 5000;
+    // Variable natural human pacing: 5 to 10 seconds before first reply, non-blocking
+    const debounceMs = this.computeInitialReplyDelayMs(config);
+    entry.scheduledDelayMs = debounceMs;
 
-    // Start subtle "escribiendo..." after ~1.5s while reading the customer's messages
+    // Start subtle "escribiendo..." while preparing the reply
     entry.typingTimer = setTimeout(() => {
       if (this.sock && this.status === 'connected') {
         this.sock.sendPresenceUpdate('composing', entry.remoteJid).catch(() => {});
       }
       this.emit('typing', { jid: chatKeyJid, isTyping: true });
-    }, Math.min(1500, Math.floor(debounceMs * 0.35)));
+    }, Math.min(2000, Math.floor(debounceMs * 0.35)));
 
     entry.timer = setTimeout(() => {
       this.incomingBuffers.delete(chatKeyJid);
@@ -729,6 +844,7 @@ export class WhatsAppManager extends EventEmitter {
     }, debounceMs);
 
     this.incomingBuffers.set(chatKeyJid, entry);
+    return debounceMs;
   }
 
   processBufferedCustomerTurn(chatKeyJid, remoteJid, combinedText, senderName) {
@@ -770,9 +886,9 @@ export class WhatsAppManager extends EventEmitter {
         return;
       }
       if (paidOrders.length > 0) {
-        const pd = config.privateDelivery || {};
+        const links = resolvePrivateLinks(config);
         for (const ord of paidOrders) {
-          const link = ord.sku === 'MAPAS_CAPI' ? pd.mapasLink : (pd.libroLink || pd.deliveryLink);
+          const link = ord.sku === 'MAPAS_CAPI' ? links.mapasLink : links.libroLink;
           if (link) {
             this.deliverConfirmedOrder(ord, { isResend: true }).catch(() => {});
           }
@@ -815,7 +931,7 @@ export class WhatsAppManager extends EventEmitter {
       return;
     }
 
-    // 0C. Hard Server Gate: Private Mapas Mentales Offer (S/6 ONLY for verified delivered LIBRO_CAPI buyers without access issues!)
+    // 0C. Hard Server Gate: Private Mapas Mentales Offer (S/6 ONLY for verified delivered LIBRO_CAPI buyers without access issues, with real 5h expiry!)
     const mentionsMapas = /\b(mapas|mapa mental|mapas mentales|ingles visual)\b/.test(normCombined);
     const mentionsOtherNumber =
       /\b(otro numero|otra linea|otro celular|otro telefono|otro whatsapp|numero de mi|desde otro|con otro numero|con otro cel|otro contacto)\b/.test(
@@ -831,10 +947,12 @@ export class WhatsAppManager extends EventEmitter {
       (lastBotMediaId === 'PROFESOR_CAPI_MAPAS_PROMO_COMPRADORES' ||
         lastBotMediaId === 'CAPI_MAPAS_OFERTA' ||
         lastBotMediaId === 'CAPI_MAPAS_MUESTRA' ||
+        lastBotMediaId === 'MUESTRA_MAPAS_P110_PREPOSICIONES' ||
         lastBotText.includes('mapas mentales de ingles') ||
         lastBotText.includes('mapas mentales de inglés') ||
-        lastBotText.includes('comprar el pdf completo por s/6') ||
-        lastBotText.includes('ver una muestra o comprarlos por separado'));
+        lastBotText.includes('muestra de mapas') ||
+        lastBotText.includes('promoción exclusiva por tu compra del profesor capi') ||
+        lastBotText.includes('antes de abrir tu pedido'));
 
     const wantsDeclineMapas =
       /^(no|no gracias|nop|nope|paso|por ahora no|ahora no|luego|despues|mas adelante|tal vez luego|solo el libro|solo queria el libro|gracias solo queria el libro)$/.test(
@@ -843,11 +961,22 @@ export class WhatsAppManager extends EventEmitter {
       /\b(no gracias|no quiero|no me interesa|ahora no|por ahora no|solo queria el libro|solo el libro|no los quiero|no voy a comprar)\b/.test(
         normCombined
       );
-    const wantsSampleMapas = /\b(muestra|ver una muestra|ver muestra|pagina|ejemplo|como es|por dentro)\b/.test(normCombined);
+    const wantsSampleMapas =
+      /\b(muestra de mapas|muestra|ver una muestra|ver muestra|pagina|ejemplo|como es|por dentro)\b/.test(normCombined);
     const wantsBuyMapas =
-      /\b(comprar|comprarlos|quiero comprar|lo quiero|los quiero|yape|pagar|pedido|adquirir|dame el yape|si quiero|si por favor|si los quiero|si comprarlo|si comprarlos|si me interesa)\b/.test(
-        normCombined
-      ) && !wantsDeclineMapas;
+      (/^(si|sí|dale|va|listo|ok si|claro|por favor|me interesa|me interesan)$/.test(normCombined) ||
+        /\b(comprar|comprarlos|quiero comprar|lo quiero|los quiero|yape|pagar|pedido|adquirir|dame el yape|datos de pago|pasame los datos|si quiero|si por favor|si los quiero|si comprarlo|si comprarlos|si me interesa|si me interesan|me interesan|me interesa comprar)\b/.test(
+          normCombined
+        )) &&
+      !wantsDeclineMapas &&
+      !wantsSampleMapas;
+    const isAmbiguousInOfferContext =
+      isInMapasContext &&
+      !mentionsMapas &&
+      !wantsDeclineMapas &&
+      !wantsSampleMapas &&
+      !wantsBuyMapas &&
+      /^(ok|okay|mmm|hmm|ya|gracias|interesante|veremos|puede ser|tal vez|quizas|bueno|bien)$/.test(normCombined);
     const wantsResendMapasLink =
       /\b(enlace|link|acceso|reenvi|otra vez|de nuevo|nuevamente|descarg|abrir|perdi|borr|pasa|mand)\b/.test(normCombined);
 
@@ -856,7 +985,7 @@ export class WhatsAppManager extends EventEmitter {
       (mapasElig.hasDeliveredLibro &&
         !mapasElig.alreadyBoughtMapas &&
         isInMapasContext &&
-        (wantsDeclineMapas || wantsSampleMapas || wantsBuyMapas));
+        (wantsDeclineMapas || wantsSampleMapas || wantsBuyMapas || isAmbiguousInOfferContext));
 
     if (shouldHandleMapasGate) {
       if (!mapasElig.hasDeliveredLibro) {
@@ -892,7 +1021,7 @@ export class WhatsAppManager extends EventEmitter {
         this.enqueueFixedReplies(
           chat.jid,
           remoteJid,
-          ['Ya tienes tu compra confirmada de *Mapas Mentales de Inglés Visual*. Si necesitas que te reenvíe el enlace de los mapas, escríbeme *ACCESO* o pídeme el enlace de los mapas.'],
+          ['Ya tienes tu compra confirmada de *Mapas Mentales de Inglés Visual*. Si necesitas que te reenvíe el enlace de los mapas, escríbeme *ACCESO* o pídeme el enlace de los mapas. 😊'],
           { senderLabel: 'Pedido Mapas existente', duringSleep: schedule.isSleepWindow }
         );
         return;
@@ -904,6 +1033,18 @@ export class WhatsAppManager extends EventEmitter {
         });
         return;
       }
+      // Enforce real 5-hour expiration: stop offering S/6 and never quote another unapproved price
+      if (mapasElig.mapsOfferExpired) {
+        this.emit('log', {
+          level: 'info',
+          text: `Promoción de Mapas vencida en "${chat.name}" (venció el ${mapasElig.mapsOfferExpiresLabel}).`
+        });
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.EXPIRED], {
+          senderLabel: 'Promoción Mapas vencida',
+          duringSleep: schedule.isSleepWindow
+        });
+        return;
+      }
       if (wantsSampleMapas && !wantsBuyMapas) {
         this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION], {
           senderLabel: 'Muestra privada Mapas',
@@ -911,6 +1052,13 @@ export class WhatsAppManager extends EventEmitter {
           mediaFiles: [MAPAS_SAMPLE_MEDIA_FILE],
           mediaFile: MAPAS_SAMPLE_MEDIA_FILE,
           mediaId: MAPAS_SAMPLE_MEDIA_ID
+        });
+        return;
+      }
+      if (isAmbiguousInOfferContext) {
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.AMBIGUOUS_CONFIRM], {
+          senderLabel: 'Confirmación intención Mapas',
+          duringSleep: schedule.isSleepWindow
         });
         return;
       }
@@ -937,7 +1085,7 @@ export class WhatsAppManager extends EventEmitter {
         });
         return;
       }
-      // Verified buyer asks about Mapas generally -> send promo image ONCE, or text reminder if already sent
+      // Verified buyer asks about Mapas generally while active -> send promo image ONCE (preserving original expiry on follow-ups!)
       if (!mapasElig.mapasResourceReady) {
         this.enqueueFixedReplies(
           chat.jid,
@@ -947,20 +1095,31 @@ export class WhatsAppManager extends EventEmitter {
         );
         return;
       }
+      const targetLibroId = mapasElig.libroOrder?.id || '';
+      const reserved = reserveMapasOfferExpiry(targetLibroId);
+      const offerMsg = buildMapasOfferMessage(reserved.canPersist ? reserved.expiresAt : 0);
       if (!mapasElig.mapsOfferAlreadySent) {
-        if (mapasElig.libroOrder?.id) {
-          markOrderMapsOfferSent(mapasElig.libroOrder.id);
-          this.emit('orders-updated');
-        }
-        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.OFFER_CAPTION], {
+        this.enqueueFixedReplies(chat.jid, remoteJid, [offerMsg], {
           senderLabel: 'Oferta privada Mapas S/6',
           duringSleep: schedule.isSleepWindow,
           mediaFiles: [MAPAS_PROMO_MEDIA_FILE],
           mediaFile: MAPAS_PROMO_MEDIA_FILE,
-          mediaId: MAPAS_PROMO_MEDIA_ID
+          mediaId: MAPAS_PROMO_MEDIA_ID,
+          dedupeKey: targetLibroId ? `mapas_offer_${targetLibroId}` : '',
+          onFirstSent: (sentMsg) => {
+            if (targetLibroId) {
+              markOrderMapsOfferSent(targetLibroId, {
+                sentAt: Date.now(),
+                expiresAt: reserved.canPersist ? reserved.expiresAt : 0,
+                msgId: sentMsg?.key?.id || ''
+              });
+              this.emit('orders-updated');
+            }
+          }
         });
       } else {
-        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.OFFER_CAPTION], {
+        // Keep exact original expiry timestamp on subsequent inquiries without resending promo image
+        this.enqueueFixedReplies(chat.jid, remoteJid, [offerMsg], {
           senderLabel: 'Oferta privada Mapas S/6',
           duringSleep: schedule.isSleepWindow
         });
@@ -1058,7 +1217,9 @@ export class WhatsAppManager extends EventEmitter {
             duringSleep: schedule.isSleepWindow,
             mediaFile: allowedFiles[0] || '',
             mediaFiles: allowedFiles,
-            mediaId: kwMatch.mediaId || ''
+            mediaId: kwMatch.mediaId || '',
+            afterMediaText: kwMatch.afterMediaText || '',
+            mediaIntervalMs: kwMatch.mediaIntervalMs || 5000
           });
           return;
         }
@@ -1126,11 +1287,23 @@ export class WhatsAppManager extends EventEmitter {
   }
 
   enqueueFixedReplies(chatKeyJid, replyToJid, messages = [], opts = {}) {
+    const expectedEpoch = this.chatTurnEpoch.get(chatKeyJid) || 0;
     const prev = this.chatLocks.get(chatKeyJid) || Promise.resolve();
     const task = prev
       .catch(() => {})
       .then(async () => {
         if (!this.sock || this.status !== 'connected') return;
+        if (opts.dedupeKey && this.isDuplicateSend(opts.dedupeKey)) {
+          this.emit('log', { level: 'info', text: `Envío duplicado evitado (${opts.dedupeKey}) en ${chatKeyJid}.` });
+          return;
+        }
+        if (expectedEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0) && !opts.ignoreEpoch) {
+          return;
+        }
+
+        const config = loadConfig();
+        const intervalMs = this.computeMediaIntervalMs(config, opts.mediaIntervalMs);
+        const seqState = { epoch: expectedEpoch, aborted: false, cancelSleep: null };
         const rawMediaList = Array.isArray(opts.mediaFiles) && opts.mediaFiles.length
           ? opts.mediaFiles
           : (opts.mediaFile ? [opts.mediaFile] : []);
@@ -1143,92 +1316,84 @@ export class WhatsAppManager extends EventEmitter {
           })
           .filter(Boolean);
 
-        const list = Array.isArray(messages) && messages.length ? messages : (resolvedMediaList.length ? [''] : []);
-
-        // 1. Send text bubbles (attaching first image as caption on bubble 0 if present)
-        for (let i = 0; i < list.length; i++) {
-          const replyText = String(list[i] || '').trim();
-          const firstImg = i === 0 ? resolvedMediaList[0] : null;
-          if (!replyText && !firstImg) continue;
-
-          if (i > 0) {
-            try {
-              await this.sock.sendPresenceUpdate('composing', replyToJid);
-            } catch {
-              // optional
-            }
-            await sleep(1100);
-          }
-
-          let sent = null;
-          let storedMediaUrl = '';
-          let storedMediaId = '';
-          if (firstImg) {
-            try {
-              const imgBuffer = fs.readFileSync(firstImg.abs);
-              sent = await this.sock.sendMessage(replyToJid, {
-                image: imgBuffer,
-                mimetype: getImageMimeType(firstImg.abs),
-                caption: replyText || undefined
-              });
-              storedMediaUrl = firstImg.url;
-              storedMediaId = opts.mediaId || firstImg.id;
-            } catch (imgErr) {
-              console.error('Error enviando imagen en WhatsApp:', imgErr.message);
-              this.emit('log', {
-                level: 'warn',
-                text: `No se pudo enviar la imagen "${firstImg.id}" (${imgErr.message}). Enviando texto de respaldo.`
-              });
-              if (replyText) {
-                sent = await this.sock.sendMessage(replyToJid, { text: replyText });
-              }
-            }
-          } else {
-            sent = await this.sock.sendMessage(replyToJid, { text: replyText });
-          }
-
-          if (!sent && !replyText && !storedMediaUrl) continue;
-          const sentId = sent?.key?.id || `kw_${Date.now()}_${i}`;
-          this.trackSentId(this.botSentIds, sentId);
-          const { message, chat } = appendMessage(chatKeyJid, {
-            id: sentId,
-            fromMe: true,
-            isAi: true,
-            duringSleep: Boolean(opts.duringSleep),
-            senderName: opts.senderLabel || 'Regla automática',
-            text: replyText,
-            mediaUrl: storedMediaUrl,
-            mediaId: storedMediaId,
-            timestamp: Date.now(),
-            status: 'sent'
-          });
-          if (message) {
-            this.emit('message', { jid: chat.jid, message, chat });
-            this.emit('chats-updated');
-          }
+        const isSequence = resolvedMediaList.length > 1 || Boolean(opts.afterMediaText);
+        if (isSequence) {
+          this.activeSequences.set(chatKeyJid, seqState);
         }
 
-        // 2. Send any additional sample images in sequence (e.g. CAPI_P048, CAPI_P059 after CAPI_CONTENIDO)
-        for (let j = 1; j < resolvedMediaList.length; j++) {
-          const extra = resolvedMediaList[j];
-          await sleep(1100);
-          try {
-            const imgBuffer = fs.readFileSync(extra.abs);
-            const sent = await this.sock.sendMessage(replyToJid, {
-              image: imgBuffer,
-              mimetype: getImageMimeType(extra.abs)
-            });
-            const sentId = sent?.key?.id || `kw_img_${Date.now()}_${j}`;
+        try {
+          const list = Array.isArray(messages) && messages.length ? messages : (resolvedMediaList.length ? [''] : []);
+          let firstSentMsg = null;
+
+          // 1. Send text bubbles (attaching first image as caption on bubble 0 if present)
+          for (let i = 0; i < list.length; i++) {
+            if (seqState.aborted || (!opts.ignoreEpoch && expectedEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0))) {
+              return;
+            }
+            const replyText = String(list[i] || '').trim();
+            const firstImg = i === 0 ? resolvedMediaList[0] : null;
+            if (!replyText && !firstImg) continue;
+
+            if (i > 0) {
+              try {
+                await this.sock.sendPresenceUpdate('composing', replyToJid);
+              } catch {
+                // optional
+              }
+              await this.interruptibleSleep(1100, seqState);
+              if (seqState.aborted) return;
+            }
+
+            let sent = null;
+            let storedMediaUrl = '';
+            let storedMediaId = '';
+            if (firstImg) {
+              try {
+                const imgBuffer = fs.readFileSync(firstImg.abs);
+                sent = await this.sock.sendMessage(replyToJid, {
+                  image: imgBuffer,
+                  mimetype: getImageMimeType(firstImg.abs),
+                  caption: replyText || undefined
+                });
+                storedMediaUrl = firstImg.url;
+                storedMediaId = opts.mediaId || firstImg.id;
+              } catch (imgErr) {
+                console.error('Error enviando imagen en WhatsApp:', imgErr.message);
+                this.emit('log', {
+                  level: 'warn',
+                  text: `No se pudo enviar la imagen "${firstImg.id}" (${imgErr.message}). Enviando texto de respaldo.`
+                });
+                if (replyText) {
+                  sent = await this.sock.sendMessage(replyToJid, { text: replyText });
+                }
+              }
+            } else {
+              sent = await this.sock.sendMessage(replyToJid, { text: replyText });
+            }
+
+            if (!sent && !replyText && !storedMediaUrl) continue;
+            if (i === 0 && sent) {
+              firstSentMsg = sent;
+              if (opts.dedupeKey) this.markDedupeSent(opts.dedupeKey);
+              if (typeof opts.onFirstSent === 'function') {
+                try {
+                  opts.onFirstSent(sent);
+                } catch (cbErr) {
+                  console.error('Error en onFirstSent:', cbErr.message);
+                }
+              }
+            }
+            const sentId = sent?.key?.id || `kw_${Date.now()}_${i}`;
             this.trackSentId(this.botSentIds, sentId);
             const { message, chat } = appendMessage(chatKeyJid, {
               id: sentId,
               fromMe: true,
               isAi: true,
               duringSleep: Boolean(opts.duringSleep),
-              senderName: opts.senderLabel || 'Muestra del libro',
-              text: '',
-              mediaUrl: extra.url,
-              mediaId: extra.id,
+              senderName: opts.senderLabel || 'Regla automática',
+              text: replyText,
+              mediaUrl: storedMediaUrl,
+              mediaId: storedMediaId,
               timestamp: Date.now(),
               status: 'sent'
             });
@@ -1236,19 +1401,87 @@ export class WhatsAppManager extends EventEmitter {
               this.emit('message', { jid: chat.jid, message, chat });
               this.emit('chats-updated');
             }
-          } catch (extraErr) {
-            console.error(`Error enviando imagen adicional ${extra.id}:`, extraErr.message);
           }
-        }
 
-        try {
-          await this.sock.sendPresenceUpdate('paused', replyToJid);
-        } catch {
-          // optional
+          // 2. Send remaining images in sequence with 5-second pause between images; stop immediately on topic change!
+          for (let j = 1; j < resolvedMediaList.length; j++) {
+            if (seqState.aborted || (!opts.ignoreEpoch && expectedEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0))) {
+              return;
+            }
+            await this.interruptibleSleep(intervalMs, seqState);
+            if (seqState.aborted || (!opts.ignoreEpoch && expectedEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0))) {
+              return;
+            }
+            const extra = resolvedMediaList[j];
+            try {
+              const imgBuffer = fs.readFileSync(extra.abs);
+              const sent = await this.sock.sendMessage(replyToJid, {
+                image: imgBuffer,
+                mimetype: getImageMimeType(extra.abs)
+              });
+              const sentId = sent?.key?.id || `kw_img_${Date.now()}_${j}`;
+              this.trackSentId(this.botSentIds, sentId);
+              const { message, chat } = appendMessage(chatKeyJid, {
+                id: sentId,
+                fromMe: true,
+                isAi: true,
+                duringSleep: Boolean(opts.duringSleep),
+                senderName: opts.senderLabel || 'Muestra del libro',
+                text: '',
+                mediaUrl: extra.url,
+                mediaId: extra.id,
+                timestamp: Date.now(),
+                status: 'sent'
+              });
+              if (message) {
+                this.emit('message', { jid: chat.jid, message, chat });
+                this.emit('chats-updated');
+              }
+            } catch (extraErr) {
+              console.error(`Error enviando imagen adicional ${extra.id}:`, extraErr.message);
+            }
+          }
+
+          // 3. Send single short closing question after the last image (only if sequence was NOT interrupted!)
+          const closingText = String(opts.afterMediaText || '').trim();
+          if (closingText && !seqState.aborted && (opts.ignoreEpoch || expectedEpoch === (this.chatTurnEpoch.get(chatKeyJid) || 0))) {
+            await this.interruptibleSleep(this.computeAfterMediaPauseMs(), seqState);
+            if (!seqState.aborted && (opts.ignoreEpoch || expectedEpoch === (this.chatTurnEpoch.get(chatKeyJid) || 0))) {
+              const sentClosing = await this.sock.sendMessage(replyToJid, { text: closingText });
+              const closingId = sentClosing?.key?.id || `kw_end_${Date.now()}`;
+              this.trackSentId(this.botSentIds, closingId);
+              const { message, chat } = appendMessage(chatKeyJid, {
+                id: closingId,
+                fromMe: true,
+                isAi: true,
+                duringSleep: Boolean(opts.duringSleep),
+                senderName: opts.senderLabel || 'Regla automática',
+                text: closingText,
+                timestamp: Date.now(),
+                status: 'sent'
+              });
+              if (message) {
+                this.emit('message', { jid: chat.jid, message, chat });
+                this.emit('chats-updated');
+              }
+            }
+          }
+
+          return firstSentMsg;
+        } finally {
+          if (this.activeSequences.get(chatKeyJid) === seqState) {
+            this.activeSequences.delete(chatKeyJid);
+          }
+          try {
+            await this.sock.sendPresenceUpdate('paused', replyToJid);
+          } catch {
+            // optional
+          }
+          this.emit('typing', { jid: chatKeyJid, isTyping: false });
         }
-        this.emit('typing', { jid: chatKeyJid, isTyping: false });
       });
     this.chatLocks.set(chatKeyJid, task);
+    return task;
   }
 
   enqueueAiReply(chatKeyJid, replyToJid, incomingText, senderName, runtimeOpts = {}) {
@@ -1300,7 +1533,9 @@ export class WhatsAppManager extends EventEmitter {
         keywordGuide: runtimeOpts.keywordGuide || '',
         availableMedia,
         alreadySentCard,
-        mapasEligible: mapasElig.eligible
+        mapasEligible: mapasElig.eligible,
+        mapasExpired: mapasElig.mapsOfferExpired,
+        mapasExpiresLabel: mapasElig.mapsOfferExpiresLabel
       });
 
       if (failoverUsed) {
@@ -1375,35 +1610,49 @@ export class WhatsAppManager extends EventEmitter {
         status: 'sent'
       });
 
-      // Send any additional sample images requested by AI (e.g. CAPI_P048, CAPI_P059)
-      for (let j = 1; j < resolvedList.length; j++) {
-        const extra = resolvedList[j];
-        await sleep(1100);
+      // Send any additional sample images requested by AI with 5-second pause (interruptible on topic change)
+      if (resolvedList.length > 1) {
+        const aiEpoch = this.chatTurnEpoch.get(chatKeyJid) || 0;
+        const aiSeqState = { epoch: aiEpoch, aborted: false, cancelSleep: null };
+        this.activeSequences.set(chatKeyJid, aiSeqState);
+        const aiMediaInterval = this.computeMediaIntervalMs(freshConfig, 5000);
         try {
-          const buf = fs.readFileSync(extra.absPath);
-          const extraSent = await this.sock.sendMessage(replyToJid, {
-            image: buf,
-            mimetype: getImageMimeType(extra.absPath)
-          });
-          const extraId = extraSent?.key?.id || `ai_img_${Date.now()}_${j}`;
-          this.trackSentId(this.botSentIds, extraId);
-          const { message: extraMsg, chat: extraChat } = appendMessage(chatKeyJid, {
-            id: extraId,
-            fromMe: true,
-            isAi: true,
-            duringSleep: Boolean(runtimeOpts.isSleepMode),
-            senderName: 'Muestra del libro',
-            text: '',
-            mediaUrl: extra.url,
-            mediaId: extra.id,
-            timestamp: Date.now(),
-            status: 'sent'
-          });
-          if (extraMsg) {
-            this.emit('message', { jid: extraChat.jid, message: extraMsg, chat: extraChat });
+          for (let j = 1; j < resolvedList.length; j++) {
+            if (aiSeqState.aborted || aiEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0)) break;
+            await this.interruptibleSleep(aiMediaInterval, aiSeqState);
+            if (aiSeqState.aborted || aiEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0)) break;
+            const extra = resolvedList[j];
+            try {
+              const buf = fs.readFileSync(extra.absPath);
+              const extraSent = await this.sock.sendMessage(replyToJid, {
+                image: buf,
+                mimetype: getImageMimeType(extra.absPath)
+              });
+              const extraId = extraSent?.key?.id || `ai_img_${Date.now()}_${j}`;
+              this.trackSentId(this.botSentIds, extraId);
+              const { message: extraMsg, chat: extraChat } = appendMessage(chatKeyJid, {
+                id: extraId,
+                fromMe: true,
+                isAi: true,
+                duringSleep: Boolean(runtimeOpts.isSleepMode),
+                senderName: 'Muestra del libro',
+                text: '',
+                mediaUrl: extra.url,
+                mediaId: extra.id,
+                timestamp: Date.now(),
+                status: 'sent'
+              });
+              if (extraMsg) {
+                this.emit('message', { jid: extraChat.jid, message: extraMsg, chat: extraChat });
+              }
+            } catch (exErr) {
+              console.error(`Error enviando muestra adicional ${extra.id}:`, exErr.message);
+            }
           }
-        } catch (exErr) {
-          console.error(`Error enviando muestra adicional ${extra.id}:`, exErr.message);
+        } finally {
+          if (this.activeSequences.get(chatKeyJid) === aiSeqState) {
+            this.activeSequences.delete(chatKeyJid);
+          }
         }
       }
 
@@ -1564,15 +1813,16 @@ export class WhatsAppManager extends EventEmitter {
     if (!order || order.paymentStatus !== 'CONFIRMADO') {
       throw new Error('La orden debe tener pago CONFIRMADO antes de entregar.');
     }
+    // Prevent duplicate initial deliveries on retries
+    if (!isResend && (order.deliveryStatus === 'ENVIADO' || order.deliveryStatus === 'ENTREGADO')) {
+      return { ok: true, alreadyDelivered: true, order };
+    }
     const config = loadConfig();
-    const pd = config.privateDelivery || {};
-    const accessLink =
-      order.sku === 'MAPAS_CAPI'
-        ? String(pd.mapasLink || '').trim()
-        : String(pd.libroLink || pd.deliveryLink || '').trim();
+    const { libroLink, mapasLink } = resolvePrivateLinks(config);
+    const accessLink = order.sku === 'MAPAS_CAPI' ? mapasLink : libroLink;
 
     if (!accessLink) {
-      markOrderDeliveryError(order.id, `Falta configurar el enlace privado para ${order.sku}.`);
+      markOrderDeliveryError(order.id, `Falta configurar el enlace privado (${order.sku === 'MAPAS_CAPI' ? 'ACCESO_MAPAS' : 'ACCESO_LIBRO'}).`);
       this.emit('orders-updated');
       if (this.sock && this.status === 'connected') {
         await this.sendManualMessage(
@@ -1608,34 +1858,120 @@ export class WhatsAppManager extends EventEmitter {
     }
   }
 
-  async sendPrivateMapasOffer(chatJid, libroOrderId, { force = false } = {}) {
+  async sendPrivateMapasOffer(chatJid, libroOrderId, { force = false, now = Date.now() } = {}) {
     const config = loadConfig();
-    const elig = canAccessMapasOffer(chatJid, config);
+    const elig = canAccessMapasOffer(chatJid, config, now);
     if (!elig.eligible) {
-      throw new Error('Este cliente aún no cumple la condición de libro pagado y entregado sin problemas de acceso (o falta configurar el enlace de Mapas).');
+      throw new Error('Este cliente aún no cumple la condición de libro pagado y entregado sin problemas de acceso (o falta configurar ACCESO_MAPAS).');
     }
     if (elig.alreadyBoughtMapas) {
       return { ok: true, alreadyBought: true };
+    }
+    if (elig.mapsOfferExpired) {
+      return { ok: false, expired: true, error: 'La promoción de 5 horas ya venció para este comprador.' };
     }
     if (elig.mapsOfferAlreadySent && !force) {
       return { ok: true, alreadySent: true };
     }
     const targetOrderId = libroOrderId || elig.libroOrder?.id;
+    const reserved = reserveMapasOfferExpiry(targetOrderId, now);
+    const expiresAt = reserved.canPersist ? reserved.expiresAt : 0;
+    const offerCaption = buildMapasOfferMessage(expiresAt, now);
+
     const chat = getChatByJid(chatJid);
     const replyToJid = chat?.jid || chatJid;
-    this.enqueueFixedReplies(chatJid, replyToJid, [FIXED_MAPAS_MESSAGES.OFFER_CAPTION], {
+    const dedupeKey = !force && targetOrderId ? `mapas_offer_${targetOrderId}` : '';
+
+    await this.enqueueFixedReplies(chatJid, replyToJid, [offerCaption], {
       senderLabel: 'Promoción privada Mapas S/6',
       duringSleep: false,
+      ignoreEpoch: true,
       mediaFiles: [MAPAS_PROMO_MEDIA_FILE],
       mediaFile: MAPAS_PROMO_MEDIA_FILE,
-      mediaId: MAPAS_PROMO_MEDIA_ID
+      mediaId: MAPAS_PROMO_MEDIA_ID,
+      dedupeKey,
+      onFirstSent: (sentMsg) => {
+        if (targetOrderId) {
+          markOrderMapsOfferSent(targetOrderId, {
+            sentAt: now,
+            expiresAt,
+            msgId: sentMsg?.key?.id || ''
+          });
+          this.emit('orders-updated');
+        }
+      }
     });
-    if (targetOrderId) markOrderMapsOfferSent(targetOrderId);
-    this.emit('orders-updated');
+
     this.emit('log', {
       level: 'success',
-      text: `Promoción privada de Mapas Mentales (S/6) enviada con ${MAPAS_PROMO_MEDIA_FILE} a "${chat?.name || chatJid}".`
+      text: `Promoción privada de Mapas Mentales (S/6) enviada con ${MAPAS_PROMO_MEDIA_FILE} (${MAPAS_PROMO_MEDIA_ID}) a "${chat?.name || chatJid}".`
     });
-    return { ok: true };
+    return { ok: true, expiresAt };
+  }
+
+  async runScheduledJobs(now = Date.now()) {
+    if (!this.sock || this.status !== 'connected') return { mapasSent: 0, receiptFollowUps: 0 };
+    const config = loadConfig();
+    const { dueMapasOffers, dueReceiptFollowUps } = getDueScheduledOrders(now);
+    let mapasSent = 0;
+    let receiptFollowUps = 0;
+
+    // 1. Automatic Mapas Mentales offer 5-10 min after confirmed book delivery (no customer message required)
+    for (const order of dueMapasOffers) {
+      const lockKey = `mapas_${order.id}`;
+      if (this.runningScheduledIds.has(lockKey)) continue;
+      this.runningScheduledIds.add(lockKey);
+      try {
+        const elig = canAccessMapasOffer(order.jid, config, now);
+        if (elig.eligible && !elig.hasAccessIssue && !elig.alreadyBoughtMapas && !elig.mapsOfferAlreadySent && !elig.mapsOfferExpired) {
+          const res = await this.sendPrivateMapasOffer(order.jid, order.id, { now });
+          if (res?.ok && !res.alreadySent) mapasSent++;
+        }
+      } catch (err) {
+        console.error(`Error en oferta programada de mapas (${order.code}):`, err.message);
+      } finally {
+        this.runningScheduledIds.delete(lockKey);
+      }
+    }
+
+    // 2. Receipt follow-up 5-10 min from FIRST receipt of any order (Libro or Mapas), without duplicates
+    for (const order of dueReceiptFollowUps) {
+      const lockKey = `rcpt_${order.id}`;
+      if (this.runningScheduledIds.has(lockKey)) continue;
+      this.runningScheduledIds.add(lockKey);
+      try {
+        if (order.paymentStatus === 'CONFIRMADO') {
+          if (['SIN_ENVIAR', 'EN_COLA', 'ERROR'].includes(order.deliveryStatus)) {
+            await this.deliverConfirmedOrder(order);
+            markOrderReceiptFollowUpSent(order.id, 'Abono validado: confirmación y material enviados');
+            receiptFollowUps++;
+          } else {
+            markOrderReceiptFollowUpSent(order.id, 'Abono validado y material ya entregado previamente');
+          }
+        } else if (order.paymentStatus === 'EN_REVISION' || order.paymentStatus === 'PENDIENTE') {
+          const msgText =
+            order.sku === 'MAPAS_CAPI'
+              ? FIXED_RECEIPT_MESSAGES.FOLLOWUP_STILL_REVIEW_MAPAS
+              : FIXED_RECEIPT_MESSAGES.FOLLOWUP_STILL_REVIEW;
+          await this.enqueueFixedReplies(order.jid, order.jid, [msgText], {
+            senderLabel: 'Seguimiento revisión comprobante',
+            duringSleep: false,
+            ignoreEpoch: true,
+            dedupeKey: `rcpt_followup_${order.id}`
+          });
+          markOrderReceiptFollowUpSent(order.id, 'Comprobante aún en revisión: estado informado sin prometer hora');
+          receiptFollowUps++;
+        } else {
+          markOrderReceiptFollowUpSent(order.id, `Estado final ${order.paymentStatus}: sin envío adicional`);
+        }
+        this.emit('orders-updated');
+      } catch (err) {
+        console.error(`Error en seguimiento programado de comprobante (${order.code}):`, err.message);
+      } finally {
+        this.runningScheduledIds.delete(lockKey);
+      }
+    }
+
+    return { mapasSent, receiptFollowUps };
   }
 }

@@ -13,3 +13,7 @@ services:
         value: 0.0.0.0
       - key: GEMINI_API_KEY
         sync: false
+      - key: ACCESO_LIBRO
+        sync: false
+      - key: ACCESO_MAPAS
+        sync: false
