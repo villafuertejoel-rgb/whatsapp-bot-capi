@@ -15,6 +15,10 @@ import {
 } from '../src/storage.js';
 import {
   ORDERS_PATH,
+  WELCOME_CONTENT_MEDIA_FILE,
+  WELCOME_CONTENT_MEDIA_ID,
+  SALES_PRICE_MEDIA_FILE,
+  SALES_PRICE_MEDIA_ID,
   MAPAS_PROMO_MEDIA_FILE,
   MAPAS_PROMO_MEDIA_ID,
   MAPAS_SAMPLE_MEDIA_FILE,
@@ -115,6 +119,8 @@ try {
   }
 
   const expectedMedia = [
+    WELCOME_CONTENT_MEDIA_FILE,
+    SALES_PRICE_MEDIA_FILE,
     'Aula_Prime_QR_Yape.png',
     'Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg',
     'Muestra_Capi_p028_Pronombres.jpg',
@@ -127,90 +133,223 @@ try {
   for (const fname of expectedMedia) {
     assert.ok(resolveMediaByIdOrFile(fname)?.absPath, `Falta recurso multimedia ${fname}`);
   }
+  assert.equal(resolveMediaByIdOrFile('CAPI_CONTENIDO')?.file, WELCOME_CONTENT_MEDIA_FILE);
+  assert.equal(resolveMediaByIdOrFile('CAPI_VENTAS')?.file, SALES_PRICE_MEDIA_FILE);
   assert.equal(resolveMediaByIdOrFile('Aula_Prime_QR_Yape')?.file, YAPE_QR_MEDIA_FILE);
   assert.equal(resolveMediaByIdOrFile('CAPI_MAPAS_OFERTA')?.file, MAPAS_PROMO_MEDIA_FILE);
   assert.ok(PRIVATE_MEDIA_IDS.has('CAPI_MAPAS_OFERTA') && PRIVATE_MEDIA_IDS.has('PROFESOR_CAPI_MAPAS_PROMO_COMPRADORES'));
-  pass('0. Privacidad, modelo activo, QR Yape y medios', `activo=${aiSettings.model}, respaldo=${aiSettings.fallbackModel}, 0 secretos en repo, QR + 5 muestras + mapas OK`);
+  pass('0. Privacidad, modelo activo, fichas Que_Incluye/Ventas, QR Yape y medios', `activo=${aiSettings.model}, respaldo=${aiSettings.fallbackModel}, 0 secretos en repo, 10 medios verificados`);
 
-  // 1. Single greeting (general ad entry without premature price/Yape/CAPI_VENTAS, AND no double greeting if Meta already greeted!)
+  const welcomeImgBytes = fs.statSync(resolveMediaByIdOrFile(WELCOME_CONTENT_MEDIA_FILE).absPath).size;
+  const salesImgBytes = fs.statSync(resolveMediaByIdOrFile(SALES_PRICE_MEDIA_FILE).absPath).size;
+  const p028ImgBytes = fs.statSync(resolveMediaByIdOrFile('Muestra_Capi_p028_Pronombres.jpg').absPath).size;
+
+  // 1. First message ALWAYS includes image (Meta ad + direct WhatsApp + Meta already greeted + "¿Qué incluye?") + Image retry WITHOUT duplicate greeting!
   {
     const { wa, sent } = createMockWhatsApp();
-    const samples = Array.from({ length: 30 }, () => wa.computeInitialReplyDelayMs(config));
+    wa.testTimingOverrides = { initialDelayMs: 10, mediaIntervalMs: 50, afterMediaPauseMs: 20, mediaRetryDelayMs: 15 };
+    const samples = Array.from({ length: 30 }, () => {
+      wa.testTimingOverrides = null;
+      return wa.computeInitialReplyDelayMs(config);
+    });
     assert.ok(samples.every((ms) => ms >= 3000 && ms <= 5000), 'Todas las pausas deben estar entre 3000 y 5000 ms');
     assert.equal(wa.computeMediaIntervalMs(config, 3000), 3000, 'La pausa entre imágenes debe ser de 3000 ms');
+    wa.testTimingOverrides = { initialDelayMs: 10, mediaIntervalMs: 50, afterMediaPauseMs: 20, mediaRetryDelayMs: 15 };
 
-    // 1A: Brand new customer from Meta ad -> single greeting, NO price, NO Yape, NO CAPI_VENTAS image
+    // 1A: Brand new customer from Meta ad -> Profesor_Capi_Que_Incluye.png + single greeting, NO price, NO Yape
     const jidNew = '51900000011@s.whatsapp.net';
     getOrCreateChat(jidNew, { name: 'Prospecto Anuncio' });
     wa.processBufferedCustomerTurn(jidNew, jidNew, 'Hola, quiero información sobre los Apuntes de Inglés del Profesor Capi', 'Prospecto Anuncio');
     await wa.chatLocks.get(jidNew);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].hasImage, false, 'Primer saludo NO debe lanzar CAPI_VENTAS con precio');
+    assert.equal(sent[0].hasImage, true, 'Primer saludo desde Meta SIEMPRE debe llevar Profesor_Capi_Que_Incluye.png');
+    assert.equal(sent[0].imageBytes, welcomeImgBytes, 'Debe adjuntar Profesor_Capi_Que_Incluye.png (sin precio)');
     assert.equal(
-      sent[0].text,
+      sent[0].caption,
       '¡Hola! 😊 Los *Apuntes de Inglés del Profesor Capi* son una guía ilustrada para aprender las bases y usar el inglés en situaciones cotidianas.\n\n¿Estás empezando desde cero o ya sabes algo y quieres reforzar lo básico?'
     );
-    assert.ok(!sent[0].text.includes('S/10') && !sent[0].text.includes('934 468 688'), 'Primer saludo no debe mostrar precio ni Yape antes de contexto');
+    assert.ok(!sent[0].caption.includes('S/10') && !sent[0].caption.includes('934 468 688'), 'Primer saludo no debe mostrar precio ni Yape antes de contexto');
+    assert.ok(getOrCreateChat(jidNew).crm.firstVisualSentAt > 0, 'Debe confirmar envío de primera imagen');
 
-    // 1B: Meta/WhatsApp ALREADY sent a greeting in the chat -> bot MUST NOT repeat "¡Hola!"
+    // 1B: Direct WhatsApp greeting ("Hola") -> ALSO carries Profesor_Capi_Que_Incluye.png!
+    const jidDirect = '51900000013@s.whatsapp.net';
+    getOrCreateChat(jidDirect, { name: 'Prospecto Directo' });
+    sent.length = 0;
+    wa.processBufferedCustomerTurn(jidDirect, jidDirect, 'Hola', 'Prospecto Directo');
+    await wa.chatLocks.get(jidDirect);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].hasImage, true, 'Saludo directo por WhatsApp SIEMPRE debe llevar Profesor_Capi_Que_Incluye.png');
+    assert.equal(sent[0].imageBytes, welcomeImgBytes);
+    assert.ok(sent[0].caption.startsWith('¡Hola! 😊 Los *Apuntes de Inglés del Profesor Capi*'));
+
+    // 1C: Meta/WhatsApp ALREADY sent a greeting -> bot omits repeated "¡Hola!" AND STILL attaches Profesor_Capi_Que_Incluye.png!
     const jidMeta = '51900000012@s.whatsapp.net';
     getOrCreateChat(jidMeta, { name: 'Prospecto Meta Saludo' });
-    appendMessage(jidMeta, { fromMe: true, text: '¡Hola! Gracias por comunicarte con Aula Prime.', timestamp: Date.now() - 5000 });
+    appendMessage(jidMeta, { fromMe: true, isAi: false, text: '¡Hola! Gracias por comunicarte con Aula Prime.', timestamp: Date.now() - 5000 });
     sent.length = 0;
     wa.processBufferedCustomerTurn(jidMeta, jidMeta, 'Hola, quiero información sobre los Apuntes de Inglés del Profesor Capi', 'Prospecto Meta Saludo');
     await wa.chatLocks.get(jidMeta);
     assert.equal(sent.length, 1);
-    assert.ok(!/^¡?hola/i.test(sent[0].text), `No debe repetir saludo si Meta ya saludó: ${sent[0].text}`);
-    assert.ok(sent[0].text.startsWith('Los *Apuntes de Inglés del Profesor Capi*'));
+    assert.equal(sent[0].hasImage, true, 'Si Meta ya saludó, el bot igual DEBE enviar Profesor_Capi_Que_Incluye.png');
+    assert.equal(sent[0].imageBytes, welcomeImgBytes);
+    assert.ok(!/^¡?hola/i.test(sent[0].caption), `No debe repetir saludo si Meta ya saludó: ${sent[0].caption}`);
+    assert.ok(sent[0].caption.startsWith('Los *Apuntes de Inglés del Profesor Capi*'));
 
-    // 1C: Transparency ("¿Quién responde?")
+    // 1D: "¿Qué incluye?" -> attaches Profesor_Capi_Que_Incluye.png
+    const jidIncludes = '51900000014@s.whatsapp.net';
+    getOrCreateChat(jidIncludes, { name: 'Prospecto Incluye' });
+    sent.length = 0;
+    wa.processBufferedCustomerTurn(jidIncludes, jidIncludes, '¿Qué incluye?', 'Prospecto Incluye');
+    await wa.chatLocks.get(jidIncludes);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].hasImage, true);
+    assert.equal(sent[0].imageBytes, welcomeImgBytes);
+
+    // 1E: Transparency ("¿Quién responde?") -> text only
     sent.length = 0;
     wa.processBufferedCustomerTurn(jidNew, jidNew, '¿Quién me escribe, eres un bot?', 'Prospecto Anuncio');
     await wa.chatLocks.get(jidNew);
+    assert.equal(sent[0].hasImage, false);
     assert.equal(
       sent[0].text,
       'Soy el chat automatizado de Aula Prime. Si prefieres, puedo ayudarte a dejar tu consulta para el equipo.'
     );
-    pass('1. Un solo saludo (sin doble saludo Meta, sin precio prematuro) + transparencia', 'entrada general exacta y sin repetir ¡Hola!');
+
+    // 1F: Image failure retry WITHOUT duplicating greeting!
+    // Subcase F1: Attempt 1 fails -> Attempt 2 succeeds cleanly with 1 single greeting + image
+    {
+      const { wa: waRetry1, sent: sentR1 } = createMockWhatsApp();
+      waRetry1.testTimingOverrides = { mediaRetryDelayMs: 10 };
+      let attempts = 0;
+      const origSend = waRetry1.sock.sendMessage;
+      waRetry1.sock.sendMessage = async (jid, payload) => {
+        attempts++;
+        if (attempts === 1 && payload?.image) throw new Error('Simulated CDN upload error #1');
+        return origSend(jid, payload);
+      };
+      const jidR1 = '51900000015@s.whatsapp.net';
+      getOrCreateChat(jidR1, { name: 'Reintento Transitorio' });
+      waRetry1.processBufferedCustomerTurn(jidR1, jidR1, 'Hola', 'Reintento Transitorio');
+      await waRetry1.chatLocks.get(jidR1);
+      assert.equal(attempts, 2, 'Debe haber reintentado una vez');
+      assert.equal(sentR1.length, 1, 'Solo 1 mensaje final entregado (sin saludo duplicado)');
+      assert.equal(sentR1[0].hasImage, true);
+      assert.ok(getOrCreateChat(jidR1).crm.firstVisualSentAt > 0);
+    }
+
+    // Subcase F2: Attempts 1 & 2 (image+caption) fail -> delivers text greeting ONCE, then Attempt 3 retries IMAGE ONLY without caption!
+    {
+      const { wa: waRetry2, sent: sentR2 } = createMockWhatsApp();
+      waRetry2.testTimingOverrides = { mediaRetryDelayMs: 10 };
+      let imgAttempts = 0;
+      const origSend = waRetry2.sock.sendMessage;
+      waRetry2.sock.sendMessage = async (jid, payload) => {
+        if (payload?.image) {
+          imgAttempts++;
+          if (imgAttempts <= 2) throw new Error(`Simulated media error #${imgAttempts}`);
+        }
+        return origSend(jid, payload);
+      };
+      const jidR2 = '51900000016@s.whatsapp.net';
+      getOrCreateChat(jidR2, { name: 'Reintento Solo Imagen' });
+      waRetry2.processBufferedCustomerTurn(jidR2, jidR2, 'Hola', 'Reintento Solo Imagen');
+      await waRetry2.chatLocks.get(jidR2);
+      assert.equal(sentR2.length, 2, 'Debe haber 1 texto de saludo + 1 reintento solo imagen');
+      assert.equal(sentR2[0].hasImage, false);
+      assert.ok(sentR2[0].text.includes('Apuntes de Inglés del Profesor Capi'));
+      assert.equal(sentR2[1].hasImage, true, 'El reintento posterior debe enviar la imagen');
+      assert.equal(sentR2[1].caption, '', 'El reintento solo imagen NO debe duplicar el saludo');
+      assert.equal(sentR2[1].imageBytes, welcomeImgBytes);
+      assert.ok(getOrCreateChat(jidR2).crm.firstVisualSentAt > 0);
+    }
+
+    // Subcase F3: Persistent media failure -> delivers text ONCE, does NOT falsely mark media step completed!
+    {
+      const { wa: waRetry3, sent: sentR3 } = createMockWhatsApp();
+      waRetry3.testTimingOverrides = { mediaRetryDelayMs: 10 };
+      const origSend = waRetry3.sock.sendMessage;
+      waRetry3.sock.sendMessage = async (jid, payload) => {
+        if (payload?.image) throw new Error('Simulated persistent upload failure');
+        return origSend(jid, payload);
+      };
+      const jidR3 = '51900000017@s.whatsapp.net';
+      getOrCreateChat(jidR3, { name: 'Fallo Persistente' });
+      waRetry3.processBufferedCustomerTurn(jidR3, jidR3, 'Hola', 'Fallo Persistente');
+      await waRetry3.chatLocks.get(jidR3);
+      assert.equal(sentR3.length, 1);
+      assert.equal(sentR3[0].hasImage, false);
+      assert.equal(getOrCreateChat(jidR3).crm.firstVisualSentAt, 0, 'NO debe dar paso multimedia por completado si la imagen falló');
+      assert.equal(getOrCreateChat(jidR3).crm.sentRuleIds.includes('kw_ad_entry'), false, 'NO debe marcar kw_ad_entry completada sin imagen entregada');
+    }
+
+    pass('1. Primera imagen obligatoria (Meta, directo, sin doble saludo, ¿Qué incluye?) + reintento sin segundo saludo', 'Profesor_Capi_Que_Incluye.png garantizada + 3 casos de reintento OK');
   }
 
-  // 2. Direct price inquiry, beginner from zero, A1/A2 level, sentences, travel, work, think about it, mobile PDF
+  // 2. Direct price/offer (Profesor_Capi_Ventas_WhatsApp.png), goals on 1st msg (Profesor_Capi_Que_Incluye.png), single thematic sample on 1st msg, objection
   {
     const { wa, sent } = createMockWhatsApp();
     const cases = [
       {
         jid: '51900000021@s.whatsapp.net',
         msg: '¿Cuánto cuesta?',
+        expectImage: true,
+        expectBytes: salesImgBytes,
+        expected: 'El libro en PDF y las *200 tarjetas de frases de regalo* cuestan *S/10 en total*. ¿Quieres ver unas páginas antes de decidir o te paso el QR de Yape? 😊'
+      },
+      {
+        jid: '51900000028@s.whatsapp.net',
+        msg: '¿Qué oferta tienen?',
+        expectImage: true,
+        expectBytes: salesImgBytes,
         expected: 'El libro en PDF y las *200 tarjetas de frases de regalo* cuestan *S/10 en total*. ¿Quieres ver unas páginas antes de decidir o te paso el QR de Yape? 😊'
       },
       {
         jid: '51900000022@s.whatsapp.net',
         msg: 'No sé nada de inglés',
+        expectImage: true,
+        expectBytes: welcomeImgBytes,
         expected: 'Puedes empezar con las bases, como los pronombres, frases cortas y cómo formar preguntas. El PDF trae ejemplos ilustrados para que sepas por dónde comenzar. ¿Te muestro una página? 😊'
       },
       {
         jid: '51900000023@s.whatsapp.net',
         msg: '¿De qué nivel a qué nivel?',
+        expectImage: true,
+        expectBytes: welcomeImgBytes,
         expected: 'Te ayuda a construir o reforzar bases de *A1*, como formar frases sencillas. También trae práctica para situaciones habituales de *A2*, como pedir comida o preguntar por un transporte. 📚 ¿Buscas empezar desde cero o repasar lo que ya aprendiste?'
       },
       {
         jid: '51900000024@s.whatsapp.net',
         msg: 'Sé algunas palabras, pero no puedo armar oraciones',
+        expectImage: true,
+        expectBytes: welcomeImgBytes,
         expected: 'Ya conoces palabras y quieres juntarlas en frases. Ahí te puede ayudar la gramática visual: ves cómo se arma la oración, lees ejemplos y haces un ejercicio corto. ¿Quieres que te muestre cómo se explica? 📘'
       },
       {
         jid: '51900000025@s.whatsapp.net',
         msg: 'Entiendo algo y quiero viajar',
+        expectImage: true,
+        expectBytes: welcomeImgBytes,
         expected: 'Para un viaje te sirven las secciones de aeropuerto, transporte y restaurantes. Por ejemplo, puedes ensayar cómo preguntar cuánto cuesta un taxi al centro. ✈️ ¿Quieres ver una muestra del libro?'
       },
       {
         jid: '51900000026@s.whatsapp.net',
         msg: 'Quiero aprender para el trabajo',
+        expectImage: true,
+        expectBytes: welcomeImgBytes,
         expected: 'La guía trae frases y vocabulario de trabajo para practicar situaciones habituales. También puedes usar la tabla de tiempos si tu dificultad es armar oraciones. ¿Te cuesta más formar frases o encontrar las palabras?'
+      },
+      {
+        jid: '51900000029@s.whatsapp.net',
+        msg: 'Quiero ver una muestra de pronombres demostrativos',
+        expectImage: true,
+        expectBytes: p028ImgBytes,
+        expected: '📘 Aquí tienes la *pág. 28* sobre *pronombres demostrativos* (*this, that, these, those*) con ilustraciones y ejemplos. ¿Quieres ver las demás páginas de muestra o te paso el QR de Yape (*S/10* con las 200 tarjetas)? 😊'
       },
       {
         jid: '51900000027@s.whatsapp.net',
         msg: 'Lo voy a pensar',
+        expectImage: false,
+        expectBytes: 0,
         expected: 'Claro 😊 Si te quedó alguna duda sobre el contenido, el formato o la entrega, te la aclaro por aquí.'
       }
     ];
@@ -220,9 +359,15 @@ try {
       wa.processBufferedCustomerTurn(c.jid, c.jid, c.msg, 'Prueba Tabla');
       await wa.chatLocks.get(c.jid);
       assert.equal(sent.length, 1);
-      assert.equal(sent[0].text, c.expected, `Respuesta inesperada para "${c.msg}"`);
+      assert.equal(sent[0].hasImage, c.expectImage, `Estado de imagen inesperado para "${c.msg}"`);
+      if (c.expectImage) {
+        assert.equal(sent[0].imageBytes, c.expectBytes, `Imagen incorrecta adjuntada para "${c.msg}"`);
+        assert.equal(sent[0].caption, c.expected, `Pie de imagen inesperado para "${c.msg}"`);
+      } else {
+        assert.equal(sent[0].text, c.expected, `Respuesta inesperada para "${c.msg}"`);
+      }
     }
-    pass('2. Intención directa: precio, desde cero, nivel A1-A2, oraciones, viaje, trabajo y objeción', '7/7 plantillas exactas verificadas');
+    pass('2. Intención directa con imagen correcta: precio/oferta (Ventas), metas 1er turno (Que_Incluye), muestra temática (p28) y objeción', '9/9 escenarios verificados');
   }
 
   // 3. Five book samples in exact order + NEW closing toward QR/doubt + contextual "Sí" + topic-change abort
@@ -561,7 +706,7 @@ try {
     pass('5. Ciclo completo pagos/entregas/Mapas 5h/vencimiento/QR S/6', 'comprobante, libro, oferta 5-10 min, QR S/6, vencimiento sin reinicio y entrega ACCESO_MAPAS OK');
   }
 
-  // 6. Live Gemini Model Verification (Active model gemini-3-flash-preview: open B1/speaking question + Vision OCR!)
+  // 6. Live Gemini Model Verification (Active model + first-reply image guarantee + Vision OCR!)
   if (aiSettings.apiKey) {
     const liveAi = await generateAIReply({
       config,
@@ -569,22 +714,43 @@ try {
       userMessage: 'Ya tengo nivel B1 y quiero practicar conversación oral, ¿este libro me certifica?',
       senderName: 'Prueba Live',
       includeCrm: true,
-      availableMedia: [{ id: 'Aula_Prime_QR_Yape' }, { id: 'Muestra_Capi_p018_Conoce_al_Profesor_Capi' }],
+      availableMedia: [
+        { id: WELCOME_CONTENT_MEDIA_ID },
+        { id: SALES_PRICE_MEDIA_ID },
+        { id: 'Aula_Prime_QR_Yape' },
+        { id: 'Muestra_Capi_p018_Conoce_al_Profesor_Capi' }
+      ],
       alreadySentCard: false,
       alreadyGreeted: false,
+      isFirstBotReply: true,
       mapasEligible: false
     });
-    assert.ok(liveAi.replyText && liveAi.replyText.length > 20, 'Gemini debe devolver respuesta útil');
+    assert.ok(liveAi.replyText && liveAi.replyText.length > 20, 'IA debe devolver respuesta útil');
     assert.ok(!liveAi.replyText.includes('drive.google'), 'Nunca filtrar enlaces de Drive');
     assert.ok(!liveAi.replyText.includes('S/6') && !liveAi.replyText.includes('S/12'), 'Nunca revelar precios de Mapas a prospecto');
     assert.ok(!liveAi.replyText.includes('[[CRM:'), 'Tag interno CRM debe limpiarse de la respuesta visible');
+
+    // End-to-end WhatsAppManager test: brand-new open doubt going straight to AI MUST attach an image on 1st reply!
+    const { wa: waAiFirst, sent: sentAiFirst } = createMockWhatsApp();
+    const jidAiFirst = '51900000061@s.whatsapp.net';
+    getOrCreateChat(jidAiFirst, { name: 'Duda Abierta 1er Mensaje' });
+    waAiFirst.processBufferedCustomerTurn(
+      jidAiFirst,
+      jidAiFirst,
+      'Mi hijo tiene 13 años y está en colegio, ¿este material le ayuda a mejorar sus bases?',
+      'Duda Abierta 1er Mensaje'
+    );
+    await waAiFirst.chatLocks.get(jidAiFirst);
+    assert.equal(sentAiFirst.length, 1);
+    assert.equal(sentAiFirst[0].hasImage, true, 'Primera respuesta procesada por IA SIEMPRE debe incluir imagen de referencia');
+    assert.ok(sentAiFirst[0].caption.length > 20, 'La respuesta de IA debe acompañar como pie de imagen');
 
     const qrBuf = fs.readFileSync(resolveMediaByIdOrFile(YAPE_QR_MEDIA_FILE).absPath);
     const liveVision = await analyzeReceiptImageWithGemini({ config, imageBuffer: qrBuf, mimeType: 'image/png' });
     assert.equal(liveVision.ok, true, 'OCR Vision debe responder JSON válido');
     assert.equal(liveVision.ocr.pago_confirmado, undefined, 'OCR nunca debe incluir pago_confirmado');
     pass(
-      '6. Verificación en vivo con Gemini activo (texto + CRM + Vision OCR)',
+      '6. Verificación en vivo IA (texto + 1ra imagen garantizada en duda abierta + CRM + Vision OCR)',
       `texto=${liveAi.modelUsed} (${liveAi.latencyMs}ms) · vision=${liveVision.modelUsed}`
     );
   }

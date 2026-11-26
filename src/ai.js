@@ -1081,8 +1081,8 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
 
   const pb = config.salesPlaybook || {};
   const styleMap = {
-    consultivo: 'Asesor consultivo y cercano de Aula Prime: sigue el recorrido saludo con contexto → una pregunta útil cuando haga falta → beneficio concreto con ejemplo cotidiano → muestra si la pide → cierre claro (QR de Yape o resolver duda).',
-    directo: 'Ejecutivo enfocado en conversión: responde directo al grano con beneficio concreto, precio cuando corresponda y siguiente paso simple.',
+    consultivo: 'Asesor consultivo y cercano de Aula Prime: sigue el recorrido primera imagen con saludo y contexto → una pregunta útil cuando haga falta → beneficio concreto con ejemplo cotidiano → muestra si la pide → cierre claro (QR de Yape o resolver duda).',
+    directo: 'Ejecutivo enfocado en conversión: responde directo al grano con imagen de referencia adecuada, beneficio concreto, precio cuando corresponda y siguiente paso simple.',
     soporte: 'Asesor informativo y resolutivo: aclara dudas con precisión, brinda confianza y presenta opciones sin presionar.'
   };
 
@@ -1154,12 +1154,14 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
       ? [
           `- Recursos de imagen permitidos en este chat: ${mediaList.map((m) => m.id).join(', ')}.`,
           `- Puedes devolver "sendImages": ["ID1", "ID2"] (o "sendImage":"ID1") para adjuntar imágenes reales del catálogo permitido.`,
+          `- REGLA OBLIGATORIA DE PRIMERA IMAGEN: ${runtimeOpts.isFirstBotReply ? 'ESTA ES LA PRIMERA RESPUESTA DEL BOT A ESTE PROSPECTO. SIEMPRE debes adjuntar una imagen en "sendImages" según la intención del cliente (salvo que sea soporte o comprobante): usa ["Profesor_Capi_Que_Incluye"] para bienvenida, información general, "¿qué incluye?" o dudas/objetivos iniciales; usa ["Profesor_Capi_Ventas_WhatsApp"] si preguntó precio u oferta; usa la página temática o las 5 muestras si pidió ver por dentro; usa ["Aula_Prime_QR_Yape"] si pidió pagar o el QR.' : 'En conversaciones en curso, adjunta la imagen correspondiente cada vez que presentes el producto o respondas qué incluye (["Profesor_Capi_Que_Incluye"]), cotices o respondas precio/oferta (["Profesor_Capi_Ventas_WhatsApp"]), compartas muestras, pases el QR (["Aula_Prime_QR_Yape"]) o envíes la promoción de mapas.'}`,
+          `- Ficha de contenido "Profesor_Capi_Que_Incluye" (sin precio ni Yape): ideal para bienvenida, primer contacto, presentar beneficios o responder "¿qué incluye?".`,
+          `- Ficha de venta "Profesor_Capi_Ventas_WhatsApp" (con precio *S/10*): adjúntala cuando el cliente pregunte "¿Cuánto cuesta?", "¿Qué oferta tienen?", pida ver la ficha/imagen de oferta o cuando cotices el libro${runtimeOpts.alreadySentCard ? ' (ya se compartió antes, puedes reenviarla si vuelve a preguntar precio/ficha).' : '.'}`,
           `- Si piden ver muestras o el interior del libro ("MUESTRA", "ver unas páginas", "quiero ver por dentro"): usa las 5 páginas en orden ["Muestra_Capi_p018_Conoce_al_Profesor_Capi","Muestra_Capi_p028_Pronombres","Muestra_Capi_p041_Sustantivos_Contables","Muestra_Capi_p048_Articulos","Muestra_Capi_p059_Adjetivos"]. Si preguntan un tema concreto, envía primero la página relevante: quién es Capi ["Muestra_Capi_p018_Conoce_al_Profesor_Capi"], pronombres demostrativos ["Muestra_Capi_p028_Pronombres"], sustantivos contables ["Muestra_Capi_p041_Sustantivos_Contables"], artículos a/an/the ["Muestra_Capi_p048_Articulos"], adjetivos ["Muestra_Capi_p059_Adjetivos"].`,
           `- QR de Yape ("Aula_Prime_QR_Yape"): si el cliente quiere comprar el libro o pide el QR / cómo pagar, adjunta ["Aula_Prime_QR_Yape"] y usa el texto del QR (total *S/10*, revisar importe y enviar comprobante por aquí; NUNCA incluyas el nombre del destinatario). Menciona el número *934 468 688* solo si necesita pagar por número o si el QR no carga.`,
-          `- Ficha visual "CAPI_VENTAS": tiene el precio impreso. NO la adjuntes en el saludo inicial; envíala solo si el cliente pide ver la ficha/imagen de la oferta o después de haber explicado cómo le ayuda el material${runtimeOpts.alreadySentCard ? ' (YA FUE ENVIADA anteriormente).' : '.'}`,
-          `- Continuidad del saludo: ${runtimeOpts.alreadyGreeted ? 'YA SE SALUDÓ en esta conversación. NO repitas "¡Hola!" al inicio; continúa directo desde el contexto.' : 'Si el cliente ya dijo su objetivo o duda, responde directo con beneficio concreto sin un saludo largo.'}`,
+          `- Continuidad del saludo: ${runtimeOpts.alreadyGreeted ? 'YA SE SALUDÓ en esta conversación (o Meta ya mostró un saludo). NO repitas "¡Hola!" al inicio; continúa directo desde el contexto.' : 'Si el cliente ya dijo su objetivo o duda, responde directo con beneficio concreto sin un saludo largo.'}`,
           `- Estado de la promoción privada de Mapas Mentales: ${mapasEligible ? (runtimeOpts.mapasExpired ? 'PROMOCIÓN VENCIDA (ya pasaron las 5 horas). NO ofrezcas S/6 ni cotices otro precio. Responde exactamente: "⏳ La promoción de los mapas ya terminó. Si hiciste el pago mientras estaba activa, envíame tu comprobante y revisaremos la hora del abono. 😊".' : `COMPRADOR VERIFICADO Y LIBRO ENTREGADO (sin problemas de acceso pendientes)${runtimeOpts.mapasExpiresLabel ? ` · Promoción activa hasta el ${runtimeOpts.mapasExpiresLabel}` : ''}. Los Mapas Mentales de Inglés Visual (PDF de 301 páginas) se ofrecen por separado a S/6 (antes S/12). Si pide muestra de mapas, adjunta ["Muestra_Mapas_p110_Preposiciones"] y responde: "👀 ¡Aquí tienes una página real de los *Mapas Mentales de Inglés*! Este ejemplo muestra cuándo usar *in*, *on* y *at* para hablar del tiempo. 🧠📖". Si confirma claramente que quiere comprar, adjunta ["Aula_Prime_QR_Yape"], responde con el importe *S/6* y marca "orderIntent":"MAPAS_CAPI". Si la respuesta es ambigua, confirma primero qué desea antes de abrir pedido. NUNCA envíes enlaces de Drive; la entrega la hace el servidor solo tras confirmar el pago.`) : 'NO ELEGIBLE (aún no compró y recibió el libro o tiene un problema de acceso pendiente). NUNCA menciones el precio de S/6 ni S/12 ni adjuntes imágenes de Mapas (Profesor_Capi_Mapas_Promo_Compradores, CAPI_MAPAS_OFERTA ni Muestra_Mapas_p110_Preposiciones). Si pregunta por mapas, responde exactamente: "📚 Los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro? 😊". Si dice que compró el libro con otro número, pide al equipo de Aula Prime que revise su compra antes de mostrarle la promoción y marca needsHuman=true.'}`,
-          '- ATENCIÓN: Si el cliente escribe en texto "imagen", "foto" o "ficha" SIN adjuntar un archivo real ([Imagen enviada]), quiere VER la imagen de la oferta ("CAPI_VENTAS"), NUNCA asumas que envió un comprobante.'
+          '- ATENCIÓN: Si el cliente escribe en texto "imagen", "foto" o "ficha" SIN adjuntar un archivo real ([Imagen enviada]), quiere VER la imagen de la oferta ("Profesor_Capi_Ventas_WhatsApp"), NUNCA asumas que envió un comprobante.'
         ]
       : [];
 
@@ -1257,6 +1259,7 @@ export async function generateAIReply({
   availableMedia = [],
   alreadySentCard = false,
   alreadyGreeted = false,
+  isFirstBotReply = false,
   mapasEligible = false,
   mapasExpired = false,
   mapasExpiresLabel = ''
@@ -1292,6 +1295,7 @@ export async function generateAIReply({
       availableMedia,
       alreadySentCard,
       alreadyGreeted,
+      isFirstBotReply,
       mapasEligible,
       mapasExpired,
       mapasExpiresLabel

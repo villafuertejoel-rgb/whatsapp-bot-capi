@@ -44,6 +44,10 @@ import {
 } from './ai.js';
 import {
   SKUS,
+  WELCOME_CONTENT_MEDIA_FILE,
+  WELCOME_CONTENT_MEDIA_ID,
+  SALES_PRICE_MEDIA_FILE,
+  SALES_PRICE_MEDIA_ID,
   MAPAS_PROMO_MEDIA_FILE,
   MAPAS_PROMO_MEDIA_ID,
   MAPAS_SAMPLE_MEDIA_FILE,
@@ -687,6 +691,9 @@ app.post('/api/sandbox/chat', async (req, res) => {
     const alreadyGreetedSim =
       sentRuleIds.includes('kw_ad_entry') ||
       history.some((h) => h && (h.role === 'assistant' || h.fromMe) && /\b(hola|bienvenid|buen[oa]s)\b/i.test(String(h.content || h.text || '')));
+    const hasPriorMediaSim = history.some((h) => h && (h.role === 'assistant' || h.fromMe) && Boolean(h.mediaUrl || h.mediaId));
+    const isFirstBotReplySim = !hasPriorMediaSim && !sentRuleIds.includes('kw_ad_entry');
+    const nonVisualRulesSim = new Set(['kw_handoff', 'kw_who_are_you', 'kw_yape_number', 'kw_think_about_it']);
 
     let keywordGuide = '';
     let forceSendImage = '';
@@ -696,11 +703,14 @@ app.post('/api/sandbox/chat', async (req, res) => {
       const normUser = userMessage.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
       const hasConcreteDoubt =
         !(normUser.includes('hola, quiero informacion sobre los apuntes de ingles del profesor capi') && normUser.length < 95) &&
-        ['audio', 'video', 'clase', 'fisic', 'impres', 'plin', 'descuent', 'b1', 'b2', 'examen', 'certific', 'hablar fluido', 'conversacion', '12 tiempos', 'ejercic', 'bono', '200 frases', 'pagina', 'temas', 'titular', 'sirve para', 'que trae', 'explica'].some((t) => normUser.includes(t));
+        ['audio', 'video', 'clase', 'fisic', 'impres', 'plin', 'descuent', 'b1', 'b2', 'examen', 'certific', 'hablar fluido', 'conversacion', '12 tiempos', 'ejercic', 'bono', '200 frases', 'pagina', 'temas', 'titular', 'sirve para', 'explica'].some((t) => normUser.includes(t));
 
-      if ((rule.id === 'kw_ad_entry' || rule.id === 'kw_capi_ventas') && hasConcreteDoubt) {
+      if ((rule.id === 'kw_ad_entry' || rule.id === 'kw_what_includes' || rule.id === 'kw_capi_ventas') && hasConcreteDoubt) {
         keywordGuide =
-          'El cliente ya trajo una consulta concreta. Responde primero su duda con precisión usando el catálogo de 435 páginas y niveles A1/A2/B1 sin lanzar la ficha CAPI_VENTAS ni presionar con pago todavía; cierra con una pregunta útil.';
+          'El cliente ya trajo una consulta concreta. Responde primero su duda con precisión usando el catálogo de 435 páginas y niveles A1/A2/B1. Usa Profesor_Capi_Que_Incluye (sin precio prematuro, salvo que pregunte el precio) y cierra con una pregunta útil.';
+        if (isFirstBotReplySim || rule.id === 'kw_what_includes') {
+          forceSendImage = WELCOME_CONTENT_MEDIA_FILE;
+        }
         markRuleId = rule.id;
       } else {
         const nextSentRuleIds =
@@ -713,8 +723,13 @@ app.post('/api/sandbox/chat', async (req, res) => {
               const id = decodeURIComponent(u.split('/').pop() || '').replace(/\.[^.]+$/, '').toUpperCase();
               return !PRIVATE_MEDIA_IDS.has(id) || simulateMapasEligible;
             });
+          let effectiveMediaId = kwMatch.mediaId || '';
+          if (isFirstBotReplySim && allowedUrls.length === 0 && !nonVisualRulesSim.has(rule.id)) {
+            allowedUrls.push(`/media/${encodeURIComponent(WELCOME_CONTENT_MEDIA_FILE)}`);
+            effectiveMediaId = WELCOME_CONTENT_MEDIA_ID;
+          }
           const simReplies = kwMatch.replyMessages.length ? [...kwMatch.replyMessages] : [''];
-          if (rule.id === 'kw_ad_entry' && alreadyGreetedSim && simReplies[0]) {
+          if ((rule.id === 'kw_ad_entry' || rule.id === 'kw_what_includes') && alreadyGreetedSim && simReplies[0]) {
             const stripped = simReplies[0].replace(/^\s*¡?hola[!,.]*\s*(?:[\u{1F300}-\u{1FAFF}\u2600-\u27BF]\uFE0F?\s*)*/iu, '').trim();
             if (stripped) simReplies[0] = stripped.charAt(0).toUpperCase() + stripped.slice(1);
           }
@@ -729,7 +744,7 @@ app.post('/api/sandbox/chat', async (req, res) => {
             mediaIntervalMs: kwMatch.mediaIntervalMs || 3000,
             mediaUrl: allowedUrls[0] || '',
             mediaUrls: allowedUrls,
-            mediaId: kwMatch.mediaId || '',
+            mediaId: effectiveMediaId,
             nextPendingMenuRuleId: rule.actionType === 'menu' ? rule.id : '',
             nextSentRuleIds,
             crmMeta: {
@@ -765,6 +780,7 @@ app.post('/api/sandbox/chat', async (req, res) => {
       availableMedia,
       alreadySentCard,
       alreadyGreeted: alreadyGreetedSim,
+      isFirstBotReply: isFirstBotReplySim,
       mapasEligible: simulateMapasEligible,
       mapasExpired: simulateMapasExpired
     });
@@ -776,8 +792,15 @@ app.post('/api/sandbox/chat', async (req, res) => {
     const resolvedList = [...new Set(reqIds)]
       .map((id) => resolveMediaByIdOrFile(id))
       .filter((m) => m && (!PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || simulateMapasEligible));
+    if (isFirstBotReplySim && resolvedList.length === 0 && !result.crmMeta?.followUpOptOut && !result.crmMeta?.needsHuman) {
+      const normSim = userMessage.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      const asksPrice = /\b(cuanto cuesta|cuanto esta|cuanto vale|precio|costo|que oferta|oferta)\b/.test(normSim);
+      const fallbackMedia = resolveMediaByIdOrFile(asksPrice ? SALES_PRICE_MEDIA_FILE : WELCOME_CONTENT_MEDIA_FILE);
+      if (fallbackMedia) resolvedList.push(fallbackMedia);
+    }
     const nextSentRuleIds =
-      resolvedList.some((m) => m.id.toUpperCase() === 'CAPI_VENTAS') && !sentRuleIds.includes(markRuleId || 'kw_capi_ventas')
+      resolvedList.some((m) => ['CAPI_VENTAS', 'PROFESOR_CAPI_VENTAS_WHATSAPP'].includes(m.id.toUpperCase())) &&
+      !sentRuleIds.includes(markRuleId || 'kw_capi_ventas')
         ? [...sentRuleIds, markRuleId || 'kw_capi_ventas']
         : sentRuleIds;
 
@@ -1113,7 +1136,7 @@ app.get('/api/sales/dashboard', (req, res) => {
       {
         ...SKUS.LIBRO_CAPI,
         resourceReady: Boolean(libroLink),
-        mediaId: 'CAPI_VENTAS'
+        mediaId: SALES_PRICE_MEDIA_ID
       },
       {
         ...SKUS.MAPAS_CAPI,

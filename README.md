@@ -4,12 +4,16 @@ Bot comercial de WhatsApp para **Aula Prime**, impulsado por **Google Gemini** (
 
 ## Flujo conversacional de ventas
 
-- **Recorrido natural:** saludo con contexto (sin doble saludo si Meta/WhatsApp ya saludó) → una pregunta útil cuando haga falta → beneficio concreto con ejemplo cotidiano (bases *A1* y tareas habituales *A2* del MCER) → 5 muestras reales si las pide → cierre claro hacia QR de Yape o resolución de dudas.
-- **Respuesta inmediata a la intención:** si pregunta el precio responde *S/10 en total*; si pide muestras envía las 5 páginas reales; si quiere pagar envía el QR de Yape (`Aula_Prime_QR_Yape.png`) sin mostrar el nombre del destinatario.
+- **Primera respuesta siempre con imagen:** toda primera respuesta a un prospecto (desde anuncio de Meta o WhatsApp directo) adjunta el recurso visual que corresponde a su mensaje. Si Meta ya saludó, omite el saludo repetido pero igualmente adjunta la imagen de presentación.
+- **Recorrido natural:** primera imagen con saludo y contexto → una pregunta útil cuando haga falta → beneficio concreto con ejemplo cotidiano (bases *A1* y tareas habituales *A2* del MCER) → 5 muestras reales si las pide → cierre claro hacia QR de Yape o resolución de dudas.
+- **Respuesta inmediata a la intención:** «Hola» / «Quiero información» / «¿Qué incluye?» → `Profesor_Capi_Que_Incluye.png`; «¿Cuánto cuesta?» / «¿Qué oferta tienen?» → `Profesor_Capi_Ventas_WhatsApp.png` (*S/10 en total*); muestras → las 5 páginas reales (o página temática primero); «Quiero comprar» / QR → `Aula_Prime_QR_Yape.png` sin mostrar el nombre del destinatario.
+- **Reintento de imagen sin duplicar saludo:** si falla el envío multimedia, registra el fallo y reintenta la imagen sin enviar un segundo saludo; marca el paso completado solo tras confirmar el envío.
 - **Transparencia:** ante preguntas de identidad responde *"Soy el chat automatizado de Aula Prime. Si prefieres, puedo ayudarte a dejar tu consulta para el equipo."*
 
 ## Recursos multimedia oficiales (`data/media/`)
 
+- **Ficha de bienvenida y contenido (sin precio ni Yape):** `Profesor_Capi_Que_Incluye.png` (alias `CAPI_CONTENIDO`).
+- **Ficha visual de oferta con precio S/10:** `Profesor_Capi_Ventas_WhatsApp.png` (alias `CAPI_VENTAS`, enviada en «¿Cuánto cuesta?», «¿Qué oferta tienen?» o solicitud de ficha).
 - **QR de Yape (sin nombre visible):** `Aula_Prime_QR_Yape.png` (se envía al pedir pagar o en el seguimiento tras muestras; el número autorizado `934 468 688` se indica solo si necesita pagar por número o si el QR no carga).
 - **Cinco muestras ilustradas del libro (435 págs., ritmo ágil de 3 a 5 s al responder y pausas de 3 s entre imágenes con interrupción inmediata al cambiar de tema):**
   1. Pág. 18 — `Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg`
@@ -17,7 +21,6 @@ Bot comercial de WhatsApp para **Aula Prime**, impulsado por **Google Gemini** (
   3. Pág. 41 — `Muestra_Capi_p041_Sustantivos_Contables.jpg`
   4. Pág. 48 — `Muestra_Capi_p048_Articulos.jpg`
   5. Pág. 59 — `Muestra_Capi_p059_Adjetivos.jpg`
-- **Ficha visual de oferta (solo cuando pide ver la oferta o tras explicar beneficios):** `CAPI_VENTAS.png`.
 - **Mapas Mentales (privado para compradores con libro entregado):**
   - Promoción: `Profesor_Capi_Mapas_Promo_Compradores.png` (`CAPI_MAPAS_OFERTA`)
   - Muestra: `Muestra_Mapas_p110_Preposiciones.jpg`

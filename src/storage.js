@@ -11,6 +11,10 @@ export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 export const AUTH_DIR = path.join(ROOT_DIR, 'auth_info_baileys');
 
 export const MEDIA_FILE_ALIASES = {
+  capi_contenido: 'Profesor_Capi_Que_Incluye.png',
+  profesor_capi_que_incluye: 'Profesor_Capi_Que_Incluye.png',
+  capi_ventas: 'Profesor_Capi_Ventas_WhatsApp.png',
+  profesor_capi_ventas_whatsapp: 'Profesor_Capi_Ventas_WhatsApp.png',
   capi_mapas_oferta: 'Profesor_Capi_Mapas_Promo_Compradores.png',
   capi_mapas_muestra: 'Muestra_Mapas_p110_Preposiciones.jpg',
   capi_p018: 'Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg',
@@ -120,6 +124,7 @@ export const DEFAULT_CRM = {
   customerGoal: '',
   priceSharedAt: 0,
   greetedAt: 0,
+  firstVisualSentAt: 0,
   lastCustomerMsgAt: 0,
   lastReplyAt: 0
 };
@@ -899,13 +904,19 @@ export function evaluateKeywordRules({ config, incomingText, chat = null, schedu
               .map((s) => s.trim())
               .filter(Boolean)
           : [];
-      const hasMedia = Boolean(rule.mediaFile && resolveMediaFilePath(rule.mediaFile));
+      const mainAbs = rule.mediaFile ? resolveMediaFilePath(rule.mediaFile) : '';
+      const mainFile = mainAbs ? path.basename(mainAbs) : '';
       const extraMediaFiles = Array.isArray(rule.mediaFiles)
-        ? rule.mediaFiles.filter((f) => Boolean(resolveMediaFilePath(f)))
+        ? rule.mediaFiles
+            .map((f) => {
+              const abs = resolveMediaFilePath(f);
+              return abs ? path.basename(abs) : '';
+            })
+            .filter(Boolean)
         : [];
-      const allMediaFiles = hasMedia
-        ? [rule.mediaFile, ...extraMediaFiles.filter((f) => f !== rule.mediaFile)]
-        : extraMediaFiles;
+      const allMediaFiles = mainFile
+        ? [mainFile, ...extraMediaFiles.filter((f) => f !== mainFile)]
+        : [...new Set(extraMediaFiles)];
       const afterMediaText = rule.afterMediaText
         ? renderTemplateVars(rule.afterMediaText, { config, chatName: chat?.name }).trim()
         : '';
@@ -1263,6 +1274,9 @@ export function updateChatCrm(jid, patch = {}) {
   }
   if (patch.greetedAt !== undefined) {
     chat.crm.greetedAt = Number(patch.greetedAt) || 0;
+  }
+  if (patch.firstVisualSentAt !== undefined) {
+    chat.crm.firstVisualSentAt = Number(patch.firstVisualSentAt) || 0;
   }
 
   scheduleSaveChats();

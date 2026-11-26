@@ -30,6 +30,10 @@ import {
 } from './storage.js';
 import { generateAIReply, analyzeReceiptImageWithGemini, resolveAiSettings } from './ai.js';
 import {
+  WELCOME_CONTENT_MEDIA_FILE,
+  WELCOME_CONTENT_MEDIA_ID,
+  SALES_PRICE_MEDIA_FILE,
+  SALES_PRICE_MEDIA_ID,
   MAPAS_PROMO_MEDIA_FILE,
   MAPAS_PROMO_MEDIA_ID,
   MAPAS_SAMPLE_MEDIA_FILE,
@@ -91,9 +95,26 @@ function hasConcreteBookDoubt(rawText = '') {
     '12 tiempos', 'tiempos verbales', 'ejercic', 'sopas', 'bono',
     '200 frases', '200 tarjetas', 'computadora', 'tablet',
     'indice', 'temas', 'nombre de quien', 'titular', 'garantia',
-    'sirve para', 'me sirve', 'incluye', 'que trae', 'explica', 'como se usa'
+    'sirve para', 'me sirve', 'explica', 'como se usa'
   ];
   return doubtTokens.some((tok) => norm.includes(tok));
+}
+
+const NON_VISUAL_RULE_IDS = new Set(['kw_handoff', 'kw_who_are_you', 'kw_yape_number', 'kw_think_about_it']);
+
+function hasBotSentAnyMedia(chat) {
+  if (!chat) return false;
+  if (Number(chat.crm?.firstVisualSentAt) > 0) return true;
+  const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+  return msgs.some((m) => m.fromMe && Boolean(m.mediaUrl || m.mediaId));
+}
+
+function isFirstBotReplyToProspect(chat) {
+  if (!chat) return true;
+  if (hasBotSentAnyMedia(chat)) return false;
+  const msgs = Array.isArray(chat.messages) ? chat.messages : [];
+  const priorAiBotReplies = msgs.filter((m) => m.fromMe && m.isAi);
+  return priorAiBotReplies.length === 0;
 }
 
 function detectCustomerGoal(normText = '') {
@@ -328,6 +349,154 @@ export class WhatsAppManager extends EventEmitter {
       return Math.max(0, this.testTimingOverrides.afterMediaPauseMs);
     }
     return 1200;
+  }
+
+  computeMediaRetryDelayMs() {
+    if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.mediaRetryDelayMs)) {
+      return Math.max(0, this.testTimingOverrides.mediaRetryDelayMs);
+    }
+    return 1500;
+  }
+
+  async sendImageWithCaptionRetry({ replyToJid, mediaAbs, mediaId, mediaUrl, caption = '', seqState = null }) {
+    const cleanCaption = String(caption || '').trim();
+    const imgBuffer = fs.readFileSync(mediaAbs);
+    const mimetype = getImageMimeType(mediaAbs);
+
+    // Attempt 1: send image + caption together
+    try {
+      const sent = await this.sock.sendMessage(replyToJid, {
+        image: imgBuffer,
+        mimetype,
+        caption: cleanCaption || undefined
+      });
+      if (!sent) throw new Error('Sin confirmación de envío de imagen');
+      return {
+        mediaDelivered: true,
+        primarySent: sent,
+        retryImageSent: null,
+        storedMediaUrl: mediaUrl,
+        storedMediaId: mediaId,
+        retryMediaUrl: '',
+        retryMediaId: '',
+        retried: false
+      };
+    } catch (err1) {
+      console.error(`Error enviando imagen "${mediaId}" (intento 1):`, err1.message);
+      this.emit('log', {
+        level: 'warn',
+        text: `Fallo al enviar imagen "${mediaId}" (${err1.message}). Reintentando envío de imagen sin duplicar el saludo...`
+      });
+    }
+
+    const retryWait = this.computeMediaRetryDelayMs();
+    if (retryWait > 0) {
+      if (seqState) await this.interruptibleSleep(retryWait, seqState);
+      else await sleep(retryWait);
+    }
+    if (seqState?.aborted) {
+      return {
+        mediaDelivered: false,
+        primarySent: null,
+        retryImageSent: null,
+        storedMediaUrl: '',
+        storedMediaId: '',
+        retryMediaUrl: '',
+        retryMediaId: '',
+        retried: true
+      };
+    }
+
+    // Attempt 2: retry image + caption once (greeting was NOT sent yet because Attempt 1 threw)
+    try {
+      const sent2 = await this.sock.sendMessage(replyToJid, {
+        image: imgBuffer,
+        mimetype,
+        caption: cleanCaption || undefined
+      });
+      if (!sent2) throw new Error('Sin confirmación de envío de imagen (reintento)');
+      this.emit('log', {
+        level: 'info',
+        text: `Reintento de imagen "${mediaId}" completado correctamente sin duplicar el saludo.`
+      });
+      return {
+        mediaDelivered: true,
+        primarySent: sent2,
+        retryImageSent: null,
+        storedMediaUrl: mediaUrl,
+        storedMediaId: mediaId,
+        retryMediaUrl: '',
+        retryMediaId: '',
+        retried: true
+      };
+    } catch (err2) {
+      console.error(`Error enviando imagen "${mediaId}" (intento 2):`, err2.message);
+    }
+
+    // Fallback + Attempt 3: deliver text ONCE (so customer is never left hanging), then retry IMAGE ONLY without caption/greeting!
+    let textSent = null;
+    if (cleanCaption) {
+      try {
+        textSent = await this.sock.sendMessage(replyToJid, { text: cleanCaption });
+      } catch (txtErr) {
+        console.error('Error enviando texto de respaldo:', txtErr.message);
+      }
+    }
+
+    if (retryWait > 0) {
+      if (seqState) await this.interruptibleSleep(retryWait, seqState);
+      else await sleep(retryWait);
+    }
+    if (seqState?.aborted) {
+      return {
+        mediaDelivered: false,
+        primarySent: textSent,
+        retryImageSent: null,
+        storedMediaUrl: '',
+        storedMediaId: '',
+        retryMediaUrl: '',
+        retryMediaId: '',
+        retried: true
+      };
+    }
+
+    try {
+      const imgOnlySent = await this.sock.sendMessage(replyToJid, {
+        image: imgBuffer,
+        mimetype
+      });
+      if (!imgOnlySent) throw new Error('Sin confirmación de reintento solo imagen');
+      this.emit('log', {
+        level: 'info',
+        text: `Imagen "${mediaId}" entregada en reintento posterior sin duplicar el saludo.`
+      });
+      return {
+        mediaDelivered: true,
+        primarySent: textSent,
+        retryImageSent: imgOnlySent,
+        storedMediaUrl: '',
+        storedMediaId: '',
+        retryMediaUrl: mediaUrl,
+        retryMediaId: mediaId,
+        retried: true
+      };
+    } catch (err3) {
+      console.error(`No se pudo enviar imagen "${mediaId}" tras reintentos:`, err3.message);
+      this.emit('log', {
+        level: 'error',
+        text: `Fallo persistente al enviar imagen "${mediaId}" (${err3.message}). El paso multimedia no se marcó como completado.`
+      });
+      return {
+        mediaDelivered: false,
+        primarySent: textSent,
+        retryImageSent: null,
+        storedMediaUrl: '',
+        storedMediaId: '',
+        retryMediaUrl: '',
+        retryMediaId: '',
+        retried: true
+      };
+    }
   }
 
   abortActiveSequence(chatKeyJid, reason = 'topic_change') {
@@ -1015,6 +1184,7 @@ export class WhatsAppManager extends EventEmitter {
       Array.isArray(chat.crm?.sentRuleIds) &&
       (chat.crm.sentRuleIds.includes('kw_capi_ventas') || chat.crm.sentRuleIds.includes('kw_resend_image'));
     const alreadyGreeted = hasRecentGreetingInChat(chat);
+    const firstBotReply = isFirstBotReplyToProspect(chat);
     const normCombined = normalizeSimpleText(combinedText);
 
     // Track customer goal, opt-out, or explicit agreed follow-up hour immediately
@@ -1428,21 +1598,23 @@ export class WhatsAppManager extends EventEmitter {
       } else if (kwMatch.type === 'rule') {
         const rule = kwMatch.rule;
 
-        // If customer combined an ad entry/greeting with a concrete doubt (e.g., B1, audio, physical book, speaking),
-        // let Gemini answer directly from context WITHOUT attaching the price flyer CAPI_VENTAS prematurely!
-        if ((rule.id === 'kw_ad_entry' || rule.id === 'kw_capi_ventas') && hasConcreteBookDoubt(combinedText) && schedule.shouldReplyAi) {
+        // If customer combined an ad entry/greeting/what-includes with a concrete doubt (e.g., B1, audio, physical book, speaking),
+        // let AI answer directly from context AND attach Profesor_Capi_Que_Incluye on the first reply!
+        if ((rule.id === 'kw_ad_entry' || rule.id === 'kw_what_includes' || rule.id === 'kw_capi_ventas') && hasConcreteBookDoubt(combinedText) && schedule.shouldReplyAi) {
           const aiCreds = resolveAiSettings(config);
           if (aiCreds.apiKey) {
             this.emit('log', {
               level: 'info',
-              text: `Consulta concreta detectada en "${chat.name}": respondiendo con Gemini desde el contexto.`
+              text: `Consulta concreta detectada en "${chat.name}": respondiendo con IA desde el contexto.`
             });
             this.enqueueAiReply(chat.jid, remoteJid, combinedText, senderName || chat.name, {
               isSleepMode: schedule.isSleepWindow,
               alreadySentCard,
               alreadyGreeted,
+              isFirstBotReply: firstBotReply,
+              forceSendImage: firstBotReply || rule.id === 'kw_what_includes' ? WELCOME_CONTENT_MEDIA_FILE : '',
               keywordGuide:
-                'El cliente ya trajo una consulta o meta concreta. Responde directo con precisión usando el catálogo de 435 páginas y niveles A1/A2/B1 sin lanzar la ficha CAPI_VENTAS ni presionar con pago todavía; cierra con una pregunta útil (por ejemplo, ofrecer una muestra).',
+                'El cliente ya trajo una consulta o meta concreta. Responde directo con precisión usando el catálogo de 435 páginas y niveles A1/A2/B1. Usa Profesor_Capi_Que_Incluye (sin precio prematuro, salvo que haya preguntado el precio) y cierra con una pregunta útil (por ejemplo, ofrecer una muestra).',
               markRuleId: rule.id
             });
             return;
@@ -1451,12 +1623,13 @@ export class WhatsAppManager extends EventEmitter {
 
         // If conversation is already ongoing (>=2 bot replies) and kw_ad_entry matched on a generic word like "libro" or "ingles",
         // let AI continue naturally from context instead of repeating the initial ad welcome!
-        const priorBotMsgsCount = (chat.messages || []).filter((m) => m.fromMe).length;
+        const priorBotMsgsCount = (chat.messages || []).filter((m) => m.fromMe && m.isAi).length;
         if (rule.id === 'kw_ad_entry' && priorBotMsgsCount >= 2 && schedule.shouldReplyAi && resolveAiSettings(config).apiKey) {
           this.enqueueAiReply(chat.jid, remoteJid, combinedText, senderName || chat.name, {
             isSleepMode: schedule.isSleepWindow,
             alreadySentCard,
-            alreadyGreeted: true
+            alreadyGreeted: true,
+            isFirstBotReply: false
           });
           return;
         }
@@ -1520,9 +1693,6 @@ export class WhatsAppManager extends EventEmitter {
           crmPatch.needsHuman = true;
           setChatAiPaused(chat.jid, true);
         }
-        if (rule.sendOncePerChat) {
-          crmPatch.addSentRuleId = rule.id;
-        }
         if (rule.id === 'kw_ad_entry') {
           crmPatch.greetedAt = Date.now();
         }
@@ -1533,10 +1703,6 @@ export class WhatsAppManager extends EventEmitter {
           crmPatch.pendingMenuRuleId = rule.id;
           crmPatch.pendingMenuAt = Date.now();
         }
-        if (Object.keys(crmPatch).length) {
-          updateChatCrm(chat.jid, crmPatch);
-          this.emit('chats-updated');
-        }
 
         if ((rule.actionType === 'exact' || rule.actionType === 'menu') && (kwMatch.replyMessages.length > 0 || kwMatch.mediaFile || (kwMatch.mediaFiles && kwMatch.mediaFiles.length > 0))) {
           // Enforce hard server gate on private Mapas images even on manual keyword rules!
@@ -1546,6 +1712,24 @@ export class WhatsAppManager extends EventEmitter {
               return !PRIVATE_MEDIA_IDS.has(id) || mapasElig.eligible;
             });
 
+          let effectiveMediaId = kwMatch.mediaId || '';
+          // Universal first-reply visual rule: first bot response to a prospect ALWAYS includes a reference image
+          // (except pure support/transparency/receipt/decline/number-fallback turns).
+          if (firstBotReply && allowedFiles.length === 0 && !NON_VISUAL_RULE_IDS.has(rule.id)) {
+            allowedFiles.push(WELCOME_CONTENT_MEDIA_FILE);
+            effectiveMediaId = WELCOME_CONTENT_MEDIA_ID;
+          }
+
+          // Defer marking sendOncePerChat until media delivery succeeds when media is required!
+          const deferRuleMarkToMedia = Boolean(rule.sendOncePerChat && allowedFiles.length > 0);
+          if (rule.sendOncePerChat && !deferRuleMarkToMedia) {
+            crmPatch.addSentRuleId = rule.id;
+          }
+          if (Object.keys(crmPatch).length) {
+            updateChatCrm(chat.jid, crmPatch);
+            this.emit('chats-updated');
+          }
+
           // If rule is payment info ("yape" / "qr" / "pagar"), ensure an open LIBRO_CAPI order exists before receipt arrives
           if ((rule.id === 'kw_yape_qr' || rule.id === 'kw_yape_number' || rule.id === 'kw_yape') && !mapasElig.hasPaidLibro) {
             createOrReuseOpenOrder({ jid: chat.jid, chatName: chat.name, phone: chat.phone, sku: 'LIBRO_CAPI', paymentMethod: 'yape', config });
@@ -1553,8 +1737,8 @@ export class WhatsAppManager extends EventEmitter {
           }
 
           let finalReplyMessages = kwMatch.replyMessages.length ? [...kwMatch.replyMessages] : [''];
-          // Never double-greet if Meta/WhatsApp already showed a greeting in the chat!
-          if (rule.id === 'kw_ad_entry' && alreadyGreeted && finalReplyMessages[0]) {
+          // Never double-greet if Meta/WhatsApp already showed a greeting in the chat (still sends the welcome image!)
+          if ((rule.id === 'kw_ad_entry' || rule.id === 'kw_what_includes') && alreadyGreeted && finalReplyMessages[0]) {
             finalReplyMessages[0] = stripLeadingGreeting(finalReplyMessages[0]);
           }
           // Context-aware mobile PDF reply (offer QR if samples already shown, otherwise sample or QR)
@@ -1579,7 +1763,8 @@ export class WhatsAppManager extends EventEmitter {
             duringSleep: schedule.isSleepWindow,
             mediaFile: allowedFiles[0] || '',
             mediaFiles: allowedFiles,
-            mediaId: kwMatch.mediaId || '',
+            mediaId: effectiveMediaId,
+            markRuleIdOnMediaSuccess: deferRuleMarkToMedia ? rule.id : '',
             afterMediaText: finalAfterMedia,
             mediaIntervalMs: kwMatch.mediaIntervalMs || 3000,
             onSequenceCompleted:
@@ -1591,6 +1776,14 @@ export class WhatsAppManager extends EventEmitter {
                 : undefined
           });
           return;
+        }
+
+        if (rule.sendOncePerChat) {
+          crmPatch.addSentRuleId = rule.id;
+        }
+        if (Object.keys(crmPatch).length) {
+          updateChatCrm(chat.jid, crmPatch);
+          this.emit('chats-updated');
         }
 
         if (rule.actionType === 'ai_guide') {
@@ -1605,7 +1798,8 @@ export class WhatsAppManager extends EventEmitter {
               isSleepMode: schedule.isSleepWindow,
               keywordGuide: rule.response,
               alreadySentCard,
-              alreadyGreeted
+              alreadyGreeted,
+              isFirstBotReply: firstBotReply
             });
             return;
           }
@@ -1637,7 +1831,8 @@ export class WhatsAppManager extends EventEmitter {
       isSleepMode: schedule.isSleepWindow,
       keywordGuide: '',
       alreadySentCard,
-      alreadyGreeted
+      alreadyGreeted,
+      isFirstBotReply: firstBotReply
     });
   }
 
@@ -1718,59 +1913,87 @@ export class WhatsAppManager extends EventEmitter {
             let sent = null;
             let storedMediaUrl = '';
             let storedMediaId = '';
+            let retryImageSent = null;
+            let retryMediaUrl = '';
+            let retryMediaId = '';
+            let firstImgDelivered = false;
             if (firstImg) {
-              try {
-                const imgBuffer = fs.readFileSync(firstImg.abs);
-                sent = await this.sock.sendMessage(replyToJid, {
-                  image: imgBuffer,
-                  mimetype: getImageMimeType(firstImg.abs),
-                  caption: replyText || undefined
-                });
-                storedMediaUrl = firstImg.url;
-                storedMediaId = opts.mediaId || firstImg.id;
-              } catch (imgErr) {
-                console.error('Error enviando imagen en WhatsApp:', imgErr.message);
-                this.emit('log', {
-                  level: 'warn',
-                  text: `No se pudo enviar la imagen "${firstImg.id}" (${imgErr.message}). Enviando texto de respaldo.`
-                });
-                if (replyText) {
-                  sent = await this.sock.sendMessage(replyToJid, { text: replyText });
-                }
+              const imgRes = await this.sendImageWithCaptionRetry({
+                replyToJid,
+                mediaAbs: firstImg.abs,
+                mediaId: opts.mediaId || firstImg.id,
+                mediaUrl: firstImg.url,
+                caption: replyText,
+                seqState
+              });
+              sent = imgRes.primarySent;
+              storedMediaUrl = imgRes.storedMediaUrl;
+              storedMediaId = imgRes.storedMediaId;
+              retryImageSent = imgRes.retryImageSent;
+              retryMediaUrl = imgRes.retryMediaUrl;
+              retryMediaId = imgRes.retryMediaId;
+              firstImgDelivered = imgRes.mediaDelivered;
+              if (firstImgDelivered) {
+                const mediaDonePatch = { firstVisualSentAt: Date.now() };
+                if (opts.markRuleIdOnMediaSuccess) mediaDonePatch.addSentRuleId = opts.markRuleIdOnMediaSuccess;
+                updateChatCrm(chatKeyJid, mediaDonePatch);
+                this.emit('chats-updated');
               }
             } else {
               sent = await this.sock.sendMessage(replyToJid, { text: replyText });
             }
 
-            if (!sent && !replyText && !storedMediaUrl) continue;
-            if (i === 0 && sent) {
-              firstSentMsg = sent;
-              if (opts.dedupeKey) this.markDedupeSent(opts.dedupeKey);
-              if (typeof opts.onFirstSent === 'function') {
+            if (!sent && !replyText && !storedMediaUrl && !retryImageSent) continue;
+            if (i === 0 && (sent || retryImageSent)) {
+              firstSentMsg = sent || retryImageSent;
+              if (opts.dedupeKey && (!firstImg || firstImgDelivered)) this.markDedupeSent(opts.dedupeKey);
+              if (typeof opts.onFirstSent === 'function' && (!firstImg || firstImgDelivered)) {
                 try {
-                  opts.onFirstSent(sent);
+                  opts.onFirstSent(firstSentMsg);
                 } catch (cbErr) {
                   console.error('Error en onFirstSent:', cbErr.message);
                 }
               }
             }
-            const sentId = sent?.key?.id || `kw_${Date.now()}_${i}`;
-            this.trackSentId(this.botSentIds, sentId);
-            const { message, chat } = appendMessage(chatKeyJid, {
-              id: sentId,
-              fromMe: true,
-              isAi: true,
-              duringSleep: Boolean(opts.duringSleep),
-              senderName: opts.senderLabel || 'Regla automática',
-              text: replyText,
-              mediaUrl: storedMediaUrl,
-              mediaId: storedMediaId,
-              timestamp: Date.now(),
-              status: 'sent'
-            });
-            if (message) {
-              this.emit('message', { jid: chat.jid, message, chat });
-              this.emit('chats-updated');
+            if (sent || replyText || storedMediaUrl) {
+              const sentId = sent?.key?.id || `kw_${Date.now()}_${i}`;
+              this.trackSentId(this.botSentIds, sentId);
+              const { message, chat } = appendMessage(chatKeyJid, {
+                id: sentId,
+                fromMe: true,
+                isAi: true,
+                duringSleep: Boolean(opts.duringSleep),
+                senderName: opts.senderLabel || 'Regla automática',
+                text: replyText,
+                mediaUrl: storedMediaUrl,
+                mediaId: storedMediaId,
+                timestamp: Date.now(),
+                status: 'sent'
+              });
+              if (message) {
+                this.emit('message', { jid: chat.jid, message, chat });
+                this.emit('chats-updated');
+              }
+            }
+            if (retryImageSent) {
+              const retryId = retryImageSent?.key?.id || `kw_img_retry_${Date.now()}_${i}`;
+              this.trackSentId(this.botSentIds, retryId);
+              const { message: rMsg, chat: rChat } = appendMessage(chatKeyJid, {
+                id: retryId,
+                fromMe: true,
+                isAi: true,
+                duringSleep: Boolean(opts.duringSleep),
+                senderName: opts.senderLabel || 'Regla automática',
+                text: '',
+                mediaUrl: retryMediaUrl,
+                mediaId: retryMediaId,
+                timestamp: Date.now(),
+                status: 'sent'
+              });
+              if (rMsg) {
+                this.emit('message', { jid: rChat.jid, message: rMsg, chat: rChat });
+                this.emit('chats-updated');
+              }
             }
           }
 
@@ -1903,6 +2126,7 @@ export class WhatsAppManager extends EventEmitter {
         (Array.isArray(freshChat.crm?.sentRuleIds) &&
           (freshChat.crm.sentRuleIds.includes('kw_capi_ventas') || freshChat.crm.sentRuleIds.includes('kw_resend_image')));
       const alreadyGreeted = runtimeOpts.alreadyGreeted ?? hasRecentGreetingInChat(freshChat);
+      const isFirstBotReply = runtimeOpts.isFirstBotReply ?? isFirstBotReplyToProspect(freshChat);
 
       const { replyText, crmMeta, modelUsed, failoverUsed } = await generateAIReply({
         config: freshConfig,
@@ -1915,6 +2139,7 @@ export class WhatsAppManager extends EventEmitter {
         availableMedia,
         alreadySentCard,
         alreadyGreeted,
+        isFirstBotReply,
         mapasEligible: mapasElig.eligible,
         mapasExpired: mapasElig.mapsOfferExpired,
         mapasExpiresLabel: mapasElig.mapsOfferExpiresLabel
@@ -1945,32 +2170,43 @@ export class WhatsAppManager extends EventEmitter {
         .map((id) => resolveMediaByIdOrFile(id))
         .filter((m) => m && (!PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || mapasElig.eligible));
 
+      // Hard first-reply guarantee: first bot reply to a new prospect ALWAYS carries an appropriate image
+      if (isFirstBotReply && resolvedList.length === 0 && !crmMeta?.followUpOptOut && !crmMeta?.needsHuman) {
+        const normIn = normalizeSimpleText(incomingText);
+        const asksPriceOrOffer = /\b(cuanto cuesta|cuanto esta|cuanto vale|precio|costo|que oferta|oferta)\b/.test(normIn);
+        const fallbackMedia = resolveMediaByIdOrFile(asksPriceOrOffer ? SALES_PRICE_MEDIA_FILE : WELCOME_CONTENT_MEDIA_FILE);
+        if (fallbackMedia) resolvedList.push(fallbackMedia);
+      }
+
       const primaryMedia = resolvedList[0] || null;
 
       let sent = null;
       let storedMediaUrl = '';
       let storedMediaId = '';
+      let aiRetryImgSent = null;
+      let aiRetryMediaUrl = '';
+      let aiRetryMediaId = '';
+      let primaryMediaDelivered = false;
       if (primaryMedia) {
-        try {
-          const imgBuffer = fs.readFileSync(primaryMedia.absPath);
-          sent = await this.sock.sendMessage(replyToJid, {
-            image: imgBuffer,
-            mimetype: getImageMimeType(primaryMedia.absPath),
-            caption: replyText || undefined
-          });
-          storedMediaUrl = primaryMedia.url;
-          storedMediaId = primaryMedia.id;
+        const imgRes = await this.sendImageWithCaptionRetry({
+          replyToJid,
+          mediaAbs: primaryMedia.absPath,
+          mediaId: primaryMedia.id,
+          mediaUrl: primaryMedia.url,
+          caption: replyText
+        });
+        sent = imgRes.primarySent;
+        storedMediaUrl = imgRes.storedMediaUrl;
+        storedMediaId = imgRes.storedMediaId;
+        aiRetryImgSent = imgRes.retryImageSent;
+        aiRetryMediaUrl = imgRes.retryMediaUrl;
+        aiRetryMediaId = imgRes.retryMediaId;
+        primaryMediaDelivered = imgRes.mediaDelivered;
+        if (primaryMediaDelivered) {
           this.emit('log', {
             level: 'info',
             text: `Imagen [${primaryMedia.id}]${resolvedList.length > 1 ? ` (+${resolvedList.length - 1})` : ''} + respuesta IA enviada a "${freshChat?.name}" (${modelUsed}).`
           });
-        } catch (imgErr) {
-          console.error('Error enviando imagen con respuesta IA:', imgErr.message);
-          this.emit('log', {
-            level: 'warn',
-            text: `No se pudo adjuntar imagen [${primaryMedia.id}] (${imgErr.message}), enviando solo texto.`
-          });
-          sent = await this.sock.sendMessage(replyToJid, { text: replyText });
         }
       } else {
         sent = await this.sock.sendMessage(replyToJid, { text: replyText });
@@ -1991,6 +2227,26 @@ export class WhatsAppManager extends EventEmitter {
         timestamp: Date.now(),
         status: 'sent'
       });
+
+      if (aiRetryImgSent) {
+        const retryId = aiRetryImgSent?.key?.id || `ai_img_retry_${Date.now()}`;
+        this.trackSentId(this.botSentIds, retryId);
+        const { message: rMsg, chat: rChat } = appendMessage(chatKeyJid, {
+          id: retryId,
+          fromMe: true,
+          isAi: true,
+          duringSleep: Boolean(runtimeOpts.isSleepMode),
+          senderName: freshConfig.assistantName || 'Agente Comercial',
+          text: '',
+          mediaUrl: aiRetryMediaUrl,
+          mediaId: aiRetryMediaId,
+          timestamp: Date.now(),
+          status: 'sent'
+        });
+        if (rMsg) {
+          this.emit('message', { jid: rChat.jid, message: rMsg, chat: rChat });
+        }
+      }
 
       // Send any additional sample images requested by AI with 5-second pause (interruptible on topic change)
       if (resolvedList.length > 1) {
@@ -2043,13 +2299,17 @@ export class WhatsAppManager extends EventEmitter {
       if (!alreadyGreeted) {
         crmPatch.greetedAt = Date.now();
       }
+      if (primaryMediaDelivered) {
+        crmPatch.firstVisualSentAt = Date.now();
+      }
       if (/\bS\/?\s*10\b/i.test(replyText)) {
         crmPatch.priceSharedAt = Date.now();
       }
       if (resolvedList.length >= 5) {
         crmPatch.lastSamplesSentAt = Date.now();
       }
-      if (storedMediaId && (runtimeOpts.markRuleId || storedMediaId.toUpperCase() === 'CAPI_VENTAS')) {
+      const deliveredMediaId = storedMediaId || aiRetryMediaId;
+      if (primaryMediaDelivered && deliveredMediaId && (runtimeOpts.markRuleId || ['CAPI_VENTAS', 'PROFESOR_CAPI_VENTAS_WHATSAPP'].includes(deliveredMediaId.toUpperCase()))) {
         crmPatch.addSentRuleId = runtimeOpts.markRuleId || 'kw_capi_ventas';
       }
       if (crmMeta && updatedChat && !updatedChat.isGroup) {

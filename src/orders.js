@@ -6,6 +6,10 @@ import { DATA_DIR, resolvePrivateLinks } from './storage.js';
 export const ORDERS_PATH = path.join(DATA_DIR, 'orders.json');
 export const RECEIPTS_DIR = path.join(DATA_DIR, 'receipts');
 
+export const WELCOME_CONTENT_MEDIA_FILE = 'Profesor_Capi_Que_Incluye.png';
+export const WELCOME_CONTENT_MEDIA_ID = 'Profesor_Capi_Que_Incluye';
+export const SALES_PRICE_MEDIA_FILE = 'Profesor_Capi_Ventas_WhatsApp.png';
+export const SALES_PRICE_MEDIA_ID = 'Profesor_Capi_Ventas_WhatsApp';
 export const MAPAS_PROMO_MEDIA_FILE = 'Profesor_Capi_Mapas_Promo_Compradores.png';
 export const MAPAS_PROMO_MEDIA_ID = 'CAPI_MAPAS_OFERTA';
 export const MAPAS_SAMPLE_MEDIA_FILE = 'Muestra_Mapas_p110_Preposiciones.jpg';
