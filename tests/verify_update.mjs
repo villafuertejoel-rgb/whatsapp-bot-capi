@@ -38,7 +38,13 @@ import {
   markOrderAccessIssue,
   getOrderById
 } from '../src/orders.js';
-import { generateAIReply, analyzeReceiptImageWithGemini, resolveAiSettings } from '../src/ai.js';
+import {
+  generateAIReply,
+  analyzeReceiptImageWithGemini,
+  listAvailableModels,
+  testAiConnection,
+  resolveAiSettings
+} from '../src/ai.js';
 import { WhatsAppManager } from '../src/whatsapp.js';
 
 const CHATS_PATH = path.join(DATA_DIR, 'chats.json');
@@ -90,6 +96,7 @@ try {
   const trackedConfig = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'config.json'), 'utf8'));
   assert.equal(trackedConfig.openaiApiKey, '', 'data/config.json NO debe guardar openaiApiKey real');
   assert.equal(trackedConfig.geminiApiKey, '', 'data/config.json NO debe guardar geminiApiKey real');
+  assert.equal(trackedConfig.groqApiKey || '', '', 'data/config.json NO debe guardar groqApiKey real');
   assert.equal(trackedConfig.privateDelivery?.libroLink, '', 'data/config.json NO debe guardar libroLink real');
   assert.equal(trackedConfig.privateDelivery?.mapasLink, '', 'data/config.json NO debe guardar mapasLink real');
   assert.equal(trackedConfig.privateDelivery?.deliveryLink, '', 'data/config.json NO debe guardar deliveryLink real');
@@ -579,6 +586,40 @@ try {
     pass(
       '6. Verificación en vivo con Gemini activo (texto + CRM + Vision OCR)',
       `texto=${liveAi.modelUsed} (${liveAi.latencyMs}ms) · vision=${liveVision.modelUsed}`
+    );
+  }
+
+  // 7. Live Groq API Verifier + Model Picker + Cross-provider OCR Compatibility
+  if (process.env.GROQ_API_KEY) {
+    const groqDiscovery = await listAvailableModels({
+      apiKey: process.env.GROQ_API_KEY,
+      provider: 'groq',
+      verifyLive: true
+    });
+    assert.equal(groqDiscovery.ok, true, 'Detección de modelos Groq debe responder ok=true');
+    assert.equal(groqDiscovery.provider, 'groq');
+    assert.ok(groqDiscovery.verifiedCount >= 2, 'Debe verificar en vivo al menos 2 modelos de chat de Groq');
+    assert.ok(
+      groqDiscovery.models.every((m) => !/whisper|orpheus|prompt-guard|safeguard/i.test(m.id)),
+      'Debe filtrar modelos no-chat (whisper, orpheus, guard)'
+    );
+
+    const groqConn = await testAiConnection({
+      apiKey: process.env.GROQ_API_KEY,
+      provider: 'groq',
+      model: groqDiscovery.recommendedModel,
+      allowFailover: true
+    });
+    assert.equal(groqConn.ok, true, 'Prueba de conexión Groq debe pasar');
+
+    // Verify Gemini Vision OCR still works even when chat provider is set to Groq!
+    const groqConfig = { ...config, aiProvider: 'groq', openaiModel: groqDiscovery.recommendedModel };
+    const qrBuf = fs.readFileSync(resolveMediaByIdOrFile(YAPE_QR_MEDIA_FILE).absPath);
+    const ocrUnderGroq = await analyzeReceiptImageWithGemini({ config: groqConfig, imageBuffer: qrBuf, mimeType: 'image/png' });
+    assert.equal(ocrUnderGroq.ok, true, 'Vision OCR con Gemini debe seguir operativo aunque el chat use Groq');
+    pass(
+      '7. Verificador en vivo de Groq (detección, selección, prueba y OCR compatible)',
+      `recomendado=${groqDiscovery.recommendedModel} (${groqDiscovery.verifiedCount} operativos · prueba ${groqConn.latencyMs}ms)`
     );
   }
 

@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import QRCode from 'qrcode';
 
 export const GEMINI_NATIVE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+export const GROQ_OPENAI_BASE = 'https://api.groq.com/openai/v1';
 
 const KNOWN_FAST_GEMINI_FALLBACKS = [
   'gemini-3-flash-preview',
@@ -14,31 +15,65 @@ const KNOWN_FAST_GEMINI_FALLBACKS = [
   'gemini-flash-latest'
 ];
 
+const KNOWN_FAST_GROQ_FALLBACKS = [
+  'openai/gpt-oss-120b',
+  'qwen/qwen3.8-27b',
+  'llama-3.3-70b-versatile',
+  'openai/gpt-oss-20b',
+  'llama-3.1-8b-instant'
+];
+
 export function detectProviderFromKey(apiKey = '', fallback = 'gemini') {
   const k = String(apiKey || '').trim();
+  if (k.startsWith('gsk_')) return 'groq';
   if (k.startsWith('AIza') || k.startsWith('AQ.')) return 'gemini';
   if (k.startsWith('sk-')) return 'openai';
-  return fallback === 'openai' ? 'openai' : 'gemini';
+  if (['gemini', 'groq', 'openai'].includes(fallback)) return fallback;
+  return 'gemini';
 }
 
 export function resolveAiSettings(config = {}) {
-  let provider = config.aiProvider || 'gemini';
-  let rawKey =
-    provider === 'gemini'
-      ? (config.geminiApiKey || config.openaiApiKey || process.env.GEMINI_API_KEY || process.env.OPENAI_API_KEY || '')
-      : (config.openaiApiKey || config.geminiApiKey || process.env.OPENAI_API_KEY || process.env.GEMINI_API_KEY || '');
+  let provider = ['gemini', 'groq', 'openai'].includes(config.aiProvider) ? config.aiProvider : 'gemini';
+  const cfgGroq = String(config.groqApiKey || '').trim();
+  const cfgGemini = String(config.geminiApiKey || '').trim();
+  const cfgOpenAi = String(config.openaiApiKey || '').trim();
+  const envGroq = String(process.env.GROQ_API_KEY || '').trim();
+  const envGemini = String(process.env.GEMINI_API_KEY || '').trim();
+  const envOpenAi = String(process.env.OPENAI_API_KEY || '').trim();
+
+  let rawKey = '';
+  if (provider === 'groq') {
+    rawKey = cfgGroq || envGroq || (cfgOpenAi.startsWith('gsk_') ? cfgOpenAi : '');
+  } else if (provider === 'gemini') {
+    rawKey = cfgGemini || envGemini || ((cfgOpenAi.startsWith('AIza') || cfgOpenAi.startsWith('AQ.')) ? cfgOpenAi : '');
+  } else {
+    rawKey = (cfgOpenAi && !cfgOpenAi.startsWith('gsk_') && !cfgOpenAi.startsWith('AIza') && !cfgOpenAi.startsWith('AQ.'))
+      ? cfgOpenAi
+      : envOpenAi;
+  }
+
+  // Fallback to any available configured key if selected provider key is missing
+  if (!rawKey) {
+    rawKey = cfgGemini || envGemini || cfgGroq || envGroq || cfgOpenAi || envOpenAi || '';
+  }
   rawKey = String(rawKey).trim();
 
   if (rawKey) {
     provider = detectProviderFromKey(rawKey, provider);
   }
 
-  const baseUrl = String(config.openaiBaseUrl || '').trim();
+  let baseUrl = String(config.openaiBaseUrl || '').trim();
+  if (provider === 'groq' && !baseUrl) {
+    baseUrl = GROQ_OPENAI_BASE;
+  }
+
   let model = String(config.openaiModel || '').trim().replace(/^models\//, '');
   const fallbackModel = String(config.fallbackModel || 'gemini-flash-lite-latest').trim().replace(/^models\//, '');
 
   if (!model) {
-    model = provider === 'gemini' ? 'gemini-3-flash-preview' : 'gpt-4o-mini';
+    if (provider === 'groq') model = 'openai/gpt-oss-120b';
+    else if (provider === 'gemini') model = 'gemini-3-flash-preview';
+    else model = 'gpt-4o-mini';
   }
 
   return { provider, apiKey: rawKey, model, fallbackModel, baseUrl };
@@ -102,6 +137,43 @@ function isGeminiChatModel(modelObj) {
     'vision'
   ];
   if (blocked.some((b) => id.includes(b))) return false;
+  return true;
+}
+
+function scoreGroqModel(id = '') {
+  const l = id.toLowerCase();
+  if (l === 'openai/gpt-oss-120b') return 100;
+  if (l === 'qwen/qwen3.8-27b') return 99;
+  if (l.startsWith('meta-llama/llama-4-maverick')) return 98;
+  if (l.startsWith('meta-llama/llama-4-scout')) return 97;
+  if (l === 'llama-3.3-70b-versatile') return 96;
+  if (l === 'openai/gpt-oss-20b') return 95;
+  if (l.includes('qwen')) return 93;
+  if (l.includes('llama-3.3') || l.includes('llama-4')) return 92;
+  if (l.includes('llama-3.1-70b') || l.includes('70b')) return 90;
+  if (l.includes('llama-3.1-8b')) return 86;
+  if (l.includes('deepseek') || l.includes('moonshot') || l.includes('kimi')) return 85;
+  if (l.includes('mistral') || l.includes('mixtral') || l.includes('gemma')) return 80;
+  if (l.includes('allam')) return 55;
+  return 40;
+}
+
+function isGroqChatModel(id = '') {
+  const l = String(id || '').toLowerCase();
+  if (!l) return false;
+  const blocked = [
+    'whisper',
+    'orpheus',
+    'prompt-guard',
+    'llama-guard',
+    'safeguard',
+    'playai',
+    'tts',
+    'embedding',
+    'distil-whisper',
+    'transcribe'
+  ];
+  if (blocked.some((b) => l.includes(b))) return false;
   return true;
 }
 
@@ -324,11 +396,40 @@ async function callOpenAIChat({
   }
 
   const completion = await client.chat.completions.create(params);
-  const reply = completion.choices?.[0]?.message?.content?.trim();
+  let reply = completion.choices?.[0]?.message?.content?.trim() || '';
+  // Strip any hidden reasoning tags (e.g. <think>...</think>) emitted by reasoning models
+  reply = reply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (!reply) {
     throw new Error('El modelo devolvió una respuesta vacía.');
   }
   return reply;
+}
+
+function buildGroqCandidateChain(primaryModel, detectedModels = []) {
+  const ordered = [];
+  const push = (id) => {
+    const clean = String(id || '').trim();
+    if (clean && !ordered.includes(clean)) ordered.push(clean);
+  };
+  const detectedList = Array.isArray(detectedModels) ? detectedModels : [];
+  const blockedIds = new Set(
+    detectedList.filter((m) => m.health === 'deprecated' || m.health === 'quota').map((m) => m.id)
+  );
+  const verifiedIds = detectedList
+    .filter((m) => m.health === 'verified' && isGroqChatModel(m.id))
+    .sort((a, b) => scoreGroqModel(b.id) - scoreGroqModel(a.id) || (a.latencyMs || 99999) - (b.latencyMs || 99999))
+    .map((m) => m.id);
+
+  if (primaryModel && !blockedIds.has(primaryModel)) push(primaryModel);
+  for (const id of verifiedIds) push(id);
+  const knownInAccount = detectedList.length ? new Set(detectedList.map((m) => m.id)) : null;
+  for (const fb of KNOWN_FAST_GROQ_FALLBACKS) {
+    if (blockedIds.has(fb)) continue;
+    if (knownInAccount && !knownInAccount.has(fb)) continue;
+    push(fb);
+  }
+  if (ordered.length === 0 && primaryModel) push(primaryModel);
+  return ordered.slice(0, 5);
 }
 
 function buildGeminiCandidateChain(primaryModel, detectedModels = [], fallbackModel = 'gemini-flash-lite-latest') {
@@ -381,12 +482,79 @@ export async function invokeModelWithMeta({
     throw new Error(
       provider === 'gemini'
         ? 'Falta configurar tu clave API de Google Gemini en Configuración.'
-        : 'Falta configurar tu clave API de OpenAI en Configuración.'
+        : provider === 'groq'
+          ? 'Falta configurar tu clave API de Groq (gsk_...) en Configuración.'
+          : 'Falta configurar tu clave API de OpenAI en Configuración.'
     );
   }
 
   const temp = temperature ?? (Number.isFinite(Number(config.temperature)) ? Number(config.temperature) : 0.25);
   const useFailover = allowFailover !== null ? allowFailover : config.autoFailover !== false;
+
+  if (provider === 'groq') {
+    const groqBase = baseUrl || GROQ_OPENAI_BASE;
+    const candidates = useFailover ? buildGroqCandidateChain(model, config.detectedModels) : [model];
+    let lastError = null;
+    const tStart = Date.now();
+
+    for (const candidate of candidates) {
+      try {
+        const text = await callOpenAIChat({
+          apiKey,
+          model: candidate,
+          baseUrl: groqBase,
+          systemPrompt,
+          turns,
+          temperature: temp,
+          maxTokens,
+          jsonMode
+        });
+        return {
+          text,
+          modelUsed: candidate,
+          requestedModel: model,
+          failoverUsed: candidate !== model,
+          latencyMs: Date.now() - tStart
+        };
+      } catch (err) {
+        lastError = err;
+        if (!useFailover || !isRetryableError(err)) {
+          throw err;
+        }
+      }
+    }
+
+    // Cross-provider safety net: if all Groq candidates failed and a Gemini key is configured, fail over to Gemini!
+    const backupGeminiKey = String(config.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    if (useFailover && backupGeminiKey) {
+      const geminiChain = [fallbackModel, 'gemini-3-flash-preview', 'gemini-3.5-flash-lite', 'gemini-flash-lite-latest'].filter(Boolean);
+      for (const gModel of [...new Set(geminiChain)]) {
+        try {
+          const text = await callGeminiNative({
+            apiKey: backupGeminiKey,
+            model: gModel,
+            systemPrompt,
+            turns,
+            temperature: temp,
+            maxOutputTokens: maxTokens,
+            jsonMode,
+            timeoutMs: 12000
+          });
+          return {
+            text,
+            modelUsed: gModel,
+            requestedModel: model,
+            failoverUsed: true,
+            latencyMs: Date.now() - tStart
+          };
+        } catch (gErr) {
+          lastError = gErr;
+        }
+      }
+    }
+
+    throw lastError || new Error('Ningún modelo de Groq respondió en este momento. Intenta de nuevo en unos segundos.');
+  }
 
   if (provider === 'gemini' && (!baseUrl || baseUrl.includes('generativelanguage.googleapis.com'))) {
     const candidates = useFailover ? buildGeminiCandidateChain(model, config.detectedModels, fallbackModel) : [model];
@@ -483,10 +651,44 @@ async function probeGeminiModel(apiKey, modelId) {
   }
 }
 
+async function probeGroqModel(apiKey, modelId, baseUrl = GROQ_OPENAI_BASE) {
+  const t0 = Date.now();
+  try {
+    const reply = await callOpenAIChat({
+      apiKey,
+      model: modelId,
+      baseUrl: baseUrl || GROQ_OPENAI_BASE,
+      systemPrompt: 'Responde únicamente: OK',
+      turns: [{ role: 'user', content: 'Test' }],
+      temperature: 0.1,
+      maxTokens: 256
+    });
+    return {
+      health: 'verified',
+      latencyMs: Date.now() - t0,
+      healthLabel: `Operativo · ${((Date.now() - t0) / 1000).toFixed(1)}s`,
+      sample: reply.slice(0, 20)
+    };
+  } catch (err) {
+    const status = Number(err?.status) || 0;
+    const msg = String(err?.message || '').toLowerCase();
+    if (status === 404 || msg.includes('decommissioned') || msg.includes('not found')) {
+      return { health: 'deprecated', latencyMs: 0, healthLabel: 'Retirado (404)' };
+    }
+    if (status === 429 || msg.includes('rate limit') || msg.includes('quota')) {
+      return { health: 'quota', latencyMs: 0, healthLabel: 'Límite temporal (429)' };
+    }
+    if (status === 503 || msg.includes('overloaded')) {
+      return { health: 'busy', latencyMs: 0, healthLabel: 'Alta demanda (503)' };
+    }
+    return { health: 'error', latencyMs: 0, healthLabel: `Error (${status || 'red'})` };
+  }
+}
+
 export async function listAvailableModels({ apiKey, provider = 'gemini', baseUrl = '', verifyLive = true }) {
   const trimmedKey = String(apiKey || '').trim();
   const customBase = String(baseUrl || '').trim();
-  const resolvedProvider = customBase ? provider : detectProviderFromKey(trimmedKey, provider);
+  const resolvedProvider = detectProviderFromKey(trimmedKey, provider);
 
   if (!trimmedKey) {
     return {
@@ -496,8 +698,111 @@ export async function listAvailableModels({ apiKey, provider = 'gemini', baseUrl
       error:
         resolvedProvider === 'gemini'
           ? 'Ingresa tu API Key de Google Gemini (gratis en aistudio.google.com/apikey).'
-          : 'Ingresa tu API Key de OpenAI (comienza por sk-...).'
+          : resolvedProvider === 'groq'
+            ? 'Ingresa tu API Key de Groq (comienza por gsk_... en console.groq.com/keys).'
+            : 'Ingresa tu API Key de OpenAI (comienza por sk-...).'
     };
+  }
+
+  // Native Groq model listing + live health verification
+  if (resolvedProvider === 'groq') {
+    const groqBase = customBase || GROQ_OPENAI_BASE;
+    try {
+      const resp = await fetch(`${groqBase.replace(/\/$/, '')}/models`, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${trimmedKey}` },
+        signal: AbortSignal.timeout(12000)
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const rawMsg = data?.error?.message || `HTTP ${resp.status}`;
+        let friendly = `No se pudieron listar los modelos de Groq: ${rawMsg}`;
+        if (resp.status === 401 || resp.status === 403 || rawMsg.toLowerCase().includes('invalid api key')) {
+          friendly = 'Tu API Key de Groq no es válida o fue revocada. Verifica tu clave gsk_... en console.groq.com/keys.';
+        }
+        return { ok: false, provider: 'groq', models: [], error: friendly };
+      }
+
+      const rawItems = Array.isArray(data?.data) ? data.data : [];
+      let models = rawItems
+        .filter((m) => m.active !== false && isGroqChatModel(m.id))
+        .map((m) => {
+          const id = String(m.id || '').trim();
+          const score = scoreGroqModel(id);
+          const lower = id.toLowerCase();
+          return {
+            id,
+            displayName: id,
+            description: m.owned_by ? `Groq · ${m.owned_by}${m.context_window ? ` (${Math.round(m.context_window / 1000)}k ctx)` : ''}` : 'Groq',
+            inputTokenLimit: m.context_window || 0,
+            outputTokenLimit: m.max_completion_tokens || 0,
+            recommended: false,
+            badge: score >= 99 ? 'Alta precisión' : (lower.includes('qwen') || lower.includes('20b') || lower.includes('8b') ? 'Ultra rápido' : 'Rápido'),
+            health: 'untested',
+            healthLabel: 'Sin verificar',
+            latencyMs: 0,
+            _score: score
+          };
+        })
+        .sort((a, b) => b._score - a._score || a.id.localeCompare(b.id));
+
+      if (models.length === 0) {
+        return {
+          ok: false,
+          provider: 'groq',
+          models: [],
+          error: 'Tu clave de Groq respondió, pero no devolvió modelos de chat compatibles.'
+        };
+      }
+
+      if (verifyLive) {
+        const probeTargets = models.slice(0, 8);
+        const probeResults = await Promise.all(probeTargets.map((m) => probeGroqModel(trimmedKey, m.id, groqBase)));
+        probeTargets.forEach((m, idx) => {
+          const pr = probeResults[idx];
+          m.health = pr.health;
+          m.latencyMs = pr.latencyMs;
+          m.healthLabel = pr.healthLabel;
+        });
+      }
+
+      const healthRank = { verified: 4, untested: 2, busy: 1, timeout: 1, quota: 0, error: 0, deprecated: -1 };
+      models = models
+        .filter((m) => m.health !== 'deprecated')
+        .sort((a, b) => {
+          const hr = (healthRank[b.health] ?? 0) - (healthRank[a.health] ?? 0);
+          if (hr !== 0) return hr;
+          const sd = b._score - a._score;
+          if (sd !== 0) return sd;
+          return (a.latencyMs || 99999) - (b.latencyMs || 99999);
+        })
+        .map(({ _score, ...rest }, idx) => ({
+          ...rest,
+          recommended: rest.health === 'verified' && idx < 3
+        }));
+
+      const verifiedCount = models.filter((m) => m.health === 'verified').length;
+      const bestModel = models.find((m) => m.health === 'verified')?.id || models[0].id;
+
+      return {
+        ok: true,
+        provider: 'groq',
+        models,
+        verifiedCount,
+        recommendedModel: bestModel,
+        message:
+          verifiedCount > 0
+            ? `Groq verificado: ${verifiedCount} modelo(s) operativos ahora mismo (${models.length} de chat listados). Recomendado: ${bestModel}.`
+            : `Se detectaron ${models.length} modelos de Groq. Comprueba los límites de tu cuenta.`
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        provider: 'groq',
+        models: [],
+        error: `Error de conexión con Groq: ${err.message}`
+      };
+    }
   }
 
   // Native Google Gemini model listing + live health verification
@@ -1508,8 +1813,10 @@ export async function testAiConnection({ apiKey, model, baseUrl = '', provider =
       ok: false,
       error:
         resolvedProvider === 'gemini'
-          ? 'Ingresa tu clave de Google Gemini y pulsa "Detectar y verificar modelos".'
-          : 'Ingresa tu clave API de OpenAI (comienza por sk-...).'
+          ? 'Ingresa tu clave de Google Gemini y pulsa "Detectar y verificar".'
+          : resolvedProvider === 'groq'
+            ? 'Ingresa tu clave de Groq (gsk_...) y pulsa "Detectar y verificar".'
+            : 'Ingresa tu clave API de OpenAI (comienza por sk-...).'
     };
   }
 
@@ -1517,17 +1824,18 @@ export async function testAiConnection({ apiKey, model, baseUrl = '', provider =
   if (!chosenModel) {
     return {
       ok: false,
-      error: 'Primero pulsa "Detectar y verificar modelos" para seleccionar un modelo operativo.'
+      error: 'Primero pulsa "Detectar y verificar" para seleccionar un modelo operativo.'
     };
   }
 
   try {
     const tempConfig = {
       aiProvider: resolvedProvider,
-      openaiApiKey: trimmedKey,
+      openaiApiKey: resolvedProvider === 'openai' ? trimmedKey : '',
       geminiApiKey: resolvedProvider === 'gemini' ? trimmedKey : '',
+      groqApiKey: resolvedProvider === 'groq' ? trimmedKey : '',
       openaiModel: chosenModel,
-      openaiBaseUrl: customBase,
+      openaiBaseUrl: customBase || (resolvedProvider === 'groq' ? GROQ_OPENAI_BASE : ''),
       autoFailover: Boolean(allowFailover),
       temperature: 0.1
     };
@@ -1537,11 +1845,11 @@ export async function testAiConnection({ apiKey, model, baseUrl = '', provider =
       systemPrompt: 'Responde únicamente con la palabra: OK',
       turns: [{ role: 'user', content: 'Prueba de conexión' }],
       temperature: 0.1,
-      maxTokens: 32,
+      maxTokens: 256,
       allowFailover: Boolean(allowFailover)
     });
 
-    const label = resolvedProvider === 'gemini' ? 'Google Gemini' : 'OpenAI';
+    const label = resolvedProvider === 'gemini' ? 'Google Gemini' : resolvedProvider === 'groq' ? 'Groq' : 'OpenAI';
     return {
       ok: true,
       provider: resolvedProvider,
@@ -1572,9 +1880,16 @@ export async function testAiConnection({ apiKey, model, baseUrl = '', provider =
 // ==================== GEMINI VISION OCR FOR PAYMENT RECEIPTS ====================
 
 export async function analyzeReceiptImageWithGemini({ config, imageBuffer, mimeType = 'image/jpeg' }) {
-  const { apiKey, model } = resolveAiSettings(config);
-  if (!apiKey) {
-    throw new Error('Falta clave API de Google Gemini para OCR de comprobantes.');
+  // Always resolve a Gemini key for receipt Vision OCR even if chat provider is Groq or OpenAI!
+  const { provider, apiKey: activeKey, model } = resolveAiSettings(config);
+  const geminiKey = String(
+    config?.geminiApiKey ||
+    process.env.GEMINI_API_KEY ||
+    (provider === 'gemini' ? activeKey : '') ||
+    ((config?.openaiApiKey || '').startsWith('AIza') || (config?.openaiApiKey || '').startsWith('AQ.') ? config.openaiApiKey : '')
+  ).trim();
+  if (!geminiKey) {
+    throw new Error('Falta clave API de Google Gemini (GEMINI_API_KEY) para OCR visual de comprobantes.');
   }
   if (!imageBuffer || !Buffer.isBuffer(imageBuffer) || imageBuffer.length === 0) {
     throw new Error('Buffer de imagen vacío para OCR.');
@@ -1604,7 +1919,7 @@ export async function analyzeReceiptImageWithGemini({ config, imageBuffer, mimeT
 
   const candidates = [
     ...new Set([
-      model,
+      provider === 'gemini' ? model : '',
       'gemini-3-flash-preview',
       'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
@@ -1619,7 +1934,7 @@ export async function analyzeReceiptImageWithGemini({ config, imageBuffer, mimeT
   for (const candidateModel of candidates) {
     try {
       const cleanModel = String(candidateModel).replace(/^models\//, '').trim();
-      const url = `${GEMINI_NATIVE_BASE}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const url = `${GEMINI_NATIVE_BASE}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
       const makeVisionBody = (withThink) => ({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [

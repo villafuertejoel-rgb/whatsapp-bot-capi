@@ -266,6 +266,7 @@ export const DEFAULT_CONFIG = {
   aiProvider: 'gemini',
   openaiApiKey: '',
   geminiApiKey: '',
+  groqApiKey: '',
   openaiModel: 'gemini-3-flash-preview',
   fallbackModel: 'gemini-flash-lite-latest',
   openaiBaseUrl: '',
@@ -634,13 +635,18 @@ export function saveConfig(partial = {}) {
   };
 
   if (partial.aiProvider) {
-    updated.aiProvider = partial.aiProvider === 'openai' ? 'openai' : 'gemini';
+    updated.aiProvider = ['gemini', 'groq', 'openai'].includes(partial.aiProvider)
+      ? partial.aiProvider
+      : 'gemini';
   }
   if (typeof updated.openaiApiKey === 'string') {
     updated.openaiApiKey = updated.openaiApiKey.trim();
   }
   if (typeof updated.geminiApiKey === 'string') {
     updated.geminiApiKey = updated.geminiApiKey.trim();
+  }
+  if (typeof updated.groqApiKey === 'string') {
+    updated.groqApiKey = updated.groqApiKey.trim();
   }
   if (typeof updated.openaiBaseUrl === 'string') {
     updated.openaiBaseUrl = updated.openaiBaseUrl.trim();

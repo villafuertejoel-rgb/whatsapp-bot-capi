@@ -186,7 +186,15 @@ app.get('/api/analytics', (_req, res) => {
 });
 
 app.get('/api/config', (_req, res) => {
-  res.json(loadConfig());
+  const cfg = loadConfig();
+  res.json({
+    ...cfg,
+    envKeys: {
+      gemini: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
+      groq: Boolean(String(process.env.GROQ_API_KEY || '').trim()),
+      openai: Boolean(String(process.env.OPENAI_API_KEY || '').trim())
+    }
+  });
 });
 
 app.put('/api/config', (req, res) => {
@@ -204,13 +212,35 @@ app.put('/api/config', (req, res) => {
 
 // ==================== LIVE MODEL DISCOVERY + HEALTH VERIFICATION ====================
 
+function resolveProviderRequestKey(provider, body = {}, config = {}) {
+  const typedKey = String(body?.apiKey ?? body?.openaiApiKey ?? '').trim();
+  if (typedKey) return { apiKey: typedKey, fromUserInput: true };
+  if (provider === 'groq') {
+    return {
+      apiKey: String(config.groqApiKey || process.env.GROQ_API_KEY || '').trim(),
+      fromUserInput: false
+    };
+  }
+  if (provider === 'gemini') {
+    return {
+      apiKey: String(config.geminiApiKey || process.env.GEMINI_API_KEY || '').trim(),
+      fromUserInput: false
+    };
+  }
+  const cfgOpen = String(config.openaiApiKey || '').trim();
+  const cleanOpen = cfgOpen.startsWith('gsk_') || cfgOpen.startsWith('AIza') || cfgOpen.startsWith('AQ.') ? '' : cfgOpen;
+  return {
+    apiKey: String(cleanOpen || process.env.OPENAI_API_KEY || '').trim(),
+    fromUserInput: false
+  };
+}
+
 app.post('/api/ai/models', async (req, res) => {
   const config = loadConfig();
-  const provider = req.body?.aiProvider || config.aiProvider || 'gemini';
-  const apiKey =
-    req.body?.apiKey ??
-    req.body?.openaiApiKey ??
-    (provider === 'gemini' ? (config.geminiApiKey || config.openaiApiKey) : config.openaiApiKey);
+  const provider = ['gemini', 'groq', 'openai'].includes(req.body?.aiProvider)
+    ? req.body.aiProvider
+    : (config.aiProvider || 'gemini');
+  const { apiKey, fromUserInput } = resolveProviderRequestKey(provider, req.body, config);
   const baseUrl = req.body?.baseUrl ?? req.body?.openaiBaseUrl ?? config.openaiBaseUrl;
   const verifyLive = req.body?.verifyLive !== false;
 
@@ -221,9 +251,10 @@ app.post('/api/ai/models', async (req, res) => {
       aiProvider: result.provider,
       detectedModels: result.models
     };
-    if (apiKey && String(apiKey).trim()) {
-      patch.openaiApiKey = String(apiKey).trim();
-      if (result.provider === 'gemini') patch.geminiApiKey = String(apiKey).trim();
+    if (fromUserInput && apiKey) {
+      if (result.provider === 'gemini') patch.geminiApiKey = apiKey;
+      else if (result.provider === 'groq') patch.groqApiKey = apiKey;
+      else patch.openaiApiKey = apiKey;
     }
     if (
       result.recommendedModel &&
@@ -235,7 +266,7 @@ app.post('/api/ai/models', async (req, res) => {
     io.emit('config:updated', buildConfigSummary(updated));
     pushLog({
       level: 'success',
-      text: `Modelos verificados (${result.verifiedCount || 0} operativos). Activo: ${updated.openaiModel}.`
+      text: `Modelos verificados (${result.provider} · ${result.verifiedCount || 0} operativos). Activo: ${updated.openaiModel}.`
     });
     result.activeModel = updated.openaiModel;
   }
@@ -244,11 +275,10 @@ app.post('/api/ai/models', async (req, res) => {
 
 app.post('/api/openai/test', async (req, res) => {
   const config = loadConfig();
-  const provider = req.body?.aiProvider || config.aiProvider || 'gemini';
-  const apiKey =
-    req.body?.apiKey ??
-    req.body?.openaiApiKey ??
-    (provider === 'gemini' ? (config.geminiApiKey || config.openaiApiKey) : config.openaiApiKey);
+  const provider = ['gemini', 'groq', 'openai'].includes(req.body?.aiProvider)
+    ? req.body.aiProvider
+    : (config.aiProvider || 'gemini');
+  const { apiKey } = resolveProviderRequestKey(provider, req.body, config);
   const model = req.body?.model ?? req.body?.openaiModel ?? config.openaiModel;
   const baseUrl = req.body?.baseUrl ?? req.body?.openaiBaseUrl ?? config.openaiBaseUrl;
   const allowFailover = Boolean(req.body?.allowFailover);

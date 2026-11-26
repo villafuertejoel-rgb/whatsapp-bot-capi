@@ -287,7 +287,11 @@ function renderWaStatus() {
 function renderSetupStrip() {
   const waOk = state.wa.status === 'connected';
   const cfg = state.config || {};
-  const aiOk = Boolean((cfg.geminiApiKey || cfg.openaiApiKey) && cfg.openaiModel);
+  const envKeys = cfg.envKeys || {};
+  const hasAnyKey = Boolean(
+    cfg.geminiApiKey || cfg.groqApiKey || cfg.openaiApiKey || envKeys.gemini || envKeys.groq || envKeys.openai
+  );
+  const aiOk = Boolean(hasAnyKey && cfg.openaiModel);
 
   const strip = $('setupStrip');
   if (!strip) return;
@@ -511,22 +515,45 @@ function renderTopIndicators(summary) {
   renderScheduleIndicators(summary.scheduleStatus || null);
 }
 
-function updateProviderUi(provider) {
-  const isGemini = provider !== 'openai';
-  $('cfgAiProvider').value = isGemini ? 'gemini' : 'openai';
-  $('btnChooseGemini').classList.toggle('active', isGemini);
-  $('btnChooseOpenAi').classList.toggle('active', !isGemini);
+function getStoredKeyForProvider(provider) {
+  const cfg = state.config || {};
+  if (provider === 'groq') return cfg.groqApiKey || '';
+  if (provider === 'gemini') return cfg.geminiApiKey || '';
+  const open = cfg.openaiApiKey || '';
+  return open.startsWith('gsk_') || open.startsWith('AIza') || open.startsWith('AQ.') ? '' : open;
+}
 
-  if (isGemini) {
+function updateProviderUi(provider, { syncKeyInput = false } = {}) {
+  const norm = ['gemini', 'groq', 'openai'].includes(provider) ? provider : 'gemini';
+  $('cfgAiProvider').value = norm;
+  $('btnChooseGemini').classList.toggle('active', norm === 'gemini');
+  if ($('btnChooseGroq')) $('btnChooseGroq').classList.toggle('active', norm === 'groq');
+  $('btnChooseOpenAi').classList.toggle('active', norm === 'openai');
+
+  if (syncKeyInput) {
+    $('cfgApiKey').value = getStoredKeyForProvider(norm);
+  }
+
+  const envHasKey = Boolean(state.config?.envKeys?.[norm]);
+  const envNote = envHasKey
+    ? ' <strong>(✅ Clave activa en entorno privado .env / Render: puedes pulsar "Detectar y verificar" directamente o pegar otra clave).</strong>'
+    : '';
+
+  if (norm === 'gemini') {
     $('lblApiKey').textContent = 'API Key de Google Gemini';
-    $('cfgApiKey').placeholder = 'AIza... o AQ....';
+    $('cfgApiKey').placeholder = envHasKey ? 'Cargada desde .env / Render (o pega otra AIza... / AQ....)' : 'AIza... o AQ....';
     $('apiKeyHint').innerHTML =
-      'Obtén una clave gratuita en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a>. Se guarda localmente en este computador.';
+      `Obtén una clave gratuita en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">aistudio.google.com/apikey</a>.${envNote}`;
+  } else if (norm === 'groq') {
+    $('lblApiKey').textContent = 'API Key de Groq';
+    $('cfgApiKey').placeholder = envHasKey ? 'Cargada desde .env / Render (o pega otra gsk_...)' : 'gsk_...';
+    $('apiKeyHint').innerHTML =
+      `Obtén tu clave ultra rápida en <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">console.groq.com/keys</a>. Si también tienes Gemini configurado, los comprobantes siguen usando Gemini Vision OCR.${envNote}`;
   } else {
     $('lblApiKey').textContent = 'API Key de OpenAI';
-    $('cfgApiKey').placeholder = 'sk-proj-...';
+    $('cfgApiKey').placeholder = envHasKey ? 'Cargada desde .env / Render (o pega otra sk-...)' : 'sk-proj-...';
     $('apiKeyHint').innerHTML =
-      'Obtén tu clave en <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">platform.openai.com/api-keys</a> (requiere saldo activo).';
+      `Obtén tu clave en <a href="https://platform.openai.com/api-keys" target="_blank" rel="noreferrer">platform.openai.com/api-keys</a> (requiere saldo activo).${envNote}`;
   }
 }
 
@@ -597,12 +624,16 @@ $('cfgModelSelect').addEventListener('change', () => {
   });
 });
 
-$('btnChooseGemini').addEventListener('click', () => updateProviderUi('gemini'));
-$('btnChooseOpenAi').addEventListener('click', () => updateProviderUi('openai'));
+$('btnChooseGemini').addEventListener('click', () => updateProviderUi('gemini', { syncKeyInput: true }));
+if ($('btnChooseGroq')) {
+  $('btnChooseGroq').addEventListener('click', () => updateProviderUi('groq', { syncKeyInput: true }));
+}
+$('btnChooseOpenAi').addEventListener('click', () => updateProviderUi('openai', { syncKeyInput: true }));
 
 $('cfgApiKey').addEventListener('input', (e) => {
   const val = e.target.value.trim();
-  if (val.startsWith('AIza') || val.startsWith('AQ.')) updateProviderUi('gemini');
+  if (val.startsWith('gsk_')) updateProviderUi('groq');
+  else if (val.startsWith('AIza') || val.startsWith('AQ.')) updateProviderUi('gemini');
   else if (val.startsWith('sk-')) updateProviderUi('openai');
 });
 
@@ -2240,8 +2271,9 @@ function populateAllSettings(cfg) {
   state.training = cfg.training || { qaPairs: [], sources: [], doRules: [], dontRules: [] };
   state.keywordRules = Array.isArray(cfg.salesPlaybook?.keywordTriggers) ? cfg.salesPlaybook.keywordTriggers : [];
 
-  const provider = cfg.aiProvider || 'gemini';
-  const key = (provider === 'gemini' ? (cfg.geminiApiKey || cfg.openaiApiKey) : (cfg.openaiApiKey || cfg.geminiApiKey)) || '';
+  const provider = ['gemini', 'groq', 'openai'].includes(cfg.aiProvider) ? cfg.aiProvider : 'gemini';
+  const key = getStoredKeyForProvider(provider);
+  const envHasAny = Boolean(cfg.envKeys?.gemini || cfg.envKeys?.groq || cfg.envKeys?.openai);
 
   updateProviderUi(provider);
   $('cfgApiKey').value = key;
@@ -2289,7 +2321,7 @@ function populateAllSettings(cfg) {
   renderTopIndicators({
     botEnabled: cfg.botEnabled,
     aiProvider: provider,
-    hasApiKey: Boolean(key),
+    hasApiKey: Boolean(key || envHasAny),
     businessName: cfg.businessName,
     openaiModel: cfg.openaiModel,
     currencySymbol: cfg.currencySymbol,
@@ -2302,15 +2334,18 @@ function populateAllSettings(cfg) {
 }
 
 function collectFullConfigPayload() {
-  const provider = $('cfgAiProvider').value || 'gemini';
+  const provider = ['gemini', 'groq', 'openai'].includes($('cfgAiProvider').value) ? $('cfgAiProvider').value : 'gemini';
   const keyVal = $('cfgApiKey').value.trim();
   const selModel = $('cfgModelSelect').value;
   const openaiModel = selModel === '__custom__' ? $('cfgCustomModel').value.trim() : selModel;
+  const prevCfg = state.config || {};
+  const prevFollow = prevCfg.salesPlaybook?.autoFollowUp || {};
 
   return {
     aiProvider: provider,
-    openaiApiKey: keyVal,
-    geminiApiKey: provider === 'gemini' ? keyVal : '',
+    openaiApiKey: provider === 'openai' ? keyVal : (prevCfg.openaiApiKey || ''),
+    geminiApiKey: provider === 'gemini' ? keyVal : (prevCfg.geminiApiKey || ''),
+    groqApiKey: provider === 'groq' ? keyVal : (prevCfg.groqApiKey || ''),
     openaiModel,
     openaiBaseUrl: $('cfgBaseUrl').value.trim(),
     autoFailover: $('cfgAutoFailover').checked,
@@ -2321,8 +2356,8 @@ function collectFullConfigPayload() {
     botEnabled: $('cfgBotEnabled').checked,
     pauseOnHumanReply: $('cfgPauseOnHuman').checked,
     replyInGroups: $('cfgReplyGroups').checked,
-    businessName: $('cfgBusinessName').value.trim() || 'Mi Negocio',
-    assistantName: $('cfgAssistantName').value.trim() || 'Asesor Comercial',
+    businessName: $('cfgBusinessName').value.trim() || 'Aula Prime',
+    assistantName: $('cfgAssistantName').value.trim() || 'Aula Prime',
     currencySymbol: $('cfgCurrency').value.trim() || 'S/',
     businessInfo: $('cfgBusinessInfo').value,
     systemRules: $('cfgSystemRules').value,
@@ -2341,8 +2376,9 @@ function collectFullConfigPayload() {
       keywordTriggers: state.keywordRules,
       quickReplies: readQuickRepliesFromDom(),
       autoFollowUp: {
+        ...prevFollow,
         enabled: $('pbFollowUpEnabled').checked,
-        delayMinutes: Number($('pbFollowUpDelay').value) || 120,
+        delayMinutes: Number($('pbFollowUpDelay').value) || 60,
         message: $('pbFollowUpMsg').value
       }
     }

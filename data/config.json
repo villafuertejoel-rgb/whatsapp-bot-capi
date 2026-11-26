@@ -3,6 +3,7 @@
   "aiProvider": "gemini",
   "openaiApiKey": "",
   "geminiApiKey": "",
+  "groqApiKey": "",
   "openaiModel": "gemini-3-flash-preview",
   "fallbackModel": "gemini-flash-lite-latest",
   "openaiBaseUrl": "",
