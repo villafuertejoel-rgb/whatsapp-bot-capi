@@ -273,10 +273,10 @@ export const DEFAULT_CONFIG = {
   detectedModels: [],
   temperature: 0.25,
   maxHistoryMessages: 16,
-  replyDelayMs: 7000,
-  replyDelayMinMs: 5000,
-  replyDelayMaxMs: 10000,
-  mediaSequenceIntervalMs: 5000,
+  replyDelayMs: 4000,
+  replyDelayMinMs: 3000,
+  replyDelayMaxMs: 5000,
+  mediaSequenceIntervalMs: 3000,
   replyInGroups: false,
   pauseOnHumanReply: true,
   businessName: 'Aula Prime',
@@ -466,7 +466,7 @@ export function normalizeKeywordRule(raw = {}, idx = 0) {
     afterMediaText: String(raw.afterMediaText || '').trim(),
     mediaIntervalMs: Number.isFinite(Number(raw.mediaIntervalMs)) && Number(raw.mediaIntervalMs) > 0
       ? Number(raw.mediaIntervalMs)
-      : 5000,
+      : 3000,
     response: String(raw.response || '').trim(),
     menuOptions,
     enabled: raw.enabled !== false
@@ -909,7 +909,7 @@ export function evaluateKeywordRules({ config, incomingText, chat = null, schedu
         matchedKeyword: matchedKw,
         replyMessages,
         afterMediaText,
-        mediaIntervalMs: rule.mediaIntervalMs || 5000,
+        mediaIntervalMs: rule.mediaIntervalMs || 3000,
         mediaFile: allMediaFiles[0] || '',
         mediaFiles: allMediaFiles,
         mediaId: allMediaFiles[0] ? (rule.mediaId || allMediaFiles[0].replace(/\.[^.]+$/, '')) : '',

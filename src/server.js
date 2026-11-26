@@ -696,7 +696,7 @@ app.post('/api/sandbox/chat', async (req, res) => {
             reply: simReplies.join('\n\n'),
             replies: simReplies,
             afterMediaText: kwMatch.afterMediaText || '',
-            mediaIntervalMs: kwMatch.mediaIntervalMs || 5000,
+            mediaIntervalMs: kwMatch.mediaIntervalMs || 3000,
             mediaUrl: allowedUrls[0] || '',
             mediaUrls: allowedUrls,
             mediaId: kwMatch.mediaId || '',

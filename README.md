@@ -11,7 +11,7 @@ Bot comercial de WhatsApp para **Aula Prime**, impulsado por **Google Gemini** (
 ## Recursos multimedia oficiales (`data/media/`)
 
 - **QR de Yape (sin nombre visible):** `Aula_Prime_QR_Yape.png` (se envía al pedir pagar o en el seguimiento tras muestras; el número autorizado `934 468 688` se indica solo si necesita pagar por número o si el QR no carga).
-- **Cinco muestras ilustradas del libro (435 págs., con pausas de 5 s entre imágenes e interrupción inmediata al cambiar de tema):**
+- **Cinco muestras ilustradas del libro (435 págs., ritmo ágil de 3 a 5 s al responder y pausas de 3 s entre imágenes con interrupción inmediata al cambiar de tema):**
   1. Pág. 18 — `Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg`
   2. Pág. 28 — `Muestra_Capi_p028_Pronombres.jpg`
   3. Pág. 41 — `Muestra_Capi_p041_Sustantivos_Contables.jpg`

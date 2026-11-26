@@ -310,8 +310,8 @@ export class WhatsAppManager extends EventEmitter {
     if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.initialDelayMs)) {
       return Math.max(0, this.testTimingOverrides.initialDelayMs);
     }
-    const minMs = Math.max(5000, Math.min(10000, Number(config.replyDelayMinMs) || 5000));
-    const maxMs = Math.max(minMs, Math.min(10000, Number(config.replyDelayMaxMs) || 10000));
+    const minMs = Math.max(3000, Math.min(10000, Number(config.replyDelayMinMs) || 3000));
+    const maxMs = Math.max(minMs, Math.min(10000, Number(config.replyDelayMaxMs) || 5000));
     return randomBetweenMs(minMs, maxMs);
   }
 
@@ -319,15 +319,15 @@ export class WhatsAppManager extends EventEmitter {
     if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.mediaIntervalMs)) {
       return Math.max(0, this.testTimingOverrides.mediaIntervalMs);
     }
-    const val = Number(requestedMs) || Number(config.mediaSequenceIntervalMs) || 5000;
-    return Math.max(5000, val);
+    const val = Number(requestedMs) || Number(config.mediaSequenceIntervalMs) || 3000;
+    return Math.max(3000, val);
   }
 
   computeAfterMediaPauseMs() {
     if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.afterMediaPauseMs)) {
       return Math.max(0, this.testTimingOverrides.afterMediaPauseMs);
     }
-    return 1500;
+    return 1200;
   }
 
   abortActiveSequence(chatKeyJid, reason = 'topic_change') {
@@ -973,7 +973,7 @@ export class WhatsAppManager extends EventEmitter {
       scheduledDelayMs: 0
     };
 
-    // Variable natural human pacing: 5 to 10 seconds before first reply, non-blocking
+    // Variable natural human pacing: 3 to 5 seconds before first reply, non-blocking
     const debounceMs = this.computeInitialReplyDelayMs(config);
     entry.scheduledDelayMs = debounceMs;
 
@@ -983,7 +983,7 @@ export class WhatsAppManager extends EventEmitter {
         this.sock.sendPresenceUpdate('composing', entry.remoteJid).catch(() => {});
       }
       this.emit('typing', { jid: chatKeyJid, isTyping: true });
-    }, Math.min(2000, Math.floor(debounceMs * 0.35)));
+    }, Math.min(1200, Math.floor(debounceMs * 0.3)));
 
     entry.timer = setTimeout(() => {
       this.incomingBuffers.delete(chatKeyJid);
@@ -1391,7 +1391,7 @@ export class WhatsAppManager extends EventEmitter {
             mediaFile: muestraRule.mediaFiles?.[0] || muestraRule.mediaFile,
             mediaId: muestraRule.mediaId || '',
             afterMediaText: closing,
-            mediaIntervalMs: muestraRule.mediaIntervalMs || 5000,
+            mediaIntervalMs: muestraRule.mediaIntervalMs || 3000,
             onSequenceCompleted: () => {
               updateChatCrm(chat.jid, { lastSamplesSentAt: Date.now(), priceSharedAt: Date.now() });
               this.emit('chats-updated');
@@ -1581,7 +1581,7 @@ export class WhatsAppManager extends EventEmitter {
             mediaFiles: allowedFiles,
             mediaId: kwMatch.mediaId || '',
             afterMediaText: finalAfterMedia,
-            mediaIntervalMs: kwMatch.mediaIntervalMs || 5000,
+            mediaIntervalMs: kwMatch.mediaIntervalMs || 3000,
             onSequenceCompleted:
               rule.id === 'kw_muestra'
                 ? () => {
@@ -1997,7 +1997,7 @@ export class WhatsAppManager extends EventEmitter {
         const aiEpoch = this.chatTurnEpoch.get(chatKeyJid) || 0;
         const aiSeqState = { epoch: aiEpoch, aborted: false, cancelSleep: null };
         this.activeSequences.set(chatKeyJid, aiSeqState);
-        const aiMediaInterval = this.computeMediaIntervalMs(freshConfig, 5000);
+        const aiMediaInterval = this.computeMediaIntervalMs(freshConfig, 3000);
         try {
           for (let j = 1; j < resolvedList.length; j++) {
             if (aiSeqState.aborted || aiEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0)) break;

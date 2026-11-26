@@ -131,10 +131,10 @@
   ],
   "temperature": 0.25,
   "maxHistoryMessages": 16,
-  "replyDelayMs": 7000,
-  "replyDelayMinMs": 5000,
-  "replyDelayMaxMs": 10000,
-  "mediaSequenceIntervalMs": 5000,
+  "replyDelayMs": 4000,
+  "replyDelayMinMs": 3000,
+  "replyDelayMaxMs": 5000,
+  "mediaSequenceIntervalMs": 3000,
   "replyInGroups": false,
   "pauseOnHumanReply": true,
   "businessName": "Aula Prime",
@@ -481,7 +481,7 @@
           "Aula_Prime_QR_Yape.png"
         ],
         "afterMediaText": "",
-        "mediaIntervalMs": 5000,
+        "mediaIntervalMs": 3000,
         "response": "¡Claro! 😊 Te paso el *QR de Yape*. El total por el libro y las 200 tarjetas es *S/10*.\n\nRevisa el importe en Yape y, después de pagar, envíame tu comprobante por aquí. Te mando el material una vez confirmado el abono. 📩",
         "menuOptions": [],
         "enabled": true
@@ -510,7 +510,7 @@
           "Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg"
         ],
         "afterMediaText": "",
-        "mediaIntervalMs": 5000,
+        "mediaIntervalMs": 3000,
         "response": "📘 Aquí puedes conocer al *Profesor Capi* (pág. 18 del libro). ¿Quieres ver las cinco páginas de muestra por dentro o tienes alguna duda sobre lo que incluye? 😊",
         "menuOptions": [],
         "enabled": true
@@ -540,7 +540,7 @@
           "Muestra_Capi_p028_Pronombres.jpg"
         ],
         "afterMediaText": "",
-        "mediaIntervalMs": 5000,
+        "mediaIntervalMs": 3000,
         "response": "📘 Aquí tienes la *pág. 28* sobre *pronombres demostrativos* (*this, that, these, those*) con ilustraciones y ejemplos. ¿Quieres ver las demás páginas de muestra o te paso el QR de Yape (*S/10* con las 200 tarjetas)? 😊",
         "menuOptions": [],
         "enabled": true
@@ -569,7 +569,7 @@
           "Muestra_Capi_p041_Sustantivos_Contables.jpg"
         ],
         "afterMediaText": "",
-        "mediaIntervalMs": 5000,
+        "mediaIntervalMs": 3000,
         "response": "📘 Aquí tienes la *pág. 41* sobre *sustantivos contables en contexto*, con ejemplos ilustrados de comida, objetos y personas. ¿Quieres ver más páginas del libro o te paso el QR de Yape (*S/10* en total)? 😊",
         "menuOptions": [],
         "enabled": true
@@ -598,7 +598,7 @@
           "Muestra_Capi_p048_Articulos.jpg"
         ],
         "afterMediaText": "",
-        "mediaIntervalMs": 5000,
+        "mediaIntervalMs": 3000,
         "response": "📘 Aquí tienes la *pág. 48* sobre los *artículos a, an y the*, explicados de forma visual con ejemplos cotidianos. ¿Quieres ver las demás páginas de muestra o te paso el QR de Yape (*S/10* con las 200 tarjetas)? 😊",
         "menuOptions": [],
         "enabled": true
@@ -626,14 +626,14 @@
           "Muestra_Capi_p059_Adjetivos.jpg"
         ],
         "afterMediaText": "",
-        "mediaIntervalMs": 5000,
+        "mediaIntervalMs": 3000,
         "response": "📘 Aquí tienes la *pág. 59* con *ejemplos ilustrados de adjetivos*. ¿Quieres ver las demás páginas de muestra o te paso el QR de Yape (*S/10* con las 200 tarjetas)? 😊",
         "menuOptions": [],
         "enabled": true
       },
       {
         "id": "kw_muestra",
-        "name": "5 Muestras ilustradas del libro (p18, p28, p41, p48 y p59 con pausas de 5s + cierre QR)",
+        "name": "5 Muestras ilustradas del libro (p18, p28, p41, p48 y p59 con pausas de 3s + cierre QR)",
         "keywords": [
           "muestra",
           "quiero ver por dentro",
@@ -673,7 +673,7 @@
           "Muestra_Capi_p059_Adjetivos.jpg"
         ],
         "afterMediaText": "Con la guía puedes empezar a formar frases sencillas y luego practicar inglés para situaciones como pedir comida o tomar un taxi. 📘\n\nEl PDF y las *200 tarjetas de frases de regalo* cuestan *S/10 en total*.\n\n¿Te paso el QR de Yape para comprarlo o te quedó alguna duda sobre lo que incluye? 😊",
-        "mediaIntervalMs": 5000,
+        "mediaIntervalMs": 3000,
         "response": "📘 Aquí puedes ver cómo se explican los temas en el libro, con ilustraciones y ejemplos. Te comparto cinco páginas.",
         "menuOptions": [],
         "enabled": true

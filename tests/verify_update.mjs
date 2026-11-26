@@ -129,7 +129,8 @@ try {
   {
     const { wa, sent } = createMockWhatsApp();
     const samples = Array.from({ length: 30 }, () => wa.computeInitialReplyDelayMs(config));
-    assert.ok(samples.every((ms) => ms >= 5000 && ms <= 10000), 'Todas las pausas deben estar entre 5000 y 10000 ms');
+    assert.ok(samples.every((ms) => ms >= 3000 && ms <= 5000), 'Todas las pausas deben estar entre 3000 y 5000 ms');
+    assert.equal(wa.computeMediaIntervalMs(config, 3000), 3000, 'La pausa entre imágenes debe ser de 3000 ms');
 
     // 1A: Brand new customer from Meta ad -> single greeting, NO price, NO Yape, NO CAPI_VENTAS image
     const jidNew = '51900000011@s.whatsapp.net';
