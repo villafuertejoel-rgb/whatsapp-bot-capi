@@ -10,6 +10,8 @@ export const MAPAS_PROMO_MEDIA_FILE = 'Profesor_Capi_Mapas_Promo_Compradores.png
 export const MAPAS_PROMO_MEDIA_ID = 'CAPI_MAPAS_OFERTA';
 export const MAPAS_SAMPLE_MEDIA_FILE = 'Muestra_Mapas_p110_Preposiciones.jpg';
 export const MAPAS_SAMPLE_MEDIA_ID = 'Muestra_Mapas_p110_Preposiciones';
+export const YAPE_QR_MEDIA_FILE = 'Aula_Prime_QR_Yape.png';
+export const YAPE_QR_MEDIA_ID = 'Aula_Prime_QR_Yape';
 
 export const MAPAS_PROMO_VALIDITY_MS = 5 * 3600 * 1000;
 export const MAPAS_OFFER_DELAY_MIN_MS = 5 * 60 * 1000;
@@ -171,6 +173,19 @@ export const FIXED_RECEIPT_MESSAGES = {
   DOS_ORDENES: '¿A qué pedido corresponde esta captura? Puedes indicarme el producto o el código del pedido.'
 };
 
+export const FIXED_BOOK_PAYMENT_MESSAGES = {
+  QR: [
+    '¡Claro! 😊 Te paso el *QR de Yape*. El total por el libro y las 200 tarjetas es *S/10*.',
+    '',
+    'Revisa el importe en Yape y, después de pagar, envíame tu comprobante por aquí. Te mando el material una vez confirmado el abono. 📩'
+  ].join('\n'),
+  NUMBER_FALLBACK: [
+    '¡Claro! 😊 Si prefieres pagar por número, puedes yapear *S/10* al *934 468 688* y enviarme tu comprobante por aquí. Te mando el material una vez confirmado el abono. 📩'
+  ].join('\n'),
+  TWO_OPEN_ORDERS_CONFIRM:
+    'Veo que tienes dos pedidos posibles (*Apuntes del Profesor Capi · S/10* y *Mapas Mentales · S/6*). ¿Cuál deseas pagar ahora para pasarte el QR con el importe correcto? 😊'
+};
+
 export const FIXED_MAPAS_MESSAGES = {
   NOT_ELIGIBLE:
     '📚 Los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro? 😊',
@@ -183,33 +198,34 @@ export const FIXED_MAPAS_MESSAGES = {
   PAYMENT_YAPE: [
     '🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.',
     '',
-    '📲 Yapea al *934 468 688* y envíame tu comprobante por aquí. Cuando validemos el abono, recibirás el PDF. 📩'
+    'Te paso el *QR de Yape*. Revisa el importe en Yape y, después de pagar, envíame tu comprobante por aquí. Cuando validemos el abono, recibirás el PDF. 📩'
+  ].join('\n'),
+  PAYMENT_YAPE_NUMBER: [
+    '🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.',
+    '',
+    '📲 Si prefieres pagar por número, yapea al *934 468 688* y envíame tu comprobante por aquí. Cuando validemos el abono, recibirás el PDF. 📩'
   ].join('\n'),
   AMBIGUOUS_CONFIRM:
-    '😊 Para confirmar antes de abrir tu pedido: ¿quieres ver una muestra (*MUESTRA DE MAPAS*) o prefieres los datos de pago para comprarlos por *S/6*?',
+    '😊 Para confirmar antes de abrir tu pedido: ¿quieres ver una muestra de los mapas o prefieres que te pase el QR de Yape para comprarlos por *S/6*?',
   DECLINE: '😊 ¡Gracias por tu compra del libro! Si necesitas ayuda para acceder a tus archivos, escríbeme por aquí.'
 };
 
 export function buildMapasOfferMessage(expiresAt = 0, referenceTs = Date.now()) {
   const hasRealExpiry = Number.isFinite(Number(expiresAt)) && Number(expiresAt) > 0;
   const lines = [
-    '🎉 *¡Tienes una promoción exclusiva por tu compra del Profesor Capi!*',
+    '🎉 ¡Por tu compra del libro tienes acceso a una promoción del Profesor Capi!',
     '',
-    '🧠📚 Llévate los *Mapas Mentales de Inglés Visual* por *S/6*. Antes S/12.',
-    '',
-    'Son *301 páginas en PDF* para repasar gramática, tiempos verbales y vocabulario con esquemas y ejemplos. ✨'
+    '🧠 Los *Mapas Mentales de Inglés Visual* te ayudan a repasar gramática, tiempos verbales y vocabulario con esquemas y ejemplos. Son 301 páginas en PDF por *S/6*. Antes S/12.'
   ];
   if (hasRealExpiry) {
     lines.push(
       '',
-      '⏳ *Tu promoción dura 5 horas desde este mensaje.*',
-      `Vence el *${formatPeruDateTime(expiresAt, referenceTs)}*.`
+      `⏳ Tu promoción dura *5 horas* y vence el *${formatPeruDateTime(expiresAt, referenceTs)}*.`
     );
   }
   lines.push(
     '',
-    '👀 ¿Quieres ver una muestra? Escribe *MUESTRA DE MAPAS*.',
-    '🙌 Si te interesan, responde a este mensaje y te paso los datos de pago.'
+    '¿Quieres ver una muestra o te paso los datos para comprar los mapas? 😊'
   );
   return lines.join('\n');
 }

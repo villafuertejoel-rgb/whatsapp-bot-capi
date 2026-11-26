@@ -4,13 +4,12 @@ import QRCode from 'qrcode';
 export const GEMINI_NATIVE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 const KNOWN_FAST_GEMINI_FALLBACKS = [
-  'gemini-3.1-flash-lite',
   'gemini-3-flash-preview',
-  'gemini-flash-lite-latest',
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3.1-flash-lite-preview',
   'gemini-3.8-flash',
-  'gemini-3.7-flash',
-  'gemini-3.6-flash',
   'gemini-3.5-flash',
   'gemini-flash-latest'
 ];
@@ -36,12 +35,13 @@ export function resolveAiSettings(config = {}) {
 
   const baseUrl = String(config.openaiBaseUrl || '').trim();
   let model = String(config.openaiModel || '').trim().replace(/^models\//, '');
+  const fallbackModel = String(config.fallbackModel || 'gemini-flash-lite-latest').trim().replace(/^models\//, '');
 
   if (!model) {
-    model = provider === 'gemini' ? 'gemini-3.1-flash-lite' : 'gpt-4o-mini';
+    model = provider === 'gemini' ? 'gemini-3-flash-preview' : 'gpt-4o-mini';
   }
 
-  return { provider, apiKey: rawKey, model, baseUrl };
+  return { provider, apiKey: rawKey, model, fallbackModel, baseUrl };
 }
 
 function createOpenAIClient(apiKey, baseUrl = '') {
@@ -56,15 +56,22 @@ function createOpenAIClient(apiKey, baseUrl = '') {
 
 function scoreGeminiModel(id = '') {
   const l = id.toLowerCase();
-  if (l === 'gemini-3.1-flash-lite') return 100;
-  if (l === 'gemini-3-flash-preview') return 99;
-  if (l === 'gemini-flash-lite-latest') return 97;
-  if (l === 'gemini-3.5-flash-lite') return 96;
-  if (l.includes('flash-lite')) return 94;
-  if (l.includes('flash') && !l.includes('omni')) return 92;
-  if (l.includes('pro') && !l.includes('image') && !l.includes('vision')) return 72;
+  // Prioritize newest high-precision full Flash models over Flash-Lite when operational
+  if (l === 'gemini-3.8-flash') return 100;
+  if (l === 'gemini-3.7-flash') return 99;
+  if (l === 'gemini-3.6-flash') return 98;
+  if (l === 'gemini-3.5-flash') return 97;
+  if (l === 'gemini-3-flash-preview') return 96;
+  if (l === 'gemini-flash-latest') return 95;
+  if (l === 'gemini-3.5-flash-lite') return 93;
+  if (l === 'gemini-3.1-flash-lite') return 92;
+  if (l === 'gemini-flash-lite-latest') return 91;
+  if (l === 'gemini-3.1-flash-lite-preview') return 90;
+  if (l.includes('flash') && !l.includes('lite') && !l.includes('omni')) return 88;
+  if (l.includes('flash-lite')) return 85;
+  if (l.includes('gemini-4')) return 82;
+  if (l.includes('pro') && !l.includes('image') && !l.includes('vision')) return 78;
   if (l.includes('gemma')) return 60;
-  if (l.includes('gemini-4')) return 55;
   if (l.includes('omni')) return 50;
   return 25;
 }
@@ -149,6 +156,7 @@ function supportsMinimalThinking(modelId = '') {
   const l = String(modelId || '').toLowerCase();
   return (
     l.startsWith('gemini-3') ||
+    l.startsWith('gemini-4') ||
     l === 'gemini-flash-latest' ||
     l === 'gemini-flash-lite-latest'
   );
@@ -323,7 +331,7 @@ async function callOpenAIChat({
   return reply;
 }
 
-function buildGeminiCandidateChain(primaryModel, detectedModels = []) {
+function buildGeminiCandidateChain(primaryModel, detectedModels = [], fallbackModel = 'gemini-flash-lite-latest') {
   const ordered = [];
   const push = (id) => {
     const clean = String(id || '').replace(/^models\//, '').trim();
@@ -336,13 +344,16 @@ function buildGeminiCandidateChain(primaryModel, detectedModels = []) {
   );
   const verifiedIds = detectedList
     .filter((m) => m.health === 'verified')
-    .sort((a, b) => (a.latencyMs || 99999) - (b.latencyMs || 99999))
+    .sort((a, b) => scoreGeminiModel(b.id) - scoreGeminiModel(a.id) || (a.latencyMs || 99999) - (b.latencyMs || 99999))
     .map((m) => m.id);
 
   if (primaryModel && !deprecatedIds.has(primaryModel)) {
     push(primaryModel);
   }
   for (const id of verifiedIds) push(id);
+  if (fallbackModel && !deprecatedIds.has(fallbackModel)) {
+    push(fallbackModel);
+  }
 
   // Add known fast Gemini 3.x fallbacks that are not known deprecated/quota-exhausted
   const knownIdsInAccount = detectedList.length ? new Set(detectedList.map((m) => m.id)) : null;
@@ -353,7 +364,7 @@ function buildGeminiCandidateChain(primaryModel, detectedModels = []) {
   }
 
   if (ordered.length === 0 && primaryModel) push(primaryModel);
-  return ordered.slice(0, 5);
+  return ordered.slice(0, 6);
 }
 
 export async function invokeModelWithMeta({
@@ -365,7 +376,7 @@ export async function invokeModelWithMeta({
   jsonMode = false,
   allowFailover = null
 }) {
-  const { provider, apiKey, model, baseUrl } = resolveAiSettings(config);
+  const { provider, apiKey, model, fallbackModel, baseUrl } = resolveAiSettings(config);
   if (!apiKey) {
     throw new Error(
       provider === 'gemini'
@@ -374,11 +385,11 @@ export async function invokeModelWithMeta({
     );
   }
 
-  const temp = temperature ?? (Number.isFinite(Number(config.temperature)) ? Number(config.temperature) : 0.35);
+  const temp = temperature ?? (Number.isFinite(Number(config.temperature)) ? Number(config.temperature) : 0.25);
   const useFailover = allowFailover !== null ? allowFailover : config.autoFailover !== false;
 
   if (provider === 'gemini' && (!baseUrl || baseUrl.includes('generativelanguage.googleapis.com'))) {
-    const candidates = useFailover ? buildGeminiCandidateChain(model, config.detectedModels) : [model];
+    const candidates = useFailover ? buildGeminiCandidateChain(model, config.detectedModels, fallbackModel) : [model];
     let lastError = null;
     const tStart = Date.now();
 
@@ -550,7 +561,7 @@ export async function listAvailableModels({ apiKey, provider = 'gemini', baseUrl
         });
       }
 
-      // Filter out 404 deprecated models and prioritize live-verified fastest models
+      // Filter out 404 deprecated models and prioritize highest-precision live-verified models (with healthy latency)
       const healthRank = { verified: 4, untested: 2, busy: 1, timeout: 1, quota: 0, error: 0, deprecated: -1 };
       models = models
         .filter((m) => m.health !== 'deprecated')
@@ -558,6 +569,11 @@ export async function listAvailableModels({ apiKey, provider = 'gemini', baseUrl
           const hr = (healthRank[b.health] ?? 0) - (healthRank[a.health] ?? 0);
           if (hr !== 0) return hr;
           if (a.health === 'verified' && b.health === 'verified') {
+            const aFastEnough = (a.latencyMs || 0) <= 6000;
+            const bFastEnough = (b.latencyMs || 0) <= 6000;
+            if (aFastEnough !== bFastEnough) return aFastEnough ? -1 : 1;
+            const sd = b._score - a._score;
+            if (sd !== 0) return sd;
             return (a.latencyMs || 99999) - (b.latencyMs || 99999);
           }
           return b._score - a._score;
@@ -748,7 +764,8 @@ function buildTrainingSection(config) {
 }
 
 export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts = {}) {
-  const now = new Date().toLocaleString('es-ES', {
+  const now = new Date().toLocaleString('es-PE', {
+    timeZone: 'America/Lima',
     weekday: 'long',
     year: 'numeric',
     month: 'long',
@@ -759,14 +776,14 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
 
   const pb = config.salesPlaybook || {};
   const styleMap = {
-    consultivo: 'Asesor consultivo y cercano: entiende primero qué busca el cliente con 1 pregunta clara, recomienda la opción exacta del catálogo y guía con naturalidad al cierre.',
-    directo: 'Ejecutivo enfocado en conversión: responde directo al grano con precio, beneficio clave, oferta activa si corresponde y llamado a la acción inmediato.',
+    consultivo: 'Asesor consultivo y cercano de Aula Prime: sigue el recorrido saludo con contexto → una pregunta útil cuando haga falta → beneficio concreto con ejemplo cotidiano → muestra si la pide → cierre claro (QR de Yape o resolver duda).',
+    directo: 'Ejecutivo enfocado en conversión: responde directo al grano con beneficio concreto, precio cuando corresponda y siguiente paso simple.',
     soporte: 'Asesor informativo y resolutivo: aclara dudas con precisión, brinda confianza y presenta opciones sin presionar.'
   };
 
   const sections = [
-    `Identidad: Eres "${config.assistantName || 'Asesor Comercial'}" de "${config.businessName || 'Mi Negocio'}".`,
-    `Fecha y hora actual: ${now}.`,
+    `Identidad: Hablas como "${config.businessName || 'Aula Prime'}" (chat automatizado de Aula Prime en Perú). Evita nombres de personas inventados, imitar otras marcas o presentarte como humano. Si preguntan quién responde, di exactamente: "Soy el chat automatizado de Aula Prime. Si prefieres, puedo ayudarte a dejar tu consulta para el equipo."`,
+    `Fecha y hora actual (Perú · America/Lima): ${now}.`,
     `Estilo comercial: ${styleMap[pb.salesStyle] || styleMap.consultivo}`,
     ''
   ];
@@ -832,9 +849,11 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
       ? [
           `- Recursos de imagen permitidos en este chat: ${mediaList.map((m) => m.id).join(', ')}.`,
           `- Puedes devolver "sendImages": ["ID1", "ID2"] (o "sendImage":"ID1") para adjuntar imágenes reales del catálogo permitido.`,
-          `- Si piden ver muestras o el interior del libro ("MUESTRA", "quiero ver por dentro"): usa las 5 páginas en orden ["Muestra_Capi_p018_Conoce_al_Profesor_Capi","Muestra_Capi_p028_Pronombres","Muestra_Capi_p041_Sustantivos_Contables","Muestra_Capi_p048_Articulos","Muestra_Capi_p059_Adjetivos"]. Si preguntan un tema concreto, envía primero la muestra correspondiente: quién es Capi ["Muestra_Capi_p018_Conoce_al_Profesor_Capi"], pronombres demostrativos ["Muestra_Capi_p028_Pronombres"], sustantivos contables ["Muestra_Capi_p041_Sustantivos_Contables"], artículos a/an/the o principiantes ["Muestra_Capi_p048_Articulos"], adjetivos ["Muestra_Capi_p059_Adjetivos"].`,
-          `- Estado de la ficha visual CAPI_VENTAS en este chat: ${runtimeOpts.alreadySentCard ? 'YA FUE ENVIADA anteriormente (NO pongas CAPI_VENTAS salvo que pida volver a ver la ficha/imagen).' : 'AÚN NO SE HA ENVIADO. Si es el primer saludo o primera duda de interés sobre el libro, incluye "CAPI_VENTAS" en sendImages.'}`,
-          `- Estado de la promoción privada de Mapas Mentales: ${mapasEligible ? (runtimeOpts.mapasExpired ? 'PROMOCIÓN VENCIDA (ya pasaron las 5 horas). NO ofrezcas S/6 ni cotices otro precio. Responde exactamente: "⏳ La promoción de los mapas ya terminó. Si hiciste el pago mientras estaba activa, envíame tu comprobante y revisaremos la hora del abono. 😊".' : `COMPRADOR VERIFICADO Y LIBRO ENTREGADO (sin problemas de acceso pendientes)${runtimeOpts.mapasExpiresLabel ? ` · Promoción activa hasta el ${runtimeOpts.mapasExpiresLabel}` : ''}. Los Mapas Mentales de Inglés Visual (PDF de 301 páginas) se ofrecen por separado a S/6 (antes S/12). Si pide muestra de mapas ("MUESTRA DE MAPAS"), adjunta ["Muestra_Mapas_p110_Preposiciones"] y responde: "👀 ¡Aquí tienes una página real de los *Mapas Mentales de Inglés*! Este ejemplo muestra cuándo usar *in*, *on* y *at* para hablar del tiempo. 🧠📖". Si confirma claramente que quiere comprar, responde exactamente: "🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.\n\n📲 Yapea al *934 468 688* y envíame tu comprobante por aquí. Cuando validemos el abono, recibirás el PDF. 📩" y marca "orderIntent":"MAPAS_CAPI". Si la respuesta es ambigua, confirma primero qué desea antes de abrir pedido. NUNCA envíes enlaces de Drive; la entrega la hace el servidor solo tras confirmar el pago.`) : 'NO ELEGIBLE (aún no compró y recibió el libro o tiene un problema de acceso pendiente). NUNCA menciones el precio de S/6 ni S/12 ni adjuntes imágenes de Mapas (Profesor_Capi_Mapas_Promo_Compradores, CAPI_MAPAS_OFERTA ni Muestra_Mapas_p110_Preposiciones). Si pregunta por mapas, responde exactamente: "📚 Los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro? 😊". Si dice que compró el libro con otro número, pide al equipo de Aula Prime que revise su compra antes de mostrarle la promoción y marca needsHuman=true.'}`,
+          `- Si piden ver muestras o el interior del libro ("MUESTRA", "ver unas páginas", "quiero ver por dentro"): usa las 5 páginas en orden ["Muestra_Capi_p018_Conoce_al_Profesor_Capi","Muestra_Capi_p028_Pronombres","Muestra_Capi_p041_Sustantivos_Contables","Muestra_Capi_p048_Articulos","Muestra_Capi_p059_Adjetivos"]. Si preguntan un tema concreto, envía primero la página relevante: quién es Capi ["Muestra_Capi_p018_Conoce_al_Profesor_Capi"], pronombres demostrativos ["Muestra_Capi_p028_Pronombres"], sustantivos contables ["Muestra_Capi_p041_Sustantivos_Contables"], artículos a/an/the ["Muestra_Capi_p048_Articulos"], adjetivos ["Muestra_Capi_p059_Adjetivos"].`,
+          `- QR de Yape ("Aula_Prime_QR_Yape"): si el cliente quiere comprar el libro o pide el QR / cómo pagar, adjunta ["Aula_Prime_QR_Yape"] y usa el texto del QR (total *S/10*, revisar importe y enviar comprobante por aquí; NUNCA incluyas el nombre del destinatario). Menciona el número *934 468 688* solo si necesita pagar por número o si el QR no carga.`,
+          `- Ficha visual "CAPI_VENTAS": tiene el precio impreso. NO la adjuntes en el saludo inicial; envíala solo si el cliente pide ver la ficha/imagen de la oferta o después de haber explicado cómo le ayuda el material${runtimeOpts.alreadySentCard ? ' (YA FUE ENVIADA anteriormente).' : '.'}`,
+          `- Continuidad del saludo: ${runtimeOpts.alreadyGreeted ? 'YA SE SALUDÓ en esta conversación. NO repitas "¡Hola!" al inicio; continúa directo desde el contexto.' : 'Si el cliente ya dijo su objetivo o duda, responde directo con beneficio concreto sin un saludo largo.'}`,
+          `- Estado de la promoción privada de Mapas Mentales: ${mapasEligible ? (runtimeOpts.mapasExpired ? 'PROMOCIÓN VENCIDA (ya pasaron las 5 horas). NO ofrezcas S/6 ni cotices otro precio. Responde exactamente: "⏳ La promoción de los mapas ya terminó. Si hiciste el pago mientras estaba activa, envíame tu comprobante y revisaremos la hora del abono. 😊".' : `COMPRADOR VERIFICADO Y LIBRO ENTREGADO (sin problemas de acceso pendientes)${runtimeOpts.mapasExpiresLabel ? ` · Promoción activa hasta el ${runtimeOpts.mapasExpiresLabel}` : ''}. Los Mapas Mentales de Inglés Visual (PDF de 301 páginas) se ofrecen por separado a S/6 (antes S/12). Si pide muestra de mapas, adjunta ["Muestra_Mapas_p110_Preposiciones"] y responde: "👀 ¡Aquí tienes una página real de los *Mapas Mentales de Inglés*! Este ejemplo muestra cuándo usar *in*, *on* y *at* para hablar del tiempo. 🧠📖". Si confirma claramente que quiere comprar, adjunta ["Aula_Prime_QR_Yape"], responde con el importe *S/6* y marca "orderIntent":"MAPAS_CAPI". Si la respuesta es ambigua, confirma primero qué desea antes de abrir pedido. NUNCA envíes enlaces de Drive; la entrega la hace el servidor solo tras confirmar el pago.`) : 'NO ELEGIBLE (aún no compró y recibió el libro o tiene un problema de acceso pendiente). NUNCA menciones el precio de S/6 ni S/12 ni adjuntes imágenes de Mapas (Profesor_Capi_Mapas_Promo_Compradores, CAPI_MAPAS_OFERTA ni Muestra_Mapas_p110_Preposiciones). Si pregunta por mapas, responde exactamente: "📚 Los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro? 😊". Si dice que compró el libro con otro número, pide al equipo de Aula Prime que revise su compra antes de mostrarle la promoción y marca needsHuman=true.'}`,
           '- ATENCIÓN: Si el cliente escribe en texto "imagen", "foto" o "ficha" SIN adjuntar un archivo real ([Imagen enviada]), quiere VER la imagen de la oferta ("CAPI_VENTAS"), NUNCA asumas que envió un comprobante.'
         ]
       : [];
@@ -843,11 +862,13 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
       '',
       '=== CLASIFICACIÓN CRM Y ACCIONES INTERNAS (OBLIGATORIO EN LA ÚLTIMA LÍNEA) ===',
       'En la ÚLTIMA línea exacta de tu respuesta, agrega este bloque técnico (el cliente NO lo verá):',
-      '[[CRM:{"stage":"new|interested|quoted|won|lost","intentScore":0,"interest":"producto breve","objection":"objeción si existe","hot":false,"needsHuman":false,"sendImage":"","sendImages":[],"orderIntent":""}]]',
+      '[[CRM:{"stage":"new|interested|quoted|won|lost","intentScore":0,"interest":"producto breve","objection":"objeción si existe","customerGoal":"","followUpOptOut":false,"hot":false,"needsHuman":false,"sendImage":"","sendImages":[],"orderIntent":""}]]',
       '- intentScore va de 0 a 100 según probabilidad real de compra.',
-      '- stage="interested" si consulta o muestra interés; "quoted" si ya recibió precios/oferta; "won" si ya está confirmado.',
+      '- stage="interested" si consulta o muestra interés; "quoted" si ya recibió precios/QR; "won" si ya está confirmado.',
+      '- customerGoal: breve si el cliente indicó su meta ("cero", "armar_oraciones", "viajar", "trabajo", "a1_a2", "b1", o vacío).',
+      '- followUpOptOut=true SOLO si el cliente pidió no recibir más mensajes o declinó definitivamente.',
       '- needsHuman=true solo si pide asesor humano, tiene un reclamo/problema de acceso, o envió comprobante.',
-      '- orderIntent="LIBRO_CAPI" si dice que va a pagar el libro, o "MAPAS_CAPI" solo si es comprador verificado y confirma que desea comprar los mapas.',
+      '- orderIntent="LIBRO_CAPI" si pide el QR o dice que va a pagar el libro, o "MAPAS_CAPI" solo si es comprador verificado y confirma que desea comprar los mapas.',
       ...mediaPromptLines
     );
   }
@@ -877,6 +898,8 @@ export function extractCrmMeta(rawReply = '') {
           isSuspectBuyer: score >= 45 || parsed.stage === 'interested' || parsed.stage === 'quoted',
           interest: typeof parsed.interest === 'string' ? parsed.interest.trim().slice(0, 90) : '',
           objection: typeof parsed.objection === 'string' ? parsed.objection.trim().slice(0, 120) : '',
+          customerGoal: typeof parsed.customerGoal === 'string' ? parsed.customerGoal.trim().slice(0, 60) : '',
+          followUpOptOut: Boolean(parsed.followUpOptOut),
           hot: Boolean(parsed.hot) || score >= 75,
           needsHuman: Boolean(parsed.needsHuman),
           sendImage: sendImages[0] || '',
@@ -928,11 +951,12 @@ export async function generateAIReply({
   keywordGuide = '',
   availableMedia = [],
   alreadySentCard = false,
+  alreadyGreeted = false,
   mapasEligible = false,
   mapasExpired = false,
   mapasExpiresLabel = ''
 }) {
-  const maxHistory = Math.max(4, Number(config.maxHistoryMessages) || 14);
+  const maxHistory = Math.max(4, Number(config.maxHistoryMessages) || 16);
   const turns = [];
 
   const recentHistory = history.slice(-maxHistory);
@@ -962,6 +986,7 @@ export async function generateAIReply({
       keywordGuide,
       availableMedia,
       alreadySentCard,
+      alreadyGreeted,
       mapasEligible,
       mapasExpired,
       mapasExpiresLabel
@@ -1580,9 +1605,10 @@ export async function analyzeReceiptImageWithGemini({ config, imageBuffer, mimeT
   const candidates = [
     ...new Set([
       model,
-      'gemini-flash-lite-latest',
-      'gemini-3.5-flash-lite',
       'gemini-3-flash-preview',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemini-flash-lite-latest',
       'gemini-3.1-flash-lite-preview'
     ].filter(Boolean))
   ];
@@ -1594,7 +1620,7 @@ export async function analyzeReceiptImageWithGemini({ config, imageBuffer, mimeT
     try {
       const cleanModel = String(candidateModel).replace(/^models\//, '').trim();
       const url = `${GEMINI_NATIVE_BASE}/models/${encodeURIComponent(cleanModel)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-      const body = {
+      const makeVisionBody = (withThink) => ({
         systemInstruction: { parts: [{ text: systemPrompt }] },
         contents: [
           {
@@ -1607,24 +1633,36 @@ export async function analyzeReceiptImageWithGemini({ config, imageBuffer, mimeT
         ],
         generationConfig: {
           temperature: 0.05,
-          responseMimeType: 'application/json'
+          responseMimeType: 'application/json',
+          ...(withThink && supportsMinimalThinking(cleanModel) ? { thinkingConfig: { thinkingLevel: 'minimal' } } : {})
         }
-      };
+      });
 
-      const resp = await fetch(url, {
+      let resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: AbortSignal.timeout(20000),
-        body: JSON.stringify(body)
+        body: JSON.stringify(makeVisionBody(true))
       });
-      const data = await resp.json().catch(() => ({}));
+      let data = await resp.json().catch(() => ({}));
+      if (!resp.ok && resp.status === 400 && supportsMinimalThinking(cleanModel)) {
+        resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(20000),
+          body: JSON.stringify(makeVisionBody(false))
+        });
+        data = await resp.json().catch(() => ({}));
+      }
       if (!resp.ok) {
         const err = new Error(data?.error?.message || `HTTP ${resp.status}`);
         err.status = resp.status;
         throw err;
       }
 
-      const rawText = (data?.candidates?.[0]?.content?.parts || [])
+      const vParts = data?.candidates?.[0]?.content?.parts || [];
+      const visParts = vParts.filter((p) => !p.thought && typeof p.text === 'string');
+      const rawText = (visParts.length ? visParts : vParts)
         .map((p) => p.text || '')
         .join('')
         .trim();

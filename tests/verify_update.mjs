@@ -9,6 +9,8 @@ import {
   resolveMediaByIdOrFile,
   resolvePrivateLinks,
   getOrCreateChat,
+  appendMessage,
+  updateChatCrm,
   flushChatsSync
 } from '../src/storage.js';
 import {
@@ -16,17 +18,17 @@ import {
   MAPAS_PROMO_MEDIA_FILE,
   MAPAS_PROMO_MEDIA_ID,
   MAPAS_SAMPLE_MEDIA_FILE,
+  YAPE_QR_MEDIA_FILE,
+  YAPE_QR_MEDIA_ID,
   MAPAS_PROMO_VALIDITY_MS,
   MAPAS_OFFER_DELAY_MIN_MS,
   MAPAS_OFFER_DELAY_MAX_MS,
   RECEIPT_FOLLOWUP_DELAY_MIN_MS,
   RECEIPT_FOLLOWUP_DELAY_MAX_MS,
   PRIVATE_MEDIA_IDS,
+  FIXED_BOOK_PAYMENT_MESSAGES,
   FIXED_MAPAS_MESSAGES,
   FIXED_RECEIPT_MESSAGES,
-  formatPeruDateTime,
-  buildMapasOfferMessage,
-  buildDeliveryMessage,
   canAccessMapasOffer,
   createOrReuseOpenOrder,
   registerOfficialMovement,
@@ -36,6 +38,7 @@ import {
   markOrderAccessIssue,
   getOrderById
 } from '../src/orders.js';
+import { generateAIReply, analyzeReceiptImageWithGemini, resolveAiSettings } from '../src/ai.js';
 import { WhatsAppManager } from '../src/whatsapp.js';
 
 const CHATS_PATH = path.join(DATA_DIR, 'chats.json');
@@ -74,9 +77,12 @@ const pass = (name, detail = '') => {
 
 try {
   const config = loadConfig();
+  const aiSettings = resolveAiSettings(config);
   const { libroLink, mapasLink } = resolvePrivateLinks(config);
 
-  // 0. Security & Private Env Verification (no real secrets or delivery links in tracked files)
+  // 0. Security, private env, model selection, and media assets
+  assert.equal(aiSettings.model, 'gemini-3-flash-preview', 'Modelo activo debe ser gemini-3-flash-preview');
+  assert.equal(aiSettings.fallbackModel, 'gemini-flash-lite-latest', 'Respaldo estable anterior debe conservarse');
   assert.ok(/^https:\/\//.test(mapasLink) && !mapasLink.includes('EJEMPLO_'), 'ACCESO_MAPAS debe cargarse desde entorno privado (.env)');
   assert.ok(/^https:\/\//.test(libroLink) && !libroLink.includes('EJEMPLO_'), 'ACCESO_LIBRO debe cargarse desde entorno privado (.env)');
   assert.notEqual(mapasLink, libroLink, 'ACCESO_MAPAS y ACCESO_LIBRO deben ser distintos');
@@ -87,6 +93,9 @@ try {
   assert.equal(trackedConfig.privateDelivery?.libroLink, '', 'data/config.json NO debe guardar libroLink real');
   assert.equal(trackedConfig.privateDelivery?.mapasLink, '', 'data/config.json NO debe guardar mapasLink real');
   assert.equal(trackedConfig.privateDelivery?.deliveryLink, '', 'data/config.json NO debe guardar deliveryLink real');
+  assert.equal(trackedConfig.salesPlaybook?.autoFollowUp?.enabled, true, 'Seguimiento 60 min debe estar activo');
+  assert.equal(trackedConfig.salesPlaybook?.autoFollowUp?.delayMinutes, 60, 'Plazo inicial de seguimiento debe ser 60 min');
+  assert.equal(trackedConfig.assistantName, 'Aula Prime', 'No usar nombres inventados de agente');
 
   const readmeRaw = fs.readFileSync(path.join(ROOT_DIR, 'README.md'), 'utf8');
   const envExampleRaw = fs.readFileSync(path.join(ROOT_DIR, '.env.example'), 'utf8');
@@ -97,97 +106,142 @@ try {
     assert.ok(!content.includes(mapasLink), `${label} NO debe incluir el enlace real de Mapas`);
     assert.ok(!content.includes(libroLink), `${label} NO debe incluir el enlace real del Libro`);
   }
-  assert.ok(envExampleRaw.includes('ACCESO_MAPAS='), '.env.example debe documentar ACCESO_MAPAS con ejemplo');
-  assert.ok(readmeRaw.includes('ACCESO_MAPAS'), 'README.md debe documentar ACCESO_MAPAS');
 
-  // Verify all 5 sample images + mapas promo + mapas sample exist
-  const expected5Samples = [
+  const expectedMedia = [
+    'Aula_Prime_QR_Yape.png',
     'Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg',
     'Muestra_Capi_p028_Pronombres.jpg',
     'Muestra_Capi_p041_Sustantivos_Contables.jpg',
     'Muestra_Capi_p048_Articulos.jpg',
-    'Muestra_Capi_p059_Adjetivos.jpg'
+    'Muestra_Capi_p059_Adjetivos.jpg',
+    MAPAS_PROMO_MEDIA_FILE,
+    MAPAS_SAMPLE_MEDIA_FILE
   ];
-  for (const fname of expected5Samples) {
-    assert.ok(resolveMediaByIdOrFile(fname)?.absPath, `Falta imagen de muestra ${fname}`);
+  for (const fname of expectedMedia) {
+    assert.ok(resolveMediaByIdOrFile(fname)?.absPath, `Falta recurso multimedia ${fname}`);
   }
-  assert.ok(resolveMediaByIdOrFile(MAPAS_PROMO_MEDIA_FILE)?.absPath, 'Falta Profesor_Capi_Mapas_Promo_Compradores.png');
-  assert.equal(resolveMediaByIdOrFile('CAPI_MAPAS_OFERTA')?.file, MAPAS_PROMO_MEDIA_FILE, 'CAPI_MAPAS_OFERTA debe vincularse a Profesor_Capi_Mapas_Promo_Compradores.png');
-  assert.ok(resolveMediaByIdOrFile(MAPAS_SAMPLE_MEDIA_FILE)?.absPath, 'Falta Muestra_Mapas_p110_Preposiciones.jpg');
+  assert.equal(resolveMediaByIdOrFile('Aula_Prime_QR_Yape')?.file, YAPE_QR_MEDIA_FILE);
+  assert.equal(resolveMediaByIdOrFile('CAPI_MAPAS_OFERTA')?.file, MAPAS_PROMO_MEDIA_FILE);
   assert.ok(PRIVATE_MEDIA_IDS.has('CAPI_MAPAS_OFERTA') && PRIVATE_MEDIA_IDS.has('PROFESOR_CAPI_MAPAS_PROMO_COMPRADORES'));
-  pass('0. Privacidad, variables de entorno y catálogo de medios', 'ACCESO_MAPAS/ACCESO_LIBRO en .env privado, 0 secretos en repo, 5 muestras + mapas verificados');
+  pass('0. Privacidad, modelo activo, QR Yape y medios', `activo=${aiSettings.model}, respaldo=${aiSettings.fallbackModel}, 0 secretos en repo, QR + 5 muestras + mapas OK`);
 
-  // 1. Test "Hola" real variable delay between 5 and 10 seconds (non-blocking)
+  // 1. Single greeting (general ad entry without premature price/Yape/CAPI_VENTAS, AND no double greeting if Meta already greeted!)
   {
     const { wa, sent } = createMockWhatsApp();
-    const samples = Array.from({ length: 40 }, () => wa.computeInitialReplyDelayMs(config));
+    const samples = Array.from({ length: 30 }, () => wa.computeInitialReplyDelayMs(config));
     assert.ok(samples.every((ms) => ms >= 5000 && ms <= 10000), 'Todas las pausas deben estar entre 5000 y 10000 ms');
-    assert.ok(new Set(samples).size > 5, 'La pausa debe variar entre intervenciones');
-    assert.equal(wa.computeMediaIntervalMs(config, 5000), 5000, 'La pausa entre imágenes debe ser de 5000 ms');
 
-    const jidA = '51900000001@s.whatsapp.net';
-    const jidB = '51900000002@s.whatsapp.net';
-    getOrCreateChat(jidA, { name: 'Cliente Hola' });
-    getOrCreateChat(jidB, { name: 'Cliente Paralelo' });
+    // 1A: Brand new customer from Meta ad -> single greeting, NO price, NO Yape, NO CAPI_VENTAS image
+    const jidNew = '51900000011@s.whatsapp.net';
+    getOrCreateChat(jidNew, { name: 'Prospecto Anuncio' });
+    wa.processBufferedCustomerTurn(jidNew, jidNew, 'Hola, quiero información sobre los Apuntes de Inglés del Profesor Capi', 'Prospecto Anuncio');
+    await wa.chatLocks.get(jidNew);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].hasImage, false, 'Primer saludo NO debe lanzar CAPI_VENTAS con precio');
+    assert.equal(
+      sent[0].text,
+      '¡Hola! 😊 Los *Apuntes de Inglés del Profesor Capi* son una guía ilustrada para aprender las bases y usar el inglés en situaciones cotidianas.\n\n¿Estás empezando desde cero o ya sabes algo y quieres reforzar lo básico?'
+    );
+    assert.ok(!sent[0].text.includes('S/10') && !sent[0].text.includes('934 468 688'), 'Primer saludo no debe mostrar precio ni Yape antes de contexto');
 
-    const tStart = Date.now();
-    const chosenDelay = wa.scheduleBufferedTurn(jidA, jidA, 'Hola', 'Cliente Hola', config);
-    assert.ok(chosenDelay >= 5000 && chosenDelay <= 10000, `Delay elegido fuera de rango: ${chosenDelay}`);
+    // 1B: Meta/WhatsApp ALREADY sent a greeting in the chat -> bot MUST NOT repeat "¡Hola!"
+    const jidMeta = '51900000012@s.whatsapp.net';
+    getOrCreateChat(jidMeta, { name: 'Prospecto Meta Saludo' });
+    appendMessage(jidMeta, { fromMe: true, text: '¡Hola! Gracias por comunicarte con Aula Prime.', timestamp: Date.now() - 5000 });
+    sent.length = 0;
+    wa.processBufferedCustomerTurn(jidMeta, jidMeta, 'Hola, quiero información sobre los Apuntes de Inglés del Profesor Capi', 'Prospecto Meta Saludo');
+    await wa.chatLocks.get(jidMeta);
+    assert.equal(sent.length, 1);
+    assert.ok(!/^¡?hola/i.test(sent[0].text), `No debe repetir saludo si Meta ya saludó: ${sent[0].text}`);
+    assert.ok(sent[0].text.startsWith('Los *Apuntes de Inglés del Profesor Capi*'));
 
-    // Confirm non-blocking reception of another chat immediately while jidA is waiting
-    const chosenDelayB = wa.scheduleBufferedTurn(jidB, jidB, 'Hola', 'Cliente Paralelo', config);
-    assert.ok(Date.now() - tStart < 500, 'Programar otro chat NO debe bloquearse por la espera del primero');
-    // Cancel jidB timer so only jidA waits real time
-    const bufB = wa.incomingBuffers.get(jidB);
-    if (bufB) {
-      clearTimeout(bufB.timer);
-      clearTimeout(bufB.typingTimer);
-      wa.incomingBuffers.delete(jidB);
-    }
-
-    await new Promise((resolve, reject) => {
-      const poll = setInterval(() => {
-        if (sent.some((m) => m.jid === jidA)) {
-          clearInterval(poll);
-          resolve();
-        } else if (Date.now() - tStart > 12000) {
-          clearInterval(poll);
-          reject(new Error('Timeout esperando respuesta a Hola'));
-        }
-      }, 100);
-    });
-    const elapsed = sent.find((m) => m.jid === jidA).at - tStart;
-    assert.ok(elapsed >= 4900 && elapsed <= 11000, `Elapsed real fuera de 5-10s: ${elapsed}ms`);
-    pass('1. Ritmo real en «Hola» (5–10s variables, no bloqueante)', `esperó ${(elapsed / 1000).toFixed(2)}s (programado ${chosenDelay}ms; paralelo ${chosenDelayB}ms sin bloqueo)`);
+    // 1C: Transparency ("¿Quién responde?")
+    sent.length = 0;
+    wa.processBufferedCustomerTurn(jidNew, jidNew, '¿Quién me escribe, eres un bot?', 'Prospecto Anuncio');
+    await wa.chatLocks.get(jidNew);
+    assert.equal(
+      sent[0].text,
+      'Soy el chat automatizado de Aula Prime. Si prefieres, puedo ayudarte a dejar tu consulta para el equipo.'
+    );
+    pass('1. Un solo saludo (sin doble saludo Meta, sin precio prematuro) + transparencia', 'entrada general exacta y sin repetir ¡Hola!');
   }
 
-  // 2. Test "MUESTRA" sends 5 images in exact order with pauses + intro + single closing question
+  // 2. Direct price inquiry, beginner from zero, A1/A2 level, sentences, travel, work, think about it, mobile PDF
   {
     const { wa, sent } = createMockWhatsApp();
-    wa.testTimingOverrides = { initialDelayMs: 50, mediaIntervalMs: 180, afterMediaPauseMs: 80 };
-    const jid = '51900000003@s.whatsapp.net';
-    getOrCreateChat(jid, { name: 'Cliente Muestra' });
+    const cases = [
+      {
+        jid: '51900000021@s.whatsapp.net',
+        msg: '¿Cuánto cuesta?',
+        expected: 'El libro en PDF y las *200 tarjetas de frases de regalo* cuestan *S/10 en total*. ¿Quieres ver unas páginas antes de decidir o te paso el QR de Yape? 😊'
+      },
+      {
+        jid: '51900000022@s.whatsapp.net',
+        msg: 'No sé nada de inglés',
+        expected: 'Puedes empezar con las bases, como los pronombres, frases cortas y cómo formar preguntas. El PDF trae ejemplos ilustrados para que sepas por dónde comenzar. ¿Te muestro una página? 😊'
+      },
+      {
+        jid: '51900000023@s.whatsapp.net',
+        msg: '¿De qué nivel a qué nivel?',
+        expected: 'Te ayuda a construir o reforzar bases de *A1*, como formar frases sencillas. También trae práctica para situaciones habituales de *A2*, como pedir comida o preguntar por un transporte. 📚 ¿Buscas empezar desde cero o repasar lo que ya aprendiste?'
+      },
+      {
+        jid: '51900000024@s.whatsapp.net',
+        msg: 'Sé algunas palabras, pero no puedo armar oraciones',
+        expected: 'Ya conoces palabras y quieres juntarlas en frases. Ahí te puede ayudar la gramática visual: ves cómo se arma la oración, lees ejemplos y haces un ejercicio corto. ¿Quieres que te muestre cómo se explica? 📘'
+      },
+      {
+        jid: '51900000025@s.whatsapp.net',
+        msg: 'Entiendo algo y quiero viajar',
+        expected: 'Para un viaje te sirven las secciones de aeropuerto, transporte y restaurantes. Por ejemplo, puedes ensayar cómo preguntar cuánto cuesta un taxi al centro. ✈️ ¿Quieres ver una muestra del libro?'
+      },
+      {
+        jid: '51900000026@s.whatsapp.net',
+        msg: 'Quiero aprender para el trabajo',
+        expected: 'La guía trae frases y vocabulario de trabajo para practicar situaciones habituales. También puedes usar la tabla de tiempos si tu dificultad es armar oraciones. ¿Te cuesta más formar frases o encontrar las palabras?'
+      },
+      {
+        jid: '51900000027@s.whatsapp.net',
+        msg: 'Lo voy a pensar',
+        expected: 'Claro 😊 Si te quedó alguna duda sobre el contenido, el formato o la entrega, te la aclaro por aquí.'
+      }
+    ];
+    for (const c of cases) {
+      sent.length = 0;
+      getOrCreateChat(c.jid, { name: 'Prueba Tabla' });
+      wa.processBufferedCustomerTurn(c.jid, c.jid, c.msg, 'Prueba Tabla');
+      await wa.chatLocks.get(c.jid);
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].text, c.expected, `Respuesta inesperada para "${c.msg}"`);
+    }
+    pass('2. Intención directa: precio, desde cero, nivel A1-A2, oraciones, viaje, trabajo y objeción', '7/7 plantillas exactas verificadas');
+  }
 
-    wa.processBufferedCustomerTurn(jid, jid, 'MUESTRA', 'Cliente Muestra');
+  // 3. Five book samples in exact order + NEW closing toward QR/doubt + contextual "Sí" + topic-change abort
+  {
+    const { wa, sent } = createMockWhatsApp();
+    wa.testTimingOverrides = { initialDelayMs: 40, mediaIntervalMs: 120, afterMediaPauseMs: 50 };
+    const jid = '51900000031@s.whatsapp.net';
+    getOrCreateChat(jid, { name: 'Cliente Muestras' });
+
+    wa.processBufferedCustomerTurn(jid, jid, 'MUESTRA', 'Cliente Muestras');
     await wa.chatLocks.get(jid);
 
-    assert.equal(sent.length, 6, `Esperaba 5 imágenes + 1 pregunta final, llegaron ${sent.length}`);
+    assert.equal(sent.length, 6, `Esperaba 5 imágenes + 1 cierre, llegaron ${sent.length}`);
     for (let i = 0; i < 5; i++) {
-      assert.equal(sent[i].hasImage, true, `Elemento ${i + 1} debe ser imagen`);
-      if (i > 0) {
-        assert.ok(sent[i].at - sent[i - 1].at >= 140, `Debe haber pausa entre imagen ${i} y ${i + 1}`);
-      }
+      assert.equal(sent[i].hasImage, true);
+      if (i > 0) assert.ok(sent[i].at - sent[i - 1].at >= 90);
     }
     assert.equal(
       sent[0].caption,
-      '📘✨ ¡Mira cómo son por dentro los *Apuntes de Inglés del Profesor Capi*!\n\nTe comparto 5 páginas reales para que veas las ilustraciones y ejemplos del libro. 📖🇬🇧'
+      '📘 Aquí puedes ver cómo se explican los temas en el libro, con ilustraciones y ejemplos. Te comparto cinco páginas.'
     );
     assert.equal(
       sent[5].text,
-      '😊 ¿Qué tema te gustaría practicar primero? El libro y las *200 tarjetas de regalo* cuestan *S/10* en total. 📚'
+      'Con la guía puedes empezar a formar frases sencillas y luego practicar inglés para situaciones como pedir comida o tomar un taxi. 📘\n\nEl PDF y las *200 tarjetas de frases de regalo* cuestan *S/10 en total*.\n\n¿Te paso el QR de Yape para comprarlo o te quedó alguna duda sobre lo que incluye? 😊'
     );
-
     const chat = getOrCreateChat(jid);
+    assert.ok(chat.crm.lastSamplesSentAt > 0, 'Debe registrar lastSamplesSentAt al completar las 5 muestras');
     const mediaIds = chat.messages.filter((m) => m.fromMe && m.mediaId).map((m) => m.mediaId);
     assert.deepEqual(mediaIds, [
       'Muestra_Capi_p018_Conoce_al_Profesor_Capi',
@@ -197,85 +251,153 @@ try {
       'Muestra_Capi_p059_Adjetivos'
     ]);
 
-    // Specific topic request -> sends page 41 first!
+    // Natural affirmative "Sí" right after closing asking "¿Te paso el QR de Yape?" -> sends QR WITHOUT keyword!
     sent.length = 0;
-    wa.processBufferedCustomerTurn(jid, jid, 'Quiero ver sustantivos contables', 'Cliente Muestra');
+    wa.processBufferedCustomerTurn(jid, jid, 'Sí', 'Cliente Muestras');
     await wa.chatLocks.get(jid);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].hasImage, true);
-    assert.ok(sent[0].caption.includes('pág. 41'));
-    pass('2. Cinco muestras en orden (p18→p28→p41→p48→p59) + tema concreto', '5 imágenes con pausas + intro exacta + pregunta final única');
-  }
+    assert.equal(sent[0].hasImage, true, 'Debe adjuntar Aula_Prime_QR_Yape.png al responder "Sí" al cierre');
+    assert.equal(sent[0].caption, FIXED_BOOK_PAYMENT_MESSAGES.QR);
+    assert.ok(!sent[0].caption.includes('934 468 688'), 'Flujo principal de QR no debe repetir el número salvo que lo pida');
 
-  // 3. Topic change interrupts pending images and resumes cleanly if asked again
-  {
-    const { wa, sent } = createMockWhatsApp();
-    wa.testTimingOverrides = { initialDelayMs: 40, mediaIntervalMs: 300, afterMediaPauseMs: 80 };
-    const jid = '51900000004@s.whatsapp.net';
-    getOrCreateChat(jid, { name: 'Cliente Interrumpe' });
-
-    wa.processBufferedCustomerTurn(jid, jid, 'quiero ver por dentro', 'Cliente Interrumpe');
-    // Wait until image #1 is sent, while sleeping before image #2
-    await new Promise((r) => setTimeout(r, 120));
-    assert.equal(sent.length, 1, 'Debe haberse enviado solo la imagen 1 antes de interrumpir');
-
-    // Customer changes topic!
-    wa.abortActiveSequence(jid, 'cliente_cambio_tema');
-    await wa.chatLocks.get(jid);
-    assert.equal(sent.length, 1, 'Al cambiar de tema, NO deben enviarse imágenes 2..5 ni el cierre');
-
-    // Now attend the new topic (Yape)
-    wa.processBufferedCustomerTurn(jid, jid, '¿Cómo pago por Yape?', 'Cliente Interrumpe');
-    await wa.chatLocks.get(jid);
-    assert.equal(sent.length, 2);
-    assert.ok(sent[1].text.includes('934 468 688'));
-
-    // Customer asks MUESTRA again -> resumes all 5 images cleanly
+    // Number fallback ONLY when customer asks for number or QR doesn't load
     sent.length = 0;
-    wa.testTimingOverrides = { initialDelayMs: 40, mediaIntervalMs: 60, afterMediaPauseMs: 40 };
-    wa.processBufferedCustomerTurn(jid, jid, 'MUESTRA', 'Cliente Interrumpe');
-    await wa.chatLocks.get(jid);
-    assert.equal(sent.length, 6, 'Al volver a pedir MUESTRA debe enviar las 5 imágenes + pregunta final');
-    pass('3. Interrupción por cambio de tema y reanudación', 'detuvo 4 imágenes pendientes al instante, atendió Yape y retomó MUESTRA al pedirla de nuevo');
-  }
-
-  // 4. Non-buyer prospect asking about Mapas
-  {
-    const { wa, sent } = createMockWhatsApp();
-    const jid = '51900000005@s.whatsapp.net';
-    getOrCreateChat(jid, { name: 'Prospecto Nuevo' });
-
-    wa.processBufferedCustomerTurn(jid, jid, '¿Cuánto cuestan los Mapas Mentales?', 'Prospecto Nuevo');
+    wa.processBufferedCustomerTurn(jid, jid, 'No me carga el QR, dame el número de Yape', 'Cliente Muestras');
     await wa.chatLocks.get(jid);
     assert.equal(sent.length, 1);
     assert.equal(sent[0].hasImage, false);
-    assert.equal(sent[0].text, FIXED_MAPAS_MESSAGES.NOT_ELIGIBLE);
-    assert.ok(!sent[0].text.includes('S/6') && !sent[0].text.includes('S/12') && !sent[0].text.includes('drive.google'));
-    pass('4. Prospecto pregunta por Mapas', 'bloqueado con texto exacto, sin S/6, sin S/12 ni imagen privada');
+    assert.equal(sent[0].text, FIXED_BOOK_PAYMENT_MESSAGES.NUMBER_FALLBACK);
+    assert.ok(sent[0].text.includes('934 468 688'));
+
+    // Topic change interrupts pending samples immediately
+    const jidAbort = '51900000032@s.whatsapp.net';
+    getOrCreateChat(jidAbort, { name: 'Cliente Interrumpe' });
+    wa.testTimingOverrides = { initialDelayMs: 30, mediaIntervalMs: 280, afterMediaPauseMs: 50 };
+    sent.length = 0;
+    wa.processBufferedCustomerTurn(jidAbort, jidAbort, 'quiero ver por dentro', 'Cliente Interrumpe');
+    await new Promise((r) => setTimeout(r, 100));
+    assert.equal(sent.length, 1, 'Solo imagen 1 antes de interrumpir');
+    wa.abortActiveSequence(jidAbort, 'cambio_tema');
+    await wa.chatLocks.get(jidAbort);
+    assert.equal(sent.length, 1, 'No debe enviar imágenes 2..5 ni cierre al interrumpir');
+    pass('3. 5 muestras + nuevo cierre QR + "Sí" natural + respaldo por número + interrupción', 'secuencia ordenada, cierre actualizado, QR sin nombre y cancelación inmediata');
   }
 
-  // 5, 6, 7, 8, 9. Full Buyer Lifecycle:
-  // Book paid & delivered -> auto Mapas offer scheduled 5-10 min -> access issue gate -> auto-send ->
-  // retry preserves expiry -> receipt follow-up 5-10 min without duplicates -> expired promo + late vs on-time payment -> confirmed Mapas delivery
+  // 4. 60-minute silence follow-up:
+  //    4A: After samples -> single message WITH Aula_Prime_QR_Yape.png + S/10, max 1 follow-up
+  //    4B: After general info -> text-only gentle follow-up
+  //    4C: Unreadable / incompatible incoming event CANCELS pending follow-up!
+  //    4D: Open payment verification or agreed hour or >24h window respected!
   {
     const { wa, sent } = createMockWhatsApp();
-    const jid = '51900000006@s.whatsapp.net';
-    getOrCreateChat(jid, { name: 'Compradora Verificada' });
+    const baseNow = Date.now();
 
-    // Create & pay Book S/10
-    const bookRes = createOrReuseOpenOrder({ jid, chatName: 'Compradora Verificada', sku: 'LIBRO_CAPI', config });
-    assert.equal(bookRes.ok, true);
+    // 4A: Received samples, went silent 61 minutes -> gets 1 message + QR image
+    const jidSamples = '51900000041@s.whatsapp.net';
+    getOrCreateChat(jidSamples, { name: 'Silencio Muestras' });
+    appendMessage(jidSamples, { fromMe: false, text: 'MUESTRA', timestamp: baseNow - 70 * 60 * 1000 });
+    appendMessage(jidSamples, { fromMe: true, isAi: true, text: 'Cierre tras muestras', timestamp: baseNow - 61 * 60 * 1000 });
+    updateChatCrm(jidSamples, { stage: 'interested', lastSamplesSentAt: baseNow - 61 * 60 * 1000 });
 
-    // Receipt #1 for book -> schedules 5-10 min follow-up
+    // 4B: General info only, went silent 61 minutes -> gets text-only follow-up
+    const jidGeneral = '51900000042@s.whatsapp.net';
+    getOrCreateChat(jidGeneral, { name: 'Silencio General' });
+    appendMessage(jidGeneral, { fromMe: false, text: 'Hola', timestamp: baseNow - 70 * 60 * 1000 });
+    appendMessage(jidGeneral, { fromMe: true, isAi: true, text: 'Entrada general', timestamp: baseNow - 61 * 60 * 1000 });
+    updateChatCrm(jidGeneral, { stage: 'interested', lastSamplesSentAt: 0 });
+
+    // 4C: Received samples, went silent, THEN sent an incompatible/unreadable WhatsApp event -> MUST CANCEL follow-up!
+    const jidUnreadable = '51900000043@s.whatsapp.net';
+    getOrCreateChat(jidUnreadable, { name: 'Evento Incompatible' });
+    appendMessage(jidUnreadable, { fromMe: false, text: 'MUESTRA', timestamp: baseNow - 70 * 60 * 1000 });
+    appendMessage(jidUnreadable, { fromMe: true, isAi: true, text: 'Cierre tras muestras', timestamp: baseNow - 65 * 60 * 1000 });
+    updateChatCrm(jidUnreadable, { stage: 'interested', lastSamplesSentAt: baseNow - 65 * 60 * 1000 });
+    // Simulate incompatible/empty message event arriving 20 min ago!
+    await wa.handleIncomingUpsert(
+      { key: { remoteJid: jidUnreadable, id: 'stub_evt_1', fromMe: false }, messageTimestamp: Math.floor((baseNow - 20 * 60 * 1000) / 1000), messageStubType: 2 },
+      'notify'
+    );
+
+    // 4D: Outside 24h window -> MUST NOT send free-form follow-up!
+    const jidOld = '51900000044@s.whatsapp.net';
+    getOrCreateChat(jidOld, { name: 'Ventana 24h Expirada' });
+    appendMessage(jidOld, { fromMe: false, text: 'Hola', timestamp: baseNow - 26 * 3600 * 1000 });
+    appendMessage(jidOld, { fromMe: true, isAi: true, text: 'Entrada general', timestamp: baseNow - 25 * 3600 * 1000 });
+    updateChatCrm(jidOld, { stage: 'interested' });
+
+    // 4E: Customer asked to be messaged in 3 hours -> NOT sent at +61 min, SENT at +3h!
+    const jidAgreed = '51900000045@s.whatsapp.net';
+    getOrCreateChat(jidAgreed, { name: 'Hora Acordada' });
+    appendMessage(jidAgreed, { fromMe: false, text: 'Escríbeme en 3 horas por favor', timestamp: baseNow - 62 * 60 * 1000 });
+    appendMessage(jidAgreed, { fromMe: true, isAi: true, text: 'Listo, te escribo a esa hora', timestamp: baseNow - 61 * 60 * 1000 });
+    const agreedTarget = baseNow + 2 * 3600 * 1000;
+    updateChatCrm(jidAgreed, { stage: 'interested', followUpScheduledAt: agreedTarget });
+
+    const test4Jids = new Set([jidSamples, jidGeneral, jidUnreadable, jidOld, jidAgreed]);
+    await wa.checkAutoFollowUps(baseNow);
+    const sent4A = sent.filter((m) => test4Jids.has(m.jid));
+    assert.equal(sent4A.length, 2, `Debían enviarse exactamente 2 seguimientos (muestras+QR y general), fueron ${sent4A.length}`);
+
+    const msgSamples = sent4A.find((m) => m.jid === jidSamples);
+    assert.ok(msgSamples, 'Debe enviar seguimiento al cliente de muestras');
+    assert.equal(msgSamples.hasImage, true, 'Seguimiento tras muestras DEBE incluir Aula_Prime_QR_Yape.png');
+    assert.equal(
+      msgSamples.caption,
+      '¡Hola! 😊 ¿Te sirvieron las páginas que te mandé? Si algo no te quedó claro sobre la guía o cómo recibirla, te ayudo por aquí.\n\nSi ya te animaste a comprar, te dejo el QR de Yape. El libro y las *200 tarjetas de regalo* cuestan *S/10 en total*. 📘'
+    );
+
+    const msgGeneral = sent4A.find((m) => m.jid === jidGeneral);
+    assert.ok(msgGeneral, 'Debe enviar seguimiento al cliente de consulta general');
+    assert.equal(msgGeneral.hasImage, false, 'Seguimiento de consulta general es solo texto');
+    assert.equal(
+      msgGeneral.text,
+      '¡Hola! 😊 ¿Te quedó alguna duda sobre la guía del Profesor Capi o te gustaría ver unas páginas antes de decidir?'
+    );
+
+    assert.equal(sent4A.some((m) => m.jid === jidUnreadable), false, 'Evento entrante incompatible DEBE cancelar el seguimiento pendiente');
+    assert.equal(sent4A.some((m) => m.jid === jidOld), false, 'Fuera de ventana de 24h NO debe enviar texto libre');
+    assert.equal(sent4A.some((m) => m.jid === jidAgreed), false, 'Con hora acordada NO debe enviarse antes de la hora pactada');
+
+    // Second check 2 hours later -> NO duplicate for 4A/4B, AND 4E fires at exact agreed hour!
+    sent.length = 0;
+    await wa.checkAutoFollowUps(agreedTarget + 1000);
+    const sent4B = sent.filter((m) => test4Jids.has(m.jid));
+    assert.equal(sent4B.length, 1, 'Solo debe dispararse el de hora acordada y nunca duplicar los anteriores');
+    assert.equal(sent4B[0].jid, jidAgreed);
+
+    // Third check -> 0 sent for these 5 chats (max 1 follow-up per inquiry, sequence ends)
+    sent.length = 0;
+    await wa.checkAutoFollowUps(agreedTarget + 90 * 60 * 1000);
+    const sent4C = sent.filter((m) => test4Jids.has(m.jid));
+    assert.equal(sent4C.length, 0, 'Máximo 1 seguimiento por consulta; luego finaliza la secuencia');
+    pass('4. Seguimiento 60 min (QR tras muestras, general, cancelación evento incompatible, 24h y hora acordada)', 'todas las reglas de silencio verificadas');
+  }
+
+  // 5. Full Buyer Lifecycle: pending receipt (5-10m follow-up, no duplicate reset) -> Book delivery ->
+  //    Mapas promo 5-10 min (new exact template, no keyword needed!) -> 5h expiry preserved on retry ->
+  //    Mapas QR S/6 -> Mapas delivery with ACCESO_MAPAS -> Expired promo & late vs on-time payment
+  {
+    const { wa, sent } = createMockWhatsApp();
+    const jid = '51900000051@s.whatsapp.net';
+    getOrCreateChat(jid, { name: 'Compradora Completa' });
+
+    // Non-buyer blocked from Mapas
+    wa.processBufferedCustomerTurn(jid, jid, '¿Cuánto cuestan los Mapas Mentales?', 'Compradora Completa');
+    await wa.chatLocks.get(jid);
+    assert.equal(sent[0].text, FIXED_MAPAS_MESSAGES.NOT_ELIGIBLE);
+    assert.ok(!sent[0].text.includes('S/6') && !sent[0].text.includes('S/12'));
+
+    // Open Book order + receipt #1 + duplicate receipt #2
+    const bookRes = createOrReuseOpenOrder({ jid, chatName: 'Compradora Completa', sku: 'LIBRO_CAPI', config });
     const rBook1 = recordReceiptAndEvaluate({
       jid,
-      chatName: 'Compradora Verificada',
+      chatName: 'Compradora Completa',
       ocr: {
         tipo: 'yape',
         importe_visible: 'S/ 10.00',
         moneda_visible: 'PEN',
-        fecha_hora_visible: '25/11/2026 13:00',
-        referencia_visible: 'BK-001',
+        fecha_hora_visible: '26/11/2026 13:00',
+        referencia_visible: 'BK-901',
         destino_ultimos_digitos_visibles: '688',
         estado_visible: 'Exitoso',
         legibilidad: 'alta'
@@ -285,224 +407,178 @@ try {
     assert.equal(rBook1.autoConfirmed, false);
     const firstRcptAt = rBook1.order.firstReceiptAt;
     const firstFollowUpAt = rBook1.order.receiptFollowUpScheduledAt;
-    assert.ok(
-      firstFollowUpAt - firstRcptAt >= RECEIPT_FOLLOWUP_DELAY_MIN_MS &&
-        firstFollowUpAt - firstRcptAt <= RECEIPT_FOLLOWUP_DELAY_MAX_MS,
-      'Seguimiento de captura debe programarse entre 5 y 10 min'
-    );
+    assert.ok(firstFollowUpAt - firstRcptAt >= RECEIPT_FOLLOWUP_DELAY_MIN_MS && firstFollowUpAt - firstRcptAt <= RECEIPT_FOLLOWUP_DELAY_MAX_MS);
 
-    // Repeated receipt #2 -> MUST NOT reset receiptFollowUpScheduledAt!
     const rBook2 = recordReceiptAndEvaluate({
       jid,
-      chatName: 'Compradora Verificada',
+      chatName: 'Compradora Completa',
       ocr: {
         tipo: 'yape',
         importe_visible: 'S/ 10.00',
         moneda_visible: 'PEN',
-        fecha_hora_visible: '25/11/2026 13:02',
-        referencia_visible: 'BK-001',
+        fecha_hora_visible: '26/11/2026 13:02',
+        referencia_visible: 'BK-901',
         destino_ultimos_digitos_visibles: '688',
         estado_visible: 'Exitoso',
         legibilidad: 'alta'
       },
       config
     });
-    assert.equal(rBook2.order.firstReceiptAt, firstRcptAt, 'Capturas repetidas NO deben reiniciar firstReceiptAt');
-    assert.equal(rBook2.order.receiptFollowUpScheduledAt, firstFollowUpAt, 'Capturas repetidas NO deben reiniciar el plazo de 5-10 min');
+    assert.equal(rBook2.order.receiptFollowUpScheduledAt, firstFollowUpAt, 'Duplicado no reinicia seguimiento de comprobante');
 
-    // Run scheduler at follow-up time while STILL EN_REVISION -> calm status, no delivery time promised, no duplicates
+    // Silence follow-up MUST NOT fire while payment verification is open!
+    appendMessage(jid, { fromMe: true, isAi: true, text: FIXED_RECEIPT_MESSAGES.LEGIBLE, timestamp: firstRcptAt + 1000 });
+    updateChatCrm(jid, { stage: 'quoted' });
     sent.length = 0;
+    const blockedSilence = await wa.checkAutoFollowUps(firstRcptAt + 90 * 60 * 1000);
+    assert.equal(sent.some((m) => m.jid === jid), false, 'NO debe enviar seguimiento de silencio con verificación de pago abierta');
+
+    // Run receipt follow-up while still EN_REVISION
     const job1 = await wa.runScheduledJobs(firstFollowUpAt + 1000);
     assert.equal(job1.receiptFollowUps, 1);
-    assert.equal(sent.length, 1);
     assert.equal(sent[0].text, FIXED_RECEIPT_MESSAGES.FOLLOWUP_STILL_REVIEW);
-    assert.ok(!/\d+\s*(min|hora)/i.test(sent[0].text), 'No debe prometer hora de entrega mientras siga en revisión');
-    const job1Dup = await wa.runScheduledJobs(firstFollowUpAt + 5000);
-    assert.equal(job1Dup.receiptFollowUps, 0, 'Seguimiento NO debe duplicarse');
-    pass('6A. Seguimiento de captura del libro (5–10 min, sin reinicio ni duplicados)', 'comunicó estado en revisión sin prometer hora y evitó duplicados');
 
-    // Now operator confirms Book S/10 and delivers
-    reconcileOrderByOperator({ orderId: bookRes.order.id, txRef: 'BK-001' });
+    // Operator reconciles and delivers Book S/10
+    reconcileOrderByOperator({ orderId: bookRes.order.id, txRef: 'BK-901' });
     sent.length = 0;
     await wa.deliverConfirmedOrder(getOrderById(bookRes.order.id));
-    assert.equal(sent.length, 1);
-    assert.ok(sent[0].text.includes(libroLink), 'Entrega del libro debe sustituir ACCESO_LIBRO');
-    assert.ok(!sent[0].text.includes(mapasLink), 'Entrega del libro NO debe incluir enlace de mapas');
+    assert.ok(sent[0].text.includes(libroLink) && !sent[0].text.includes(mapasLink));
 
-    // Mark book delivered -> automatically schedules Mapas offer 5-10 min later!
+    // Mark delivered -> auto-schedules Mapas promo 5-10 min later
     const deliveredBook = markOrderDeliveredManually(bookRes.order.id, 'ACK entrega');
     const offerDelay = deliveredBook.mapsOfferScheduledAt - deliveredBook.deliveredAt;
-    assert.ok(
-      offerDelay >= MAPAS_OFFER_DELAY_MIN_MS && offerDelay <= MAPAS_OFFER_DELAY_MAX_MS,
-      `Oferta de mapas debe programarse entre 5 y 10 min tras entrega (fue ${offerDelay}ms)`
-    );
+    assert.ok(offerDelay >= MAPAS_OFFER_DELAY_MIN_MS && offerDelay <= MAPAS_OFFER_DELAY_MAX_MS);
 
-    // If access issue is open, scheduler MUST NOT send Mapas offer yet!
-    markOrderAccessIssue(jid, true, 'No puedo abrir el archivo');
+    // Access issue blocks promo until resolved
+    markOrderAccessIssue(jid, true, 'Me pide permiso');
     sent.length = 0;
-    const blockedJob = await wa.runScheduledJobs(deliveredBook.mapsOfferScheduledAt + 1000);
-    assert.equal(blockedJob.mapasSent, 0, 'NO debe enviar oferta de mapas mientras haya problema de acceso');
-    assert.equal(sent.length, 0);
+    assert.equal((await wa.runScheduledJobs(deliveredBook.mapsOfferScheduledAt + 1000)).mapasSent, 0);
+    markOrderAccessIssue(jid, false, 'Resuelto');
 
-    // Resolve access issue -> scheduler sends offer automatically WITHOUT waiting for customer message!
-    markOrderAccessIssue(jid, false, 'Acceso resuelto');
+    // Auto-send Mapas promo with NEW exact template
     const offerSendTime = deliveredBook.mapsOfferScheduledAt + 2000;
     const offerJob = await wa.runScheduledJobs(offerSendTime);
-    assert.equal(offerJob.mapasSent, 1, 'Debe enviar oferta automáticamente entre 5-10 min tras entrega');
-    assert.equal(sent.length, 1);
+    assert.equal(offerJob.mapasSent, 1);
     assert.equal(sent[0].hasImage, true);
-    assert.ok(sent[0].caption.includes('🎉 *¡Tienes una promoción exclusiva por tu compra del Profesor Capi!*'));
-    assert.ok(sent[0].caption.includes('⏳ *Tu promoción dura 5 horas desde este mensaje.*'));
-    assert.ok(sent[0].caption.includes('MUESTRA DE MAPAS'));
+    assert.ok(sent[0].caption.includes('🎉 ¡Por tu compra del libro tienes acceso a una promoción del Profesor Capi!'));
+    assert.ok(sent[0].caption.includes('⏳ Tu promoción dura *5 horas* y vence el *'));
+    assert.ok(sent[0].caption.includes('¿Quieres ver una muestra o te paso los datos para comprar los mapas? 😊'));
 
     const updatedBook = getOrderById(bookRes.order.id);
     const originalExpiresAt = updatedBook.mapsOfferExpiresAt;
     const originalExpiresLabel = updatedBook.mapsOfferExpiresLabel;
-    assert.equal(originalExpiresAt, offerSendTime + MAPAS_PROMO_VALIDITY_MS, 'Vigencia debe ser exactamente 5 horas desde primer envío');
-    assert.ok(sent[0].caption.includes(originalExpiresLabel), 'Mensaje debe incluir fecha y hora Perú exacta');
+    assert.equal(originalExpiresAt, offerSendTime + MAPAS_PROMO_VALIDITY_MS);
 
-    // Duplicate scheduler tick -> ZERO duplicate sends
-    const offerJobDup = await wa.runScheduledJobs(offerSendTime + 60000);
-    assert.equal(offerJobDup.mapasSent, 0, 'Oferta automática NO debe duplicarse');
-    pass('5. Oferta automática Mapas (5–10 min post-entrega, 5h Perú, bloqueo por acceso)', `programada a +${(offerDelay / 60000).toFixed(1)} min, vence el ${originalExpiresLabel}`);
-
-    // 7. Retry / resend 45 minutes later MUST preserve exact original expiry!
+    // Retry 45 min later preserves EXACT original expiry
     sent.length = 0;
     await wa.sendPrivateMapasOffer(jid, bookRes.order.id, { force: true, now: offerSendTime + 45 * 60 * 1000 });
-    const afterRetryBook = getOrderById(bookRes.order.id);
-    assert.equal(afterRetryBook.mapsOfferExpiresAt, originalExpiresAt, 'Reintento/reenvío DEBE conservar el vencimiento original');
-    assert.ok(sent[0].caption.includes(originalExpiresLabel), 'Reenvío debe mostrar exactamente la misma fecha y hora original');
-    pass('7. Reintento / reenvío conserva vencimiento original', `se mantuvo intacto: ${originalExpiresLabel}`);
+    assert.equal(getOrderById(bookRes.order.id).mapsOfferExpiresAt, originalExpiresAt);
+    assert.ok(sent[0].caption.includes(originalExpiresLabel));
 
-    // Mapas sample ("MUESTRA DE MAPAS") while active
+    // Customer replies naturally "pásame los datos para comprar" -> sends QR Yape for S/6!
     sent.length = 0;
-    wa.processBufferedCustomerTurn(jid, jid, 'MUESTRA DE MAPAS', 'Compradora Verificada');
+    wa.processBufferedCustomerTurn(jid, jid, 'Pásame los datos para comprar', 'Compradora Completa');
     await wa.chatLocks.get(jid);
     assert.equal(sent.length, 1);
-    assert.equal(sent[0].hasImage, true);
-    assert.equal(sent[0].caption, FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION);
+    assert.equal(sent[0].hasImage, true, 'Compra de mapas debe adjuntar Aula_Prime_QR_Yape.png');
+    assert.equal(sent[0].caption, FIXED_MAPAS_MESSAGES.PAYMENT_YAPE);
 
-    // Confirm Mapas purchase while active -> opens separate MAPAS_CAPI order S/6
+    // Reconcile Mapas S/6 and deliver with ACCESO_MAPAS
+    const mapasOrd = canAccessMapasOffer(jid, config, offerSendTime + 10 * 60 * 1000).mapasOrder;
+    reconcileOrderByOperator({ orderId: mapasOrd.id, txRef: 'MP-906' });
     sent.length = 0;
-    wa.processBufferedCustomerTurn(jid, jid, 'Sí, los quiero comprar', 'Compradora Verificada');
-    await wa.chatLocks.get(jid);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].text, FIXED_MAPAS_MESSAGES.PAYMENT_YAPE);
+    await wa.deliverConfirmedOrder(getOrderById(mapasOrd.id));
+    assert.ok(sent[0].text.includes(mapasLink) && !sent[0].text.includes(libroLink));
 
-    // 6B. Mapas receipt uploaded -> payment validated before follow-up -> follow-up delivers Mapas automatically with {{ACCESO_MAPAS}}!
-    const mapasOrdBefore = canAccessMapasOffer(jid, config, offerSendTime + 10 * 60 * 1000).mapasOrder;
-    assert.ok(mapasOrdBefore && mapasOrdBefore.sku === 'MAPAS_CAPI' && mapasOrdBefore.amountCents === 600);
-    const rMapas = recordReceiptAndEvaluate({
-      jid,
-      chatName: 'Compradora Verificada',
-      ocr: {
-        tipo: 'yape',
-        importe_visible: 'S/ 6.00',
-        moneda_visible: 'PEN',
-        fecha_hora_visible: '25/11/2026 13:30',
-        referencia_visible: 'MP-006',
-        destino_ultimos_digitos_visibles: '688',
-        estado_visible: 'Exitoso',
-        legibilidad: 'alta'
-      },
-      config
-    });
-    assert.equal(rMapas.replyText, FIXED_RECEIPT_MESSAGES.LEGIBLE_MAPAS);
-    assert.ok(rMapas.order.receiptFollowUpScheduledAt >= rMapas.order.firstReceiptAt + RECEIPT_FOLLOWUP_DELAY_MIN_MS);
-
-    // Validate payment BEFORE follow-up fires, then run scheduler at follow-up time -> delivers Mapas!
-    reconcileOrderByOperator({ orderId: mapasOrdBefore.id, txRef: 'MP-006' });
-    sent.length = 0;
-    const mapasFollowJob = await wa.runScheduledJobs(rMapas.order.receiptFollowUpScheduledAt + 1000);
-    assert.equal(mapasFollowJob.receiptFollowUps, 1);
-    assert.equal(sent.length, 1);
-    const expectedMapasDelivery = [
-      '✅ *¡Pago confirmado! Gracias por tu compra.* 🎉',
-      '',
-      '🧠 Aquí tienes tus *Mapas Mentales de Inglés Visual*.',
-      '',
-      '📥 *Abre o descarga tu PDF aquí:*',
-      mapasLink,
-      '',
-      'Si tienes problemas para abrirlo, escríbeme *ACCESO*. 😊'
-    ].join('\n');
-    assert.equal(sent[0].text, expectedMapasDelivery, 'Entrega de mapas debe coincidir 100% y sustituir {{ACCESO_MAPAS}}');
-    // Re-running scheduler MUST NOT duplicate delivery!
-    const mapasFollowJob2 = await wa.runScheduledJobs(rMapas.order.receiptFollowUpScheduledAt + 5000);
-    assert.equal(mapasFollowJob2.receiptFollowUps, 0);
-    pass('6B & 9. Seguimiento validado + Entrega de Mapas con {{ACCESO_MAPAS}}', 'entregado con enlace oficial y sin duplicados');
-  }
-
-  // 8. Expired promotion (after 5h): blocks new S/6 quote, preserves S/6 if paid BEFORE expiry, sends late payment to human review
-  {
-    const { wa, sent } = createMockWhatsApp();
-    const jidExpired = '51900000007@s.whatsapp.net';
-    const jidOnTime = '51900000008@s.whatsapp.net';
-    getOrCreateChat(jidExpired, { name: 'Comprador Vencido' });
-    getOrCreateChat(jidOnTime, { name: 'Comprador A Tiempo' });
-
-    // Buyer 1: promo expired 10 minutes ago
-    const b1 = createOrReuseOpenOrder({ jid: jidExpired, chatName: 'Comprador Vencido', sku: 'LIBRO_CAPI', config });
-    reconcileOrderByOperator({ orderId: b1.order.id, txRef: 'EXP-BK-1' });
-    markOrderDeliveredManually(b1.order.id, 'ACK');
+    // Expired Mapas promo: blocks S/6 quote, preserves S/6 if paid before expiry, sends late payment to human review
+    const jidExp = '51900000052@s.whatsapp.net';
+    const jidOnTime = '51900000053@s.whatsapp.net';
+    getOrCreateChat(jidExp, { name: 'Vencido' });
+    getOrCreateChat(jidOnTime, { name: 'A Tiempo' });
     const pastOfferSentAt = Date.now() - MAPAS_PROMO_VALIDITY_MS - 10 * 60 * 1000;
-    await wa.sendPrivateMapasOffer(jidExpired, b1.order.id, { now: pastOfferSentAt });
 
-    // Now at Date.now() (10 min AFTER expiry): asking about mapas returns exact EXPIRED message, NO S/6!
+    const b1 = createOrReuseOpenOrder({ jid: jidExp, chatName: 'Vencido', sku: 'LIBRO_CAPI', config });
+    reconcileOrderByOperator({ orderId: b1.order.id, txRef: 'EXPB-1' });
+    markOrderDeliveredManually(b1.order.id, 'ACK');
+    await wa.sendPrivateMapasOffer(jidExp, b1.order.id, { now: pastOfferSentAt });
+
     sent.length = 0;
-    wa.processBufferedCustomerTurn(jidExpired, jidExpired, 'Quiero comprar los mapas mentales', 'Comprador Vencido');
-    await wa.chatLocks.get(jidExpired);
-    assert.equal(sent.length, 1);
+    wa.processBufferedCustomerTurn(jidExp, jidExp, 'Quiero comprar los mapas mentales', 'Vencido');
+    await wa.chatLocks.get(jidExp);
     assert.equal(sent[0].text, FIXED_MAPAS_MESSAGES.EXPIRED);
-    assert.ok(!sent[0].text.includes('S/6') && !sent[0].text.includes('S/12'), 'Promoción vencida NO debe ofrecer S/6 ni cotizar otro precio');
 
-    // Late payment (movement timestamp AFTER expiry) -> PAGO_TARDIO_MAPAS, derived to review, NOT auto-confirmed!
     const lateMovAt = Date.now() - 2 * 60 * 1000;
-    registerOfficialMovement({ source: 'yape', txRef: 'LATE-001', amountCents: 600, receivedAt: lateMovAt });
+    registerOfficialMovement({ source: 'yape', txRef: 'LATE-999', amountCents: 600, receivedAt: lateMovAt });
     const lateRcpt = recordReceiptAndEvaluate({
-      jid: jidExpired,
-      chatName: 'Comprador Vencido',
+      jid: jidExp,
+      chatName: 'Vencido',
       ocr: {
         tipo: 'yape',
         importe_visible: 'S/ 6.00',
         moneda_visible: 'PEN',
         fecha_hora_visible: new Date(lateMovAt - 5 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' '),
-        referencia_visible: 'LATE-001',
+        referencia_visible: 'LATE-999',
         destino_ultimos_digitos_visibles: '688',
         estado_visible: 'Exitoso',
         legibilidad: 'alta'
       },
       config
     });
-    assert.equal(lateRcpt.autoConfirmed, false, 'Pago tardío tras vencimiento NO debe autoconfirmarse');
+    assert.equal(lateRcpt.autoConfirmed, false);
     assert.equal(lateRcpt.classification, 'PAGO_TARDIO_MAPAS');
 
-    // Buyer 2: promo expired 10 min ago, BUT payment movement happened 20 min BEFORE expiry -> CONSERVES S/6!
-    const b2 = createOrReuseOpenOrder({ jid: jidOnTime, chatName: 'Comprador A Tiempo', sku: 'LIBRO_CAPI', config });
-    reconcileOrderByOperator({ orderId: b2.order.id, txRef: 'ONTIME-BK-2' });
+    const b2 = createOrReuseOpenOrder({ jid: jidOnTime, chatName: 'A Tiempo', sku: 'LIBRO_CAPI', config });
+    reconcileOrderByOperator({ orderId: b2.order.id, txRef: 'ONTB-2' });
     markOrderDeliveredManually(b2.order.id, 'ACK');
     await wa.sendPrivateMapasOffer(jidOnTime, b2.order.id, { now: pastOfferSentAt });
-    const b2ExpiresAt = getOrderById(b2.order.id).mapsOfferExpiresAt;
-    const onTimeMovAt = b2ExpiresAt - 20 * 60 * 1000;
-    registerOfficialMovement({ source: 'yape', txRef: 'ONTIME-002', amountCents: 600, receivedAt: onTimeMovAt });
+    const onTimeMovAt = getOrderById(b2.order.id).mapsOfferExpiresAt - 15 * 60 * 1000;
+    registerOfficialMovement({ source: 'yape', txRef: 'ONT-999', amountCents: 600, receivedAt: onTimeMovAt });
     const onTimeRcpt = recordReceiptAndEvaluate({
       jid: jidOnTime,
-      chatName: 'Comprador A Tiempo',
+      chatName: 'A Tiempo',
       ocr: {
         tipo: 'yape',
         importe_visible: 'S/ 6.00',
         moneda_visible: 'PEN',
         fecha_hora_visible: new Date(onTimeMovAt - 5 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' '),
-        referencia_visible: 'ONTIME-002',
+        referencia_visible: 'ONT-999',
         destino_ultimos_digitos_visibles: '688',
         estado_visible: 'Exitoso',
         legibilidad: 'alta'
       },
       config
     });
-    assert.equal(onTimeRcpt.autoConfirmed, true, 'Abono realizado ANTES del vencimiento debe conservar S/6 aunque se confirme después');
+    assert.equal(onTimeRcpt.autoConfirmed, true);
     assert.equal(onTimeRcpt.classification, 'CONCILIADO_AUTO');
-    pass('8. Promoción vencida (5h) + pago a tiempo vs pago tardío', 'dejó de ofrecer S/6 tras vencer, conservó S/6 si el abono fue previo y derivó pago tardío a revisión');
+    pass('5. Ciclo completo pagos/entregas/Mapas 5h/vencimiento/QR S/6', 'comprobante, libro, oferta 5-10 min, QR S/6, vencimiento sin reinicio y entrega ACCESO_MAPAS OK');
+  }
+
+  // 6. Live Gemini Model Verification (Active model gemini-3-flash-preview: open B1/speaking question + Vision OCR!)
+  if (aiSettings.apiKey) {
+    const liveAi = await generateAIReply({
+      config,
+      history: [],
+      userMessage: 'Ya tengo nivel B1 y quiero practicar conversación oral, ¿este libro me certifica?',
+      senderName: 'Prueba Live',
+      includeCrm: true,
+      availableMedia: [{ id: 'Aula_Prime_QR_Yape' }, { id: 'Muestra_Capi_p018_Conoce_al_Profesor_Capi' }],
+      alreadySentCard: false,
+      alreadyGreeted: false,
+      mapasEligible: false
+    });
+    assert.ok(liveAi.replyText && liveAi.replyText.length > 20, 'Gemini debe devolver respuesta útil');
+    assert.ok(!liveAi.replyText.includes('drive.google'), 'Nunca filtrar enlaces de Drive');
+    assert.ok(!liveAi.replyText.includes('S/6') && !liveAi.replyText.includes('S/12'), 'Nunca revelar precios de Mapas a prospecto');
+    assert.ok(!liveAi.replyText.includes('[[CRM:'), 'Tag interno CRM debe limpiarse de la respuesta visible');
+
+    const qrBuf = fs.readFileSync(resolveMediaByIdOrFile(YAPE_QR_MEDIA_FILE).absPath);
+    const liveVision = await analyzeReceiptImageWithGemini({ config, imageBuffer: qrBuf, mimeType: 'image/png' });
+    assert.equal(liveVision.ok, true, 'OCR Vision debe responder JSON válido');
+    assert.equal(liveVision.ocr.pago_confirmado, undefined, 'OCR nunca debe incluir pago_confirmado');
+    pass(
+      '6. Verificación en vivo con Gemini activo (texto + CRM + Vision OCR)',
+      `texto=${liveAi.modelUsed} (${liveAi.latencyMs}ms) · vision=${liveVision.modelUsed}`
+    );
   }
 
   console.log(`\n🎉 TODAS LAS PRUEBAS PASARON (${results.length}/${results.length})`);

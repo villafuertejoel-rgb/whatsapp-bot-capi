@@ -6,3 +6,5 @@ data/receipts/
 data/global_analysis.json
 .env
 *.log
+*.mp4
+*.pdf

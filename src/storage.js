@@ -17,7 +17,10 @@ export const MEDIA_FILE_ALIASES = {
   capi_p028: 'Muestra_Capi_p028_Pronombres.jpg',
   capi_p041: 'Muestra_Capi_p041_Sustantivos_Contables.jpg',
   capi_p048: 'Muestra_Capi_p048_Articulos.jpg',
-  capi_p059: 'Muestra_Capi_p059_Adjetivos.jpg'
+  capi_p059: 'Muestra_Capi_p059_Adjetivos.jpg',
+  aula_prime_qr_yape: 'Aula_Prime_QR_Yape.png',
+  qr_yape: 'Aula_Prime_QR_Yape.png',
+  capi_qr_yape: 'Aula_Prime_QR_Yape.png'
 };
 
 export function resolvePrivateLinks(config = {}) {
@@ -108,6 +111,15 @@ export const DEFAULT_CRM = {
   sentRuleIds: [],
   notes: '',
   followUpSentAt: 0,
+  followUpCount: 0,
+  followUpOptOut: false,
+  followUpScheduledAt: 0,
+  followUpBlockedByEventAt: 0,
+  lastIncomingEventAt: 0,
+  lastSamplesSentAt: 0,
+  customerGoal: '',
+  priceSharedAt: 0,
+  greetedAt: 0,
   lastCustomerMsgAt: 0,
   lastReplyAt: 0
 };
@@ -254,17 +266,21 @@ export const DEFAULT_CONFIG = {
   aiProvider: 'gemini',
   openaiApiKey: '',
   geminiApiKey: '',
-  openaiModel: 'gemini-flash-lite-latest',
+  openaiModel: 'gemini-3-flash-preview',
+  fallbackModel: 'gemini-flash-lite-latest',
   openaiBaseUrl: '',
   autoFailover: true,
   detectedModels: [],
-  temperature: 0.35,
-  maxHistoryMessages: 10,
-  replyDelayMs: 1200,
+  temperature: 0.25,
+  maxHistoryMessages: 16,
+  replyDelayMs: 7000,
+  replyDelayMinMs: 5000,
+  replyDelayMaxMs: 10000,
+  mediaSequenceIntervalMs: 5000,
   replyInGroups: false,
   pauseOnHumanReply: true,
   businessName: 'Aula Prime',
-  assistantName: 'Sofía — Asesora Comercial',
+  assistantName: 'Aula Prime',
   currencySymbol: 'S/',
   businessInfo: [
     'Somos un equipo especializado en ofrecer soluciones de alta calidad con atención rápida y personalizada por WhatsApp.',
@@ -373,9 +389,12 @@ export const DEFAULT_CONFIG = {
       }
     ],
     autoFollowUp: {
-      enabled: false,
-      delayMinutes: 120,
-      message: 'Hola {nombre}, ¿pudiste revisar la información que te compartí? Si tienes alguna duda o deseas separar tu cupo, aquí sigo disponible para ayudarte.'
+      enabled: true,
+      delayMinutes: 60,
+      message: '¡Hola! 😊 ¿Te quedó alguna duda sobre la guía del Profesor Capi o te gustaría ver unas páginas antes de decidir?',
+      samplesMessage:
+        '¡Hola! 😊 ¿Te sirvieron las páginas que te mandé? Si algo no te quedó claro sobre la guía o cómo recibirla, te ayudo por aquí.\n\nSi ya te animaste a comprar, te dejo el QR de Yape. El libro y las *200 tarjetas de regalo* cuestan *S/10 en total*. 📘',
+      samplesMediaFile: 'Aula_Prime_QR_Yape.png'
     }
   }
 };
@@ -635,7 +654,7 @@ export function saveConfig(partial = {}) {
       updated.salesPlaybook.autoFollowUp.delayMinutes,
       5,
       10080,
-      120
+      60
     );
   }
 
@@ -1121,7 +1140,7 @@ export function appendMessage(jid, msg, meta = {}) {
   if (!normalized.fromMe) {
     chat.unreadCount = (chat.unreadCount || 0) + 1;
     chat.crm.lastCustomerMsgAt = normalized.timestamp;
-    chat.crm.followUpSentAt = 0;
+    chat.crm.lastIncomingEventAt = normalized.timestamp;
   } else {
     chat.crm.lastReplyAt = normalized.timestamp;
     if (normalized.duringSleep) {
@@ -1211,6 +1230,33 @@ export function updateChatCrm(jid, patch = {}) {
   }
   if (patch.followUpSentAt !== undefined) {
     chat.crm.followUpSentAt = Number(patch.followUpSentAt) || 0;
+  }
+  if (patch.followUpCount !== undefined) {
+    chat.crm.followUpCount = Math.max(0, Math.round(Number(patch.followUpCount) || 0));
+  }
+  if (patch.followUpOptOut !== undefined) {
+    chat.crm.followUpOptOut = Boolean(patch.followUpOptOut);
+  }
+  if (patch.followUpScheduledAt !== undefined) {
+    chat.crm.followUpScheduledAt = Number(patch.followUpScheduledAt) || 0;
+  }
+  if (patch.followUpBlockedByEventAt !== undefined) {
+    chat.crm.followUpBlockedByEventAt = Number(patch.followUpBlockedByEventAt) || 0;
+  }
+  if (patch.lastIncomingEventAt !== undefined) {
+    chat.crm.lastIncomingEventAt = Number(patch.lastIncomingEventAt) || 0;
+  }
+  if (patch.lastSamplesSentAt !== undefined) {
+    chat.crm.lastSamplesSentAt = Number(patch.lastSamplesSentAt) || 0;
+  }
+  if (typeof patch.customerGoal === 'string') {
+    chat.crm.customerGoal = patch.customerGoal.trim().slice(0, 60);
+  }
+  if (patch.priceSharedAt !== undefined) {
+    chat.crm.priceSharedAt = Number(patch.priceSharedAt) || 0;
+  }
+  if (patch.greetedAt !== undefined) {
+    chat.crm.greetedAt = Number(patch.greetedAt) || 0;
   }
 
   scheduleSaveChats();

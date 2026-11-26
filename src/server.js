@@ -48,6 +48,8 @@ import {
   MAPAS_PROMO_MEDIA_ID,
   MAPAS_SAMPLE_MEDIA_FILE,
   MAPAS_SAMPLE_MEDIA_ID,
+  YAPE_QR_MEDIA_FILE,
+  YAPE_QR_MEDIA_ID,
   MAPAS_PROMO_VALIDITY_MS,
   PRIVATE_MEDIA_IDS,
   FIXED_RECEIPT_MESSAGES,
@@ -110,6 +112,7 @@ function buildConfigSummary(config) {
     businessName: config.businessName,
     assistantName: config.assistantName,
     openaiModel: config.openaiModel || aiSettings.model,
+    fallbackModel: config.fallbackModel || aiSettings.fallbackModel,
     currencySymbol: config.currencySymbol || 'S/',
     catalogCount: Array.isArray(config.catalog) ? config.catalog.length : 0,
     offers: Array.isArray(config.offers) ? config.offers : [],
@@ -171,6 +174,7 @@ app.get('/api/status', (_req, res) => {
     hasApiKey: Boolean(aiSettings.apiKey),
     businessName: config.businessName,
     model: config.openaiModel || aiSettings.model,
+    fallbackModel: config.fallbackModel || aiSettings.fallbackModel,
     schedule: config.schedule,
     scheduleStatus: evaluateSchedule(config),
     analytics: getAnalytics()
@@ -446,6 +450,8 @@ app.post('/api/sandbox/chat', async (req, res) => {
     const isInMapasCtxSim =
       lastHistBotText.includes('mapas mentales de ingles') ||
       lastHistBotText.includes('mapas mentales de inglés') ||
+      lastHistBotText.includes('promoción del profesor capi') ||
+      lastHistBotText.includes('comprar los mapas') ||
       lastHistBotText.includes('comprar el pdf completo por s/6') ||
       lastHistBotText.includes('ver una muestra o comprarlos por separado');
 
@@ -543,15 +549,20 @@ app.post('/api/sandbox/chat', async (req, res) => {
         });
       }
       if (wantsBuySim) {
+        const asksNumberSim =
+          /\b(numero de yape|dame el numero|pasame el numero|por numero|no carga el qr|no puedo escanear|sin qr)\b/.test(
+            normUserMsg
+          );
+        const replyText = asksNumberSim ? FIXED_MAPAS_MESSAGES.PAYMENT_YAPE_NUMBER : FIXED_MAPAS_MESSAGES.PAYMENT_YAPE;
         return res.json({
           ok: true,
           source: 'keyword_rule',
-          matchedRuleName: 'Orden independiente Mapas S/6',
-          reply: FIXED_MAPAS_MESSAGES.PAYMENT_YAPE,
-          replies: [FIXED_MAPAS_MESSAGES.PAYMENT_YAPE],
-          mediaUrl: '',
-          mediaUrls: [],
-          mediaId: '',
+          matchedRuleName: asksNumberSim ? 'Orden independiente Mapas S/6 (Número)' : 'Orden independiente Mapas S/6 (QR Yape)',
+          reply: replyText,
+          replies: [replyText],
+          mediaUrl: asksNumberSim ? '' : `/media/${YAPE_QR_MEDIA_FILE}`,
+          mediaUrls: asksNumberSim ? [] : [`/media/${YAPE_QR_MEDIA_FILE}`],
+          mediaId: asksNumberSim ? '' : YAPE_QR_MEDIA_ID,
           nextPendingMenuRuleId: '',
           nextSentRuleIds: sentRuleIds,
           crmMeta: { stage: 'quoted', intentScore: 90, interest: 'Mapas Mentales S/6', objection: '', needsHuman: false },
@@ -643,6 +654,10 @@ app.post('/api/sandbox/chat', async (req, res) => {
       });
     }
 
+    const alreadyGreetedSim =
+      sentRuleIds.includes('kw_ad_entry') ||
+      history.some((h) => h && (h.role === 'assistant' || h.fromMe) && /\b(hola|bienvenid|buen[oa]s)\b/i.test(String(h.content || h.text || '')));
+
     let keywordGuide = '';
     let forceSendImage = '';
     let markRuleId = '';
@@ -651,12 +666,11 @@ app.post('/api/sandbox/chat', async (req, res) => {
       const normUser = userMessage.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
       const hasConcreteDoubt =
         !(normUser.includes('hola, quiero informacion sobre los apuntes de ingles del profesor capi') && normUser.length < 95) &&
-        ['viaj', 'trabaj', 'audio', 'video', 'clase', 'fisic', 'impres', 'plin', 'descuent', 'b2', 'examen', 'desde cero', 'no se nada', 'principi', '12 tiempos', 'ejercic', 'bono', '200 frases', 'celular', 'pagina', 'temas', 'titular', 'sirve para', 'que trae', 'explica'].some((t) => normUser.includes(t));
+        ['audio', 'video', 'clase', 'fisic', 'impres', 'plin', 'descuent', 'b1', 'b2', 'examen', 'certific', 'hablar fluido', 'conversacion', '12 tiempos', 'ejercic', 'bono', '200 frases', 'pagina', 'temas', 'titular', 'sirve para', 'que trae', 'explica'].some((t) => normUser.includes(t));
 
-      if (rule.id === 'kw_capi_ventas' && hasConcreteDoubt) {
+      if ((rule.id === 'kw_ad_entry' || rule.id === 'kw_capi_ventas') && hasConcreteDoubt) {
         keywordGuide =
-          'Este es el primer contacto de interés del cliente y trae una duda concreta. Responde primero su duda con precisión usando el índice verificado del libro, e incluye los datos clave de la oferta (435 páginas PDF, 12 tiempos verbales, 200 tarjetas de regalo, *S/10*, *Yape al 934 468 688*). La imagen CAPI_VENTAS se adjuntará automáticamente.';
-        forceSendImage = rule.mediaFile || rule.mediaId || 'CAPI_VENTAS';
+          'El cliente ya trajo una consulta concreta. Responde primero su duda con precisión usando el catálogo de 435 páginas y niveles A1/A2/B1 sin lanzar la ficha CAPI_VENTAS ni presionar con pago todavía; cierra con una pregunta útil.';
         markRuleId = rule.id;
       } else {
         const nextSentRuleIds =
@@ -670,6 +684,10 @@ app.post('/api/sandbox/chat', async (req, res) => {
               return !PRIVATE_MEDIA_IDS.has(id) || simulateMapasEligible;
             });
           const simReplies = kwMatch.replyMessages.length ? [...kwMatch.replyMessages] : [''];
+          if (rule.id === 'kw_ad_entry' && alreadyGreetedSim && simReplies[0]) {
+            const stripped = simReplies[0].replace(/^\s*¡?hola[!,.]*\s*(?:[\u{1F300}-\u{1FAFF}\u2600-\u27BF]\uFE0F?\s*)*/iu, '').trim();
+            if (stripped) simReplies[0] = stripped.charAt(0).toUpperCase() + stripped.slice(1);
+          }
           if (kwMatch.afterMediaText) simReplies.push(kwMatch.afterMediaText);
           return res.json({
             ok: true,
@@ -705,7 +723,7 @@ app.post('/api/sandbox/chat', async (req, res) => {
     const availableMedia = listMediaFiles().filter(
       (m) => !PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || simulateMapasEligible
     );
-    const alreadySentCard = sentRuleIds.includes('kw_capi_ventas');
+    const alreadySentCard = sentRuleIds.includes('kw_capi_ventas') || sentRuleIds.includes('kw_resend_image');
     const result = await generateAIReply({
       config: overrideConfig,
       history,
@@ -716,7 +734,9 @@ app.post('/api/sandbox/chat', async (req, res) => {
       keywordGuide,
       availableMedia,
       alreadySentCard,
-      mapasEligible: simulateMapasEligible
+      alreadyGreeted: alreadyGreetedSim,
+      mapasEligible: simulateMapasEligible,
+      mapasExpired: simulateMapasExpired
     });
 
     const reqIds = [
@@ -1385,10 +1405,12 @@ process.on('SIGTERM', () => {
 
 server.listen(PORT, HOST, () => {
   const url = `http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`;
+  const aiInfo = resolveAiSettings(loadConfig());
   console.log('');
   console.log('======================================================');
-  console.log('   WhatsApp Business Agent & CRM Suite');
+  console.log('   WhatsApp Business Agent & CRM Suite · Aula Prime');
   console.log(`   Disponible en: ${url}`);
+  console.log(`   Modelo activo: ${aiInfo.model} (respaldo: ${aiInfo.fallbackModel})`);
   console.log('======================================================');
   console.log('');
   wa.start();
