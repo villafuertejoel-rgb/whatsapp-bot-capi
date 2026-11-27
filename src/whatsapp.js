@@ -12,6 +12,7 @@ import pino from 'pino';
 import QRCode from 'qrcode';
 import {
   AUTH_DIR,
+  DEFAULT_ANTIBAN,
   loadConfig,
   loadChats,
   appendMessage,
@@ -130,9 +131,64 @@ function detectCustomerGoal(normText = '') {
 
 function detectFollowUpOptOut(normText = '') {
   if (!normText) return false;
-  return /\b(no me escriban|no me escribas|deja de escribir|no quiero recibir mensajes|no enviar mensajes|no molestes|ya no me interesa|no deseo nada|basta de mensajes|no volver a escribir)\b/.test(
+  return /\b(no me escriban|no me escribas|deja de escribir|dejen de escribir|no quiero recibir mensajes|no enviar mensajes|no molestes|no molestar|ya no me interesa|no me interesa|no deseo nada|basta de mensajes|no volver a escribir|no escribas mas|numero equivocado|equivocado|no pedi esto|es spam|stop|cancelar mensajes|bloqueado)\b/.test(
     normText
   );
+}
+
+function hasExplicitResendMediaRequest(normText = '') {
+  if (!normText) return false;
+  return /\b(reenvia|reenviame|otra vez|de nuevo|nuevamente|no me llego|no cargo|no carga|manda de nuevo|pasa de nuevo|envia de nuevo|vuelve a enviar|volver a ver|pasa otra vez)\b/.test(
+    normText
+  );
+}
+
+function computeWordOverlapSimilarity(a = '', b = '') {
+  const wordsA = new Set(normalizeSimpleText(a).split(' ').filter((w) => w.length >= 3));
+  const wordsB = new Set(normalizeSimpleText(b).split(' ').filter((w) => w.length >= 3));
+  if (!wordsA.size || !wordsB.size) return 0;
+  let shared = 0;
+  for (const w of wordsA) if (wordsB.has(w)) shared++;
+  return shared / Math.max(wordsA.size, wordsB.size);
+}
+
+const KNOWN_SERVICE_OR_BOT_NAME_RE =
+  /\b(yape|bcp|banco de credito|bbva|interbank|scotiabank|plin|izipay|niubiz|culqi|mercado pago|mercado libre|whatsapp|meta|facebook|instagram|tiktok|google|movistar|claro|entel|bitel|rappi|pedidosya|uber|didi|indrive|sunat|reniec|essalud|sedapal|enel|luz del sur|calidda|notificaciones|alertas|no responder|noreply|asistente virtual|canal oficial|servicio automatizado|bot)\b/;
+
+const AUTOMATED_BOT_TEXT_RE =
+  /\b(te yapeo|yapeaste|recibiste un yape|constancia de yapeo|constancia de operacion|recibiste un pago de|tu yapeo|bienvenido a yape|gracias por usar yape|gracias por comunicarte con yape|asistente virtual de yape|canal oficial de yape|tu codigo de verificacion|tu codigo de seguridad|codigo de un solo uso|no compartas este codigo|este es un mensaje automatico|no respondas a este mensaje|soy el asistente virtual|soy tu asistente virtual|bienvenido al canal oficial|elige una opcion|selecciona una opcion|digita el numero|responde con el numero|escribe menu para volver|volver al menu principal|para continuar selecciona|respuesta automatica|mensaje automatico|estamos fuera de horario de atencion|por favor selecciona una de las opciones|menu principal de yape|operacion realizada con exito)\b/;
+
+export function detectAutomatedOrServiceSender({ senderName = '', chatName = '', text = '', rawMessage = null } = {}) {
+  const unwrapped = rawMessage ? unwrapMessage(rawMessage) : null;
+  if (
+    unwrapped &&
+    (unwrapped.buttonsMessage ||
+      unwrapped.listMessage ||
+      unwrapped.templateMessage ||
+      unwrapped.interactiveMessage ||
+      unwrapped.orderMessage ||
+      unwrapped.productMessage)
+  ) {
+    return { isBot: true, reason: 'mensaje_interactivo_api_bot' };
+  }
+
+  const normSender = normalizeSimpleText(`${senderName || ''} ${chatName || ''}`);
+  if (normSender && KNOWN_SERVICE_OR_BOT_NAME_RE.test(normSender)) {
+    return { isBot: true, reason: `cuenta_oficial_o_bot (${normSender.slice(0, 40)})` };
+  }
+
+  const rawText = String(text || '');
+  const normText = normalizeSimpleText(rawText);
+  if (normText && AUTOMATED_BOT_TEXT_RE.test(normText)) {
+    return { isBot: true, reason: 'patron_mensaje_automatico_o_banco' };
+  }
+
+  // Multi-option numbered IVR menu (e.g. "1. Consultar saldo\n2. Soporte")
+  if (/(?:^|\n)\s*(?:1[.)\-\s]|1️⃣).{3,}\n\s*(?:2[.)\-\s]|2️⃣).{3,}/.test(rawText)) {
+    return { isBot: true, reason: 'menu_numerado_automatico' };
+  }
+
+  return { isBot: false, reason: '' };
 }
 
 export function parseAgreedFollowUpTime(normText = '', now = Date.now()) {
@@ -323,16 +379,56 @@ export class WhatsAppManager extends EventEmitter {
     this.testTimingOverrides = null;
     this.contactsMap = new Map();
     this.connectedAt = 0;
+    this.wasConnectedOnce = false;
+    this.reconnectAttempts = 0;
+    // Anti-ban global pacing queue, warm-up counters & bot-to-bot loop circuit breaker
+    this.globalSendChain = Promise.resolve();
+    this.lastGlobalSendAt = 0;
+    this.consecutiveSendsSinceBreak = 0;
+    this.hourlySendTimestamps = [];
+    this.dailyNewContacts = { dateKey: '', jids: new Set() };
+    this.perChatBotReplyTimestamps = new Map();
+    this.perChatLastBotSentAt = new Map();
+    this.perChatRapidInboundStreak = new Map();
+    this.perChatRecentIncoming = new Map();
+    this.blockedBotsCount = 0;
+    this.queuedGlobalSends = 0;
     this.followUpTimer = setInterval(() => this.checkAutoFollowUps(), 60000);
     this.schedulerTimer = setInterval(() => this.runScheduledJobs().catch(() => {}), 15000);
+  }
+
+  getAntiBanConfig(config = {}) {
+    return { ...DEFAULT_ANTIBAN, ...(config?.antiBan || {}) };
+  }
+
+  getPeruDateKey(now = Date.now()) {
+    const lima = new Date(now - 5 * 3600 * 1000);
+    const yyyy = lima.getUTCFullYear();
+    const mm = String(lima.getUTCMonth() + 1).padStart(2, '0');
+    const dd = String(lima.getUTCDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  getAntiBanStats(now = Date.now()) {
+    const cutoff = now - 3600 * 1000;
+    this.hourlySendTimestamps = this.hourlySendTimestamps.filter((t) => t >= cutoff);
+    const todayKey = this.getPeruDateKey(now);
+    const dailyCount = this.dailyNewContacts.dateKey === todayKey ? this.dailyNewContacts.jids.size : 0;
+    return {
+      hourlySent: this.hourlySendTimestamps.length,
+      dailyNewContacts: dailyCount,
+      blockedBotsCount: this.blockedBotsCount,
+      queuedGlobalSends: this.queuedGlobalSends
+    };
   }
 
   computeInitialReplyDelayMs(config = {}) {
     if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.initialDelayMs)) {
       return Math.max(0, this.testTimingOverrides.initialDelayMs);
     }
-    const minMs = Math.max(3000, Math.min(10000, Number(config.replyDelayMinMs) || 3000));
-    const maxMs = Math.max(minMs, Math.min(10000, Number(config.replyDelayMaxMs) || 5000));
+    const ab = this.getAntiBanConfig(config);
+    const minMs = Math.max(3000, Math.min(30000, Number(ab.replyDelayMinMs ?? config.replyDelayMinMs) || 8000));
+    const maxMs = Math.max(minMs, Math.min(40000, Number(ab.replyDelayMaxMs ?? config.replyDelayMaxMs) || 10000));
     return randomBetweenMs(minMs, maxMs);
   }
 
@@ -340,22 +436,236 @@ export class WhatsAppManager extends EventEmitter {
     if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.mediaIntervalMs)) {
       return Math.max(0, this.testTimingOverrides.mediaIntervalMs);
     }
-    const val = Number(requestedMs) || Number(config.mediaSequenceIntervalMs) || 3000;
-    return Math.max(3000, val);
+    const ab = this.getAntiBanConfig(config);
+    const baseMin = Math.max(3000, Number(ab.mediaIntervalMinMs) || Number(requestedMs) || Number(config.mediaSequenceIntervalMs) || 8000);
+    const baseMax = Math.max(baseMin, Number(ab.mediaIntervalMaxMs) || Math.max(baseMin, 10000));
+    return randomBetweenMs(baseMin, baseMax);
+  }
+
+  computeGlobalSendGapMs(config = {}) {
+    if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.globalSendGapMs)) {
+      return Math.max(0, this.testTimingOverrides.globalSendGapMs);
+    }
+    const ab = this.getAntiBanConfig(config);
+    if (!ab.enabled) return 0;
+    const minMs = Math.max(2000, Number(ab.globalSendGapMinMs) || 8000);
+    const maxMs = Math.max(minMs, Number(ab.globalSendGapMaxMs) || 10000);
+    return randomBetweenMs(minMs, maxMs);
   }
 
   computeAfterMediaPauseMs() {
     if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.afterMediaPauseMs)) {
       return Math.max(0, this.testTimingOverrides.afterMediaPauseMs);
     }
-    return 1200;
+    return randomBetweenMs(2000, 3500);
   }
 
   computeMediaRetryDelayMs() {
     if (this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.mediaRetryDelayMs)) {
       return Math.max(0, this.testTimingOverrides.mediaRetryDelayMs);
     }
-    return 1500;
+    return 2500;
+  }
+
+  getRecentlySentMediaIds(chat, cooldownMs = 30 * 60 * 1000, now = Date.now()) {
+    if (!chat || !Array.isArray(chat.messages)) return [];
+    const ids = new Set();
+    for (const m of chat.messages) {
+      if (m.fromMe && m.mediaId && now - (Number(m.timestamp) || 0) <= cooldownMs) {
+        ids.add(String(m.mediaId));
+      }
+    }
+    return [...ids];
+  }
+
+  filterAllowedMediaForAntiBan(chat, mediaList = [], incomingText = '', config = {}, { bypassTwoStep = false } = {}) {
+    if (!Array.isArray(mediaList) || mediaList.length === 0) return { allowed: [], suppressedReasons: [] };
+    const ab = this.getAntiBanConfig(config);
+    if (!ab.enabled) return { allowed: mediaList, suppressedReasons: [] };
+
+    const suppressedReasons = [];
+    const firstBotReply = isFirstBotReplyToProspect(chat);
+    if (!bypassTwoStep && ab.twoStepFirstContact && firstBotReply) {
+      suppressedReasons.push('two_step_first_contact');
+      return { allowed: [], suppressedReasons };
+    }
+
+    const normIn = normalizeSimpleText(incomingText);
+    const explicitResend = hasExplicitResendMediaRequest(normIn);
+    const recentIds = new Set(
+      this.getRecentlySentMediaIds(chat, ab.mediaResendCooldownMs || 30 * 60 * 1000).map((id) => id.toUpperCase())
+    );
+
+    const allowed = [];
+    for (const item of mediaList) {
+      const idUpper = String(item?.id || item?.file || item || '')
+        .replace(/\.[^.]+$/, '')
+        .toUpperCase();
+      if (!explicitResend && idUpper && recentIds.has(idUpper)) {
+        suppressedReasons.push(`duplicate_media_cooldown:${idUpper}`);
+        continue;
+      }
+      allowed.push(item);
+    }
+    return { allowed, suppressedReasons };
+  }
+
+  checkWarmUpLimits(chatKeyJid, config = {}, isFirstContactForChat = false, now = Date.now()) {
+    const ab = this.getAntiBanConfig(config);
+    if (!ab.enabled) return { allowed: true, reason: '' };
+
+    const cutoff1h = now - 3600 * 1000;
+    this.hourlySendTimestamps = this.hourlySendTimestamps.filter((t) => t >= cutoff1h);
+    if (this.hourlySendTimestamps.length >= ab.maxMessagesPerHour) {
+      return { allowed: false, reason: `limite_horario (${this.hourlySendTimestamps.length}/${ab.maxMessagesPerHour} msgs/h)` };
+    }
+
+    const todayKey = this.getPeruDateKey(now);
+    if (this.dailyNewContacts.dateKey !== todayKey) {
+      this.dailyNewContacts = { dateKey: todayKey, jids: new Set() };
+    }
+    if (
+      isFirstContactForChat &&
+      !this.dailyNewContacts.jids.has(chatKeyJid) &&
+      this.dailyNewContacts.jids.size >= ab.maxNewContactsPerDay
+    ) {
+      return {
+        allowed: false,
+        reason: `limite_calentamiento_diario (${this.dailyNewContacts.jids.size}/${ab.maxNewContactsPerDay} nuevos/día)`
+      };
+    }
+
+    return { allowed: true, reason: '' };
+  }
+
+  recordOutgoingAntiBanMetrics(chatKeyJid, isFirstContactForChat = false, now = Date.now()) {
+    this.lastGlobalSendAt = now;
+    this.consecutiveSendsSinceBreak++;
+    this.hourlySendTimestamps.push(now);
+    const todayKey = this.getPeruDateKey(now);
+    if (this.dailyNewContacts.dateKey !== todayKey) {
+      this.dailyNewContacts = { dateKey: todayKey, jids: new Set() };
+    }
+    if (isFirstContactForChat && chatKeyJid) {
+      this.dailyNewContacts.jids.add(chatKeyJid);
+    }
+    if (chatKeyJid) {
+      this.perChatLastBotSentAt.set(chatKeyJid, now);
+      const list = (this.perChatBotReplyTimestamps.get(chatKeyJid) || []).filter((t) => now - t <= 10 * 60 * 1000);
+      list.push(now);
+      this.perChatBotReplyTimestamps.set(chatKeyJid, list);
+    }
+  }
+
+  checkAndTripLoopBreaker(chat, incomingText, config, now = Date.now()) {
+    const ab = this.getAntiBanConfig(config);
+    if (!ab.enabled || !ab.botToBotShield || !chat) return false;
+
+    const jid = chat.jid;
+    const lastSentAt = this.perChatLastBotSentAt.get(jid) || 0;
+    const deltaAfterBot = lastSentAt > 0 ? now - lastSentAt : Infinity;
+
+    // 1. Rapid-fire ping-pong detection: incoming reply < 4.5s after our bot sent a message, 2x in a row
+    if (deltaAfterBot >= 0 && deltaAfterBot < 4500) {
+      const nextStreak = (this.perChatRapidInboundStreak.get(jid) || 0) + 1;
+      this.perChatRapidInboundStreak.set(jid, nextStreak);
+      if (nextStreak >= 2) {
+        this.silenceExternalBotChat(chat, `bucle_ping_pong (${nextStreak} respuestas en <4.5s)`);
+        return true;
+      }
+    } else if (deltaAfterBot >= 6000) {
+      this.perChatRapidInboundStreak.set(jid, 0);
+    }
+
+    // 2. Per-chat 10-min reply cap + repetitive incoming text detection
+    const recentIn = this.perChatRecentIncoming.get(jid) || [];
+    const normCur = normalizeSimpleText(incomingText);
+    const repeatedCount = recentIn.filter((prev) => computeWordOverlapSimilarity(prev, normCur) >= 0.72).length;
+    recentIn.push(normCur);
+    if (recentIn.length > 6) recentIn.shift();
+    this.perChatRecentIncoming.set(jid, recentIn);
+
+    const botReplies10m = (this.perChatBotReplyTimestamps.get(jid) || []).filter((t) => now - t <= 10 * 60 * 1000);
+    this.perChatBotReplyTimestamps.set(jid, botReplies10m);
+
+    if (botReplies10m.length >= ab.maxRepliesPerChatPer10Min && repeatedCount >= 1) {
+      this.silenceExternalBotChat(chat, `limite_bucle_chat (${botReplies10m.length} respuestas/10min + texto repetido)`);
+      return true;
+    }
+    if (botReplies10m.length >= ab.maxRepliesPerChatPer10Min + 3) {
+      this.silenceExternalBotChat(chat, `limite_seguridad_chat (${botReplies10m.length} respuestas en 10min)`);
+      return true;
+    }
+
+    return false;
+  }
+
+  silenceExternalBotChat(chat, reason = 'bot_externo') {
+    if (!chat) return;
+    this.blockedBotsCount++;
+    setChatAiPaused(chat.jid, true);
+    updateChatCrm(chat.jid, {
+      stage: 'lost',
+      intentLabel: 'No comercial',
+      followUpOptOut: true,
+      followUpScheduledAt: 0,
+      botDetectedAt: Date.now(),
+      addTag: 'Bot externo'
+    });
+    this.emit('chats-updated');
+    this.emit('log', {
+      level: 'warn',
+      text: `🛡️ Escudo Anti-Bot activado en "${chat.name}": ${reason}. Chat silenciado y pausado automáticamente (0 respuestas enviadas).`
+    });
+  }
+
+  withGlobalSendSlot(sendFn, { config = null, chatKeyJid = '', seqState = null, isFirstContact = false, skipGlobalGap = false } = {}) {
+    const run = async () => {
+      this.queuedGlobalSends++;
+      try {
+        const cfg = config || loadConfig();
+        const ab = this.getAntiBanConfig(cfg);
+        if (seqState?.aborted) return null;
+
+        if (!skipGlobalGap && ab.enabled) {
+          const gapMs = this.computeGlobalSendGapMs(cfg);
+          if (gapMs > 0 && this.lastGlobalSendAt > 0) {
+            const elapsed = Date.now() - this.lastGlobalSendAt;
+            let waitMs = Math.max(0, gapMs - elapsed);
+            // Natural micro-break every N consecutive messages (skipped when testTimingOverrides sets globalSendGapMs === 0)
+            if (
+              this.consecutiveSendsSinceBreak >= ab.batchBreakEvery &&
+              !(this.testTimingOverrides && Number.isFinite(this.testTimingOverrides.globalSendGapMs))
+            ) {
+              const breakMs = randomBetweenMs(ab.batchBreakMinMs, ab.batchBreakMaxMs);
+              waitMs = Math.max(waitMs, breakMs);
+              this.consecutiveSendsSinceBreak = 0;
+              this.emit('log', {
+                level: 'info',
+                text: `🛡️ Pausa humana natural de ${Math.round(waitMs / 1000)}s tras ${ab.batchBreakEvery} mensajes consecutivos.`
+              });
+            }
+            if (waitMs > 0) {
+              if (seqState) await this.interruptibleSleep(waitMs, seqState);
+              else await sleep(waitMs);
+            }
+          }
+        }
+
+        if (seqState?.aborted) return null;
+        const result = await sendFn();
+        if (result !== null && result !== undefined) {
+          this.recordOutgoingAntiBanMetrics(chatKeyJid, isFirstContact, Date.now());
+        }
+        return result;
+      } finally {
+        this.queuedGlobalSends = Math.max(0, this.queuedGlobalSends - 1);
+      }
+    };
+
+    const next = this.globalSendChain.catch(() => {}).then(run);
+    this.globalSendChain = next.catch(() => {});
+    return next;
   }
 
   async sendImageWithCaptionRetry({ replyToJid, mediaAbs, mediaId, mediaUrl, caption = '', seqState = null }) {
@@ -559,7 +869,8 @@ export class WhatsAppManager extends EventEmitter {
       status: this.status,
       statusMessage: this.statusMessage,
       qrDataUrl: this.qrDataUrl,
-      user: this.user
+      user: this.user,
+      antiBanStats: this.getAntiBanStats()
     };
   }
 
@@ -662,6 +973,8 @@ export class WhatsAppManager extends EventEmitter {
           this.statusMessage = 'Conectado a WhatsApp';
           this.qrDataUrl = null;
           this.connectedAt = Date.now();
+          this.wasConnectedOnce = true;
+          this.reconnectAttempts = 0;
           const rawId = sock.user?.id || '';
           this.user = {
             id: rawId,
@@ -674,17 +987,47 @@ export class WhatsAppManager extends EventEmitter {
 
         if (connection === 'close') {
           const statusCode = lastDisconnect?.error?.output?.statusCode;
-          const reasonText = lastDisconnect?.error?.message || 'Desconexión';
+          const reasonText = String(lastDisconnect?.error?.message || 'Desconexión');
+          const lowerReason = reasonText.toLowerCase();
           this.qrDataUrl = null;
+
+          const looksSuspended =
+            statusCode === 403 ||
+            statusCode === DisconnectReason.forbidden ||
+            /\b(ban|banned|suspend|suspended|blocked|violation|restricted)\b/.test(lowerReason);
+
+          if (looksSuspended) {
+            this.status = 'suspended';
+            this.user = null;
+            this.statusMessage =
+              '⚠️ Cuenta restringida o suspendida por WhatsApp (403). NO reconectes ni escanees QR: abre WhatsApp en tu teléfono, solicita una revisión y espera la reactivación.';
+            this.emitStatus();
+            this.emit('log', {
+              level: 'error',
+              text: `🚨 ALERTA DE SUSPENSIÓN DETECTADA (${statusCode || '403'}): ${reasonText}. Reconexión automática detenida para proteger tu número.`
+            });
+            this.clearAuthFiles();
+            return;
+          }
 
           if (statusCode === DisconnectReason.loggedOut) {
             this.status = 'disconnected';
             this.user = null;
-            this.statusMessage = 'Sesión cerrada desde el teléfono. Generando nuevo QR...';
-            this.emitStatus();
-            this.emit('log', { level: 'warn', text: 'Sesión cerrada. Limpiando credenciales para nuevo QR.' });
             this.clearAuthFiles();
-            this.scheduleReconnect(1500, seq);
+            if (this.wasConnectedOnce) {
+              this.statusMessage =
+                '⚠️ Sesión cerrada desde WhatsApp (puede ser cierre manual o restricción temporal). Revisa tu teléfono y pulsa "Reconectar" cuando esté listo.';
+              this.emitStatus();
+              this.emit('log', {
+                level: 'warn',
+                text: 'Sesión cerrada (401). Reconexión automática pausada para evitar saturar los servidores de WhatsApp.'
+              });
+            } else {
+              this.statusMessage = 'Sesión anterior caducada. Generando nuevo código QR...';
+              this.emitStatus();
+              this.emit('log', { level: 'warn', text: 'Credenciales previas caducadas. Generando nuevo QR.' });
+              this.scheduleReconnect(3000, seq);
+            }
           } else if (statusCode === DisconnectReason.connectionReplaced) {
             this.status = 'disconnected';
             this.statusMessage = 'Conexión reemplazada por otra sesión activa. Pulsa Reconectar para volver a enlazar.';
@@ -694,12 +1037,14 @@ export class WhatsAppManager extends EventEmitter {
             this.status = 'connecting';
             this.statusMessage = 'Finalizando vinculación con WhatsApp...';
             this.emitStatus();
-            this.scheduleReconnect(600, seq);
+            this.scheduleReconnect(1200, seq);
           } else {
+            this.reconnectAttempts = Math.min(this.reconnectAttempts + 1, 6);
+            const backoffMs = Math.min(60000, 5000 * Math.pow(2, this.reconnectAttempts - 1));
             this.status = 'connecting';
-            this.statusMessage = `Reconectando con WhatsApp... (${reasonText})`;
+            this.statusMessage = `Reconectando con WhatsApp en ${Math.round(backoffMs / 1000)}s... (${reasonText})`;
             this.emitStatus();
-            this.scheduleReconnect(3000, seq);
+            this.scheduleReconnect(backoffMs, seq);
           }
         }
       });
@@ -999,8 +1344,48 @@ export class WhatsAppManager extends EventEmitter {
       return;
     }
 
+    // 1B. Anti-Ban Bot-to-Bot & Official Service Account Shield (Yape, banks, OTP, IVR menus, rapid ping-pong loops)
+    const antiBan = this.getAntiBanConfig(config);
+    if (antiBan.enabled && antiBan.botToBotShield) {
+      const botCheck = detectAutomatedOrServiceSender({
+        senderName,
+        chatName: chat.name,
+        text,
+        rawMessage: rawMsg.message
+      });
+      if (botCheck.isBot) {
+        this.silenceExternalBotChat(chat, botCheck.reason);
+        return;
+      }
+      if (this.checkAndTripLoopBreaker(chat, text, config)) {
+        return;
+      }
+    }
+
     // Stop any in-flight multi-image sequence immediately if customer sends a new message / changes topic
     this.abortActiveSequence(chat.jid, 'nuevo_mensaje_cliente');
+
+    // Mark two-way conversation confirmed when customer replies after at least 1 prior bot message
+    if ((chat.messages || []).some((m) => m.fromMe && m.isAi) && !chat.crm?.twoWayConfirmedAt) {
+      updateChatCrm(chat.jid, { twoWayConfirmedAt: Date.now() });
+    }
+
+    // Delayed human read receipt (1.8-3.0s) so WhatsApp never sees robotic instant reads
+    if (
+      antiBan.enabled &&
+      antiBan.delayedReadReceipt &&
+      !this.testTimingOverrides &&
+      this.sock &&
+      this.status === 'connected' &&
+      rawMsg.key
+    ) {
+      const readDelay = randomBetweenMs(1800, 3000);
+      setTimeout(() => {
+        if (this.sock && this.status === 'connected') {
+          this.sock.readMessages([rawMsg.key]).catch(() => {});
+        }
+      }, readDelay);
+    }
 
     // 2. Evaluate Sleep / Operating Schedule
     const schedule = evaluateSchedule(config);
@@ -1025,7 +1410,7 @@ export class WhatsAppManager extends EventEmitter {
       return;
     }
 
-    // 3. Natural human variable pacing (5-10s) & multi-message batching (non-blocking)
+    // 3. Natural human variable pacing (8-10s) & multi-message batching (non-blocking)
     this.scheduleBufferedTurn(chat.jid, remoteJid, text, senderName || chat.name, config);
   }
 
@@ -1142,17 +1527,18 @@ export class WhatsAppManager extends EventEmitter {
       scheduledDelayMs: 0
     };
 
-    // Variable natural human pacing: 3 to 5 seconds before first reply, non-blocking
+    // Variable natural human pacing: 8 to 10 seconds before reply, non-blocking
     const debounceMs = this.computeInitialReplyDelayMs(config);
     entry.scheduledDelayMs = debounceMs;
 
-    // Start subtle "escribiendo..." while preparing the reply
+    // Realistic reading pause (~35% of wait = ~3s), then start "escribiendo..." for remaining ~5-6.5s
+    const startTypingAt = Math.min(3500, Math.max(1200, Math.floor(debounceMs * 0.35)));
     entry.typingTimer = setTimeout(() => {
       if (this.sock && this.status === 'connected') {
         this.sock.sendPresenceUpdate('composing', entry.remoteJid).catch(() => {});
       }
       this.emit('typing', { jid: chatKeyJid, isTyping: true });
-    }, Math.min(1200, Math.floor(debounceMs * 0.3)));
+    }, startTypingAt);
 
     entry.timer = setTimeout(() => {
       this.incomingBuffers.delete(chatKeyJid);
@@ -1180,12 +1566,37 @@ export class WhatsAppManager extends EventEmitter {
     }
 
     const schedule = evaluateSchedule(config);
+    const antiBan = this.getAntiBanConfig(config);
+    if (antiBan.enabled && antiBan.botToBotShield) {
+      const botCheck = detectAutomatedOrServiceSender({
+        senderName,
+        chatName: chat.name,
+        text: combinedText
+      });
+      if (botCheck.isBot) {
+        this.emit('typing', { jid: chatKeyJid, isTyping: false });
+        this.silenceExternalBotChat(chat, botCheck.reason);
+        return;
+      }
+    }
+
     const alreadySentCard =
       Array.isArray(chat.crm?.sentRuleIds) &&
       (chat.crm.sentRuleIds.includes('kw_capi_ventas') || chat.crm.sentRuleIds.includes('kw_resend_image'));
     const alreadyGreeted = hasRecentGreetingInChat(chat);
     const firstBotReply = isFirstBotReplyToProspect(chat);
     const normCombined = normalizeSimpleText(combinedText);
+
+    // Warm-up hourly & daily new-contact cap check
+    const quota = this.checkWarmUpLimits(chat.jid, config, firstBotReply);
+    if (!quota.allowed) {
+      this.emit('typing', { jid: chatKeyJid, isTyping: false });
+      this.emit('log', {
+        level: 'warn',
+        text: `🛡️ Límite de calentamiento anti-ban alcanzado (${quota.reason}). Respuesta automática pausada para "${chat.name}" (puedes responder manualmente).`
+      });
+      return;
+    }
 
     // Track customer goal, opt-out, or explicit agreed follow-up hour immediately
     const detectedGoal = detectCustomerGoal(normCombined);
@@ -1205,11 +1616,14 @@ export class WhatsAppManager extends EventEmitter {
     }
 
     if (earlyPatch.followUpOptOut) {
+      // Auto-pause AI immediately after a polite farewell so uninterested users NEVER report spam!
+      setChatAiPaused(chat.jid, true);
+      this.emit('chats-updated');
       this.enqueueFixedReplies(
         chat.jid,
         remoteJid,
-        ['Entendido 😊 No te enviaremos más mensajes por aquí. Si algún día tienes una consulta, nos escribes con confianza.'],
-        { senderLabel: 'Baja de seguimiento', duringSleep: schedule.isSleepWindow }
+        ['¡Entendido! 😊 Disculpa la molestia, no te volveremos a escribir por aquí. Que tengas un excelente día.'],
+        { senderLabel: 'Baja automática (Anti-reporte)', duringSleep: schedule.isSleepWindow, skipMediaFilter: true }
       );
       return;
     }
@@ -1561,7 +1975,7 @@ export class WhatsAppManager extends EventEmitter {
             mediaFile: muestraRule.mediaFiles?.[0] || muestraRule.mediaFile,
             mediaId: muestraRule.mediaId || '',
             afterMediaText: closing,
-            mediaIntervalMs: muestraRule.mediaIntervalMs || 3000,
+            mediaIntervalMs: muestraRule.mediaIntervalMs || 9000,
             onSequenceCompleted: () => {
               updateChatCrm(chat.jid, { lastSamplesSentAt: Date.now(), priceSharedAt: Date.now() });
               this.emit('chats-updated');
@@ -1704,21 +2118,63 @@ export class WhatsAppManager extends EventEmitter {
           crmPatch.pendingMenuAt = Date.now();
         }
 
+        const aiCredsForRule = resolveAiSettings(config);
+        const shouldUseAiReasoningForRule =
+          rule.actionType === 'ai_guide' ||
+          (antiBan.enabled && antiBan.aiFirstReasoning && rule.actionType !== 'menu' && Boolean(aiCredsForRule.apiKey));
+
+        if (shouldUseAiReasoningForRule && (schedule.shouldReplyAi || rule.when === 'always')) {
+          if (Object.keys(crmPatch).length) {
+            updateChatCrm(chat.jid, crmPatch);
+            this.emit('chats-updated');
+          }
+          if (!aiCredsForRule.apiKey) {
+            this.emit('log', { level: 'warn', text: `Falta clave API para responder regla IA "${rule.name}".` });
+            this.emit('typing', { jid: chatKeyJid, isTyping: false });
+            return;
+          }
+          const ruleSuggestedMedia = (kwMatch.mediaFiles?.length ? kwMatch.mediaFiles : (kwMatch.mediaFile ? [kwMatch.mediaFile] : []))
+            .filter((f) => {
+              const id = String(f).replace(/\.[^.]+$/, '').toUpperCase();
+              return !PRIVATE_MEDIA_IDS.has(id) || mapasElig.eligible;
+            });
+          const guideParts = [
+            `Intención detectada (${rule.name}, disparador "${kwMatch.matchedKeyword}").`,
+            rule.response ? `Guía sugerida (NO la copies literal, adáptala naturalmente a lo que dijo el usuario): ${rule.response}` : ''
+          ].filter(Boolean);
+          this.enqueueAiReply(chat.jid, remoteJid, combinedText, senderName || chat.name, {
+            isSleepMode: schedule.isSleepWindow,
+            keywordGuide: guideParts.join('\n'),
+            suggestedMediaFiles: ruleSuggestedMedia,
+            afterMediaText: rule.id === 'kw_muestra' ? buildContextualSampleClosing(kwMatch.afterMediaText || '', chat) : '',
+            markRuleId: rule.sendOncePerChat ? rule.id : '',
+            isPaymentRule: rule.id === 'kw_yape_qr' || rule.id === 'kw_yape_number' || rule.id === 'kw_yape',
+            alreadySentCard,
+            alreadyGreeted,
+            isFirstBotReply: firstBotReply
+          });
+          return;
+        }
+
         if ((rule.actionType === 'exact' || rule.actionType === 'menu') && (kwMatch.replyMessages.length > 0 || kwMatch.mediaFile || (kwMatch.mediaFiles && kwMatch.mediaFiles.length > 0))) {
           // Enforce hard server gate on private Mapas images even on manual keyword rules!
-          const allowedFiles = (kwMatch.mediaFiles?.length ? kwMatch.mediaFiles : (kwMatch.mediaFile ? [kwMatch.mediaFile] : []))
+          let allowedFiles = (kwMatch.mediaFiles?.length ? kwMatch.mediaFiles : (kwMatch.mediaFile ? [kwMatch.mediaFile] : []))
             .filter((f) => {
               const id = String(f).replace(/\.[^.]+$/, '').toUpperCase();
               return !PRIVATE_MEDIA_IDS.has(id) || mapasElig.eligible;
             });
 
           let effectiveMediaId = kwMatch.mediaId || '';
-          // Universal first-reply visual rule: first bot response to a prospect ALWAYS includes a reference image
-          // (except pure support/transparency/receipt/decline/number-fallback turns).
-          if (firstBotReply && allowedFiles.length === 0 && !NON_VISUAL_RULE_IDS.has(rule.id)) {
+          // Universal first-reply visual rule ONLY when 2-step anti-ban first-contact mode is OFF
+          if (firstBotReply && allowedFiles.length === 0 && !NON_VISUAL_RULE_IDS.has(rule.id) && !(antiBan.enabled && antiBan.twoStepFirstContact)) {
             allowedFiles.push(WELCOME_CONTENT_MEDIA_FILE);
             effectiveMediaId = WELCOME_CONTENT_MEDIA_ID;
           }
+
+          // Enforce 2-step first contact & anti-duplicate-media cooldown
+          const filteredMedia = this.filterAllowedMediaForAntiBan(chat, allowedFiles, combinedText, config);
+          allowedFiles = filteredMedia.allowed;
+          if (!allowedFiles.length) effectiveMediaId = '';
 
           // Defer marking sendOncePerChat until media delivery succeeds when media is required!
           const deferRuleMarkToMedia = Boolean(rule.sendOncePerChat && allowedFiles.length > 0);
@@ -1868,6 +2324,8 @@ export class WhatsAppManager extends EventEmitter {
         }
 
         const config = loadConfig();
+        const freshChatForFixed = getChatByJid(chatKeyJid);
+        const isFirstContactFixed = isFirstBotReplyToProspect(freshChatForFixed);
         const intervalMs = this.computeMediaIntervalMs(config, opts.mediaIntervalMs);
         const seqState = { epoch: expectedEpoch, aborted: false, cancelSleep: null };
         const rawMediaList = Array.isArray(opts.mediaFiles) && opts.mediaFiles.length
@@ -1891,7 +2349,7 @@ export class WhatsAppManager extends EventEmitter {
           const list = Array.isArray(messages) && messages.length ? messages : (resolvedMediaList.length ? [''] : []);
           let firstSentMsg = null;
 
-          // 1. Send text bubbles (attaching first image as caption on bubble 0 if present)
+          // 1. Send text bubbles (attaching first image as caption on bubble 0 if present) through global anti-ban pacing queue
           for (let i = 0; i < list.length; i++) {
             if (seqState.aborted || (!opts.ignoreEpoch && expectedEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0))) {
               return;
@@ -1906,7 +2364,7 @@ export class WhatsAppManager extends EventEmitter {
               } catch {
                 // optional
               }
-              await this.interruptibleSleep(1100, seqState);
+              await this.interruptibleSleep(this.testTimingOverrides ? 30 : randomBetweenMs(2500, 4000), seqState);
               if (seqState.aborted) return;
             }
 
@@ -1918,14 +2376,19 @@ export class WhatsAppManager extends EventEmitter {
             let retryMediaId = '';
             let firstImgDelivered = false;
             if (firstImg) {
-              const imgRes = await this.sendImageWithCaptionRetry({
-                replyToJid,
-                mediaAbs: firstImg.abs,
-                mediaId: opts.mediaId || firstImg.id,
-                mediaUrl: firstImg.url,
-                caption: replyText,
-                seqState
-              });
+              const imgRes = await this.withGlobalSendSlot(
+                () =>
+                  this.sendImageWithCaptionRetry({
+                    replyToJid,
+                    mediaAbs: firstImg.abs,
+                    mediaId: opts.mediaId || firstImg.id,
+                    mediaUrl: firstImg.url,
+                    caption: replyText,
+                    seqState
+                  }),
+                { config, chatKeyJid, seqState, isFirstContact: isFirstContactFixed && i === 0 }
+              );
+              if (!imgRes) return;
               sent = imgRes.primarySent;
               storedMediaUrl = imgRes.storedMediaUrl;
               storedMediaId = imgRes.storedMediaId;
@@ -1940,7 +2403,10 @@ export class WhatsAppManager extends EventEmitter {
                 this.emit('chats-updated');
               }
             } else {
-              sent = await this.sock.sendMessage(replyToJid, { text: replyText });
+              sent = await this.withGlobalSendSlot(
+                () => this.sock.sendMessage(replyToJid, { text: replyText }),
+                { config, chatKeyJid, seqState, isFirstContact: isFirstContactFixed && i === 0 }
+              );
             }
 
             if (!sent && !replyText && !storedMediaUrl && !retryImageSent) continue;
@@ -1997,22 +2463,28 @@ export class WhatsAppManager extends EventEmitter {
             }
           }
 
-          // 2. Send remaining images in sequence with 5-second pause between images; stop immediately on topic change!
+          // 2. Send remaining images in sequence with 8-10s human pause between images; stop immediately on topic change!
           for (let j = 1; j < resolvedMediaList.length; j++) {
             if (seqState.aborted || (!opts.ignoreEpoch && expectedEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0))) {
               return;
             }
-            await this.interruptibleSleep(intervalMs, seqState);
+            const stepWait = this.computeMediaIntervalMs(config, opts.mediaIntervalMs);
+            await this.interruptibleSleep(stepWait, seqState);
             if (seqState.aborted || (!opts.ignoreEpoch && expectedEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0))) {
               return;
             }
             const extra = resolvedMediaList[j];
             try {
               const imgBuffer = fs.readFileSync(extra.abs);
-              const sent = await this.sock.sendMessage(replyToJid, {
-                image: imgBuffer,
-                mimetype: getImageMimeType(extra.abs)
-              });
+              const sent = await this.withGlobalSendSlot(
+                () =>
+                  this.sock.sendMessage(replyToJid, {
+                    image: imgBuffer,
+                    mimetype: getImageMimeType(extra.abs)
+                  }),
+                { config, chatKeyJid, seqState, skipGlobalGap: true }
+              );
+              if (!sent) return;
               const sentId = sent?.key?.id || `kw_img_${Date.now()}_${j}`;
               this.trackSentId(this.botSentIds, sentId);
               const { message, chat } = appendMessage(chatKeyJid, {
@@ -2116,6 +2588,7 @@ export class WhatsAppManager extends EventEmitter {
         return;
       }
 
+      const antiBan = this.getAntiBanConfig(freshConfig);
       const mapasElig = canAccessMapasOffer(chatKeyJid, freshConfig);
       // Stage-gated media list: exclude private Mapas images unless verified buyer!
       const availableMedia = listMediaFiles().filter(
@@ -2127,6 +2600,8 @@ export class WhatsAppManager extends EventEmitter {
           (freshChat.crm.sentRuleIds.includes('kw_capi_ventas') || freshChat.crm.sentRuleIds.includes('kw_resend_image')));
       const alreadyGreeted = runtimeOpts.alreadyGreeted ?? hasRecentGreetingInChat(freshChat);
       const isFirstBotReply = runtimeOpts.isFirstBotReply ?? isFirstBotReplyToProspect(freshChat);
+      const twoStepActive = Boolean(antiBan.enabled && antiBan.twoStepFirstContact);
+      const recentlySentMediaIds = this.getRecentlySentMediaIds(freshChat, antiBan.mediaResendCooldownMs);
 
       const { replyText, crmMeta, modelUsed, failoverUsed } = await generateAIReply({
         config: freshConfig,
@@ -2140,6 +2615,8 @@ export class WhatsAppManager extends EventEmitter {
         alreadySentCard,
         alreadyGreeted,
         isFirstBotReply,
+        twoStepFirstContact: twoStepActive,
+        recentlySentMediaIds,
         mapasEligible: mapasElig.eligible,
         mapasExpired: mapasElig.mapsOfferExpired,
         mapasExpiresLabel: mapasElig.mapsOfferExpiresLabel
@@ -2152,8 +2629,19 @@ export class WhatsAppManager extends EventEmitter {
         });
       }
 
-      // Create/reuse open order if AI detected explicit purchase intent
-      if (crmMeta?.orderIntent === 'LIBRO_CAPI' && !mapasElig.hasPaidLibro) {
+      // AI-REASONED ANTI-BOT / NON-COMMERCIAL SILENCE GATE!
+      if (crmMeta?.ignoreChat || crmMeta?.isOtherBot || !String(replyText || '').trim()) {
+        this.silenceExternalBotChat(
+          freshChat,
+          crmMeta?.isOtherBot
+            ? `razonamiento_IA_detecto_otro_bot (${modelUsed})`
+            : `razonamiento_IA_no_comercial (${modelUsed})`
+        );
+        return;
+      }
+
+      // Create/reuse open order ONLY if AI confirmed genuine human purchase intent (never for bots!)
+      if ((crmMeta?.orderIntent === 'LIBRO_CAPI' || runtimeOpts.isPaymentRule) && !mapasElig.hasPaidLibro) {
         createOrReuseOpenOrder({ jid: chatKeyJid, chatName: freshChat.name, phone: freshChat.phone, sku: 'LIBRO_CAPI', config: freshConfig });
         this.emit('orders-updated');
       } else if (crmMeta?.orderIntent === 'MAPAS_CAPI' && mapasElig.eligible) {
@@ -2166,17 +2654,27 @@ export class WhatsAppManager extends EventEmitter {
         ...(runtimeOpts.forceSendImage ? [runtimeOpts.forceSendImage] : []),
         ...(Array.isArray(crmMeta?.sendImages) ? crmMeta.sendImages : (crmMeta?.sendImage ? [crmMeta.sendImage] : []))
       ];
-      const resolvedList = [...new Set(reqIds)]
+      let resolvedList = [...new Set(reqIds)]
         .map((id) => resolveMediaByIdOrFile(id))
         .filter((m) => m && (!PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || mapasElig.eligible));
 
-      // Hard first-reply guarantee: first bot reply to a new prospect ALWAYS carries an appropriate image
-      if (isFirstBotReply && resolvedList.length === 0 && !crmMeta?.followUpOptOut && !crmMeta?.needsHuman) {
+      // Hard first-reply guarantee ONLY when 2-step anti-ban mode is OFF
+      if (!twoStepActive && isFirstBotReply && resolvedList.length === 0 && !crmMeta?.followUpOptOut && !crmMeta?.needsHuman) {
         const normIn = normalizeSimpleText(incomingText);
         const asksPriceOrOffer = /\b(cuanto cuesta|cuanto esta|cuanto vale|precio|costo|que oferta|oferta)\b/.test(normIn);
         const fallbackMedia = resolveMediaByIdOrFile(asksPriceOrOffer ? SALES_PRICE_MEDIA_FILE : WELCOME_CONTENT_MEDIA_FILE);
         if (fallbackMedia) resolvedList.push(fallbackMedia);
       }
+
+      // Enforce 2-step first contact (no unsolicited image on Turn 1) & 30-min duplicate-media cooldown!
+      const mediaGate = this.filterAllowedMediaForAntiBan(freshChat, resolvedList, incomingText, freshConfig);
+      if (mediaGate.suppressedReasons.length > 0) {
+        this.emit('log', {
+          level: 'info',
+          text: `🛡️ Protección multimedia en "${freshChat.name}": imagen omitida (${mediaGate.suppressedReasons.join(', ')}).`
+        });
+      }
+      resolvedList = mediaGate.allowed;
 
       const primaryMedia = resolvedList[0] || null;
 
@@ -2188,13 +2686,18 @@ export class WhatsAppManager extends EventEmitter {
       let aiRetryMediaId = '';
       let primaryMediaDelivered = false;
       if (primaryMedia) {
-        const imgRes = await this.sendImageWithCaptionRetry({
-          replyToJid,
-          mediaAbs: primaryMedia.absPath,
-          mediaId: primaryMedia.id,
-          mediaUrl: primaryMedia.url,
-          caption: replyText
-        });
+        const imgRes = await this.withGlobalSendSlot(
+          () =>
+            this.sendImageWithCaptionRetry({
+              replyToJid,
+              mediaAbs: primaryMedia.absPath,
+              mediaId: primaryMedia.id,
+              mediaUrl: primaryMedia.url,
+              caption: replyText
+            }),
+          { config: freshConfig, chatKeyJid, isFirstContact: isFirstBotReply }
+        );
+        if (!imgRes) return;
         sent = imgRes.primarySent;
         storedMediaUrl = imgRes.storedMediaUrl;
         storedMediaId = imgRes.storedMediaId;
@@ -2209,7 +2712,10 @@ export class WhatsAppManager extends EventEmitter {
           });
         }
       } else {
-        sent = await this.sock.sendMessage(replyToJid, { text: replyText });
+        sent = await this.withGlobalSendSlot(
+          () => this.sock.sendMessage(replyToJid, { text: replyText }),
+          { config: freshConfig, chatKeyJid, isFirstContact: isFirstBotReply }
+        );
       }
 
       const sentId = sent?.key?.id || `ai_${Date.now()}`;
@@ -2248,24 +2754,29 @@ export class WhatsAppManager extends EventEmitter {
         }
       }
 
-      // Send any additional sample images requested by AI with 5-second pause (interruptible on topic change)
+      // Send any additional sample images requested by AI with 8-10s human pause (interruptible on topic change)
       if (resolvedList.length > 1) {
         const aiEpoch = this.chatTurnEpoch.get(chatKeyJid) || 0;
         const aiSeqState = { epoch: aiEpoch, aborted: false, cancelSleep: null };
         this.activeSequences.set(chatKeyJid, aiSeqState);
-        const aiMediaInterval = this.computeMediaIntervalMs(freshConfig, 3000);
         try {
           for (let j = 1; j < resolvedList.length; j++) {
             if (aiSeqState.aborted || aiEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0)) break;
+            const aiMediaInterval = this.computeMediaIntervalMs(freshConfig, 9000);
             await this.interruptibleSleep(aiMediaInterval, aiSeqState);
             if (aiSeqState.aborted || aiEpoch !== (this.chatTurnEpoch.get(chatKeyJid) || 0)) break;
             const extra = resolvedList[j];
             try {
               const buf = fs.readFileSync(extra.absPath);
-              const extraSent = await this.sock.sendMessage(replyToJid, {
-                image: buf,
-                mimetype: getImageMimeType(extra.absPath)
-              });
+              const extraSent = await this.withGlobalSendSlot(
+                () =>
+                  this.sock.sendMessage(replyToJid, {
+                    image: buf,
+                    mimetype: getImageMimeType(extra.absPath)
+                  }),
+                { config: freshConfig, chatKeyJid, seqState: aiSeqState, skipGlobalGap: true }
+              );
+              if (!extraSent) break;
               const extraId = extraSent?.key?.id || `ai_img_${Date.now()}_${j}`;
               this.trackSentId(this.botSentIds, extraId);
               const { message: extraMsg, chat: extraChat } = appendMessage(chatKeyJid, {
@@ -2285,6 +2796,34 @@ export class WhatsAppManager extends EventEmitter {
               }
             } catch (exErr) {
               console.error(`Error enviando muestra adicional ${extra.id}:`, exErr.message);
+            }
+          }
+          // Send contextual closing after multi-sample sequence if provided and uninterrupted
+          const afterSampleText = String(runtimeOpts.afterMediaText || '').trim();
+          if (afterSampleText && !aiSeqState.aborted && aiEpoch === (this.chatTurnEpoch.get(chatKeyJid) || 0)) {
+            await this.interruptibleSleep(this.computeAfterMediaPauseMs(), aiSeqState);
+            if (!aiSeqState.aborted && aiEpoch === (this.chatTurnEpoch.get(chatKeyJid) || 0)) {
+              const sentClose = await this.withGlobalSendSlot(
+                () => this.sock.sendMessage(replyToJid, { text: afterSampleText }),
+                { config: freshConfig, chatKeyJid, seqState: aiSeqState, skipGlobalGap: true }
+              );
+              if (sentClose) {
+                const closeId = sentClose?.key?.id || `ai_end_${Date.now()}`;
+                this.trackSentId(this.botSentIds, closeId);
+                const { message: cMsg, chat: cChat } = appendMessage(chatKeyJid, {
+                  id: closeId,
+                  fromMe: true,
+                  isAi: true,
+                  duringSleep: Boolean(runtimeOpts.isSleepMode),
+                  senderName: freshConfig.assistantName || 'Agente Comercial',
+                  text: afterSampleText,
+                  timestamp: Date.now(),
+                  status: 'sent'
+                });
+                if (cMsg) {
+                  this.emit('message', { jid: cChat.jid, message: cMsg, chat: cChat });
+                }
+              }
             }
           }
         } finally {
@@ -2437,31 +2976,49 @@ export class WhatsAppManager extends EventEmitter {
       if (this.isDuplicateSend(dedupeKey, 24 * 3600 * 1000)) continue;
 
       try {
+        const abFollow = this.getAntiBanConfig(config);
         const receivedSamples = Number(crm.lastSamplesSentAt) > 0;
+        const allowFollowUpMedia = receivedSamples && !(abFollow.enabled && abFollow.safeFollowUpTextOnly);
         const firstName = (chat.name || '').split(' ')[0] || 'hola';
-        const text = (receivedSamples ? samplesMsg : generalMsg).replaceAll('{nombre}', firstName);
+        const text = (allowFollowUpMedia ? samplesMsg : generalMsg).replaceAll('{nombre}', firstName);
+
+        const fuQuota = this.checkWarmUpLimits(chat.jid, config, false, now);
+        if (!fuQuota.allowed) {
+          skippedCount++;
+          continue;
+        }
 
         let sent = null;
         let storedMediaUrl = '';
         let storedMediaId = '';
 
-        if (receivedSamples) {
+        if (allowFollowUpMedia) {
           const qrAbs = resolveMediaFilePath(samplesMediaFile) || resolveMediaFilePath(YAPE_QR_MEDIA_FILE);
           if (qrAbs) {
             const imgBuffer = fs.readFileSync(qrAbs);
             const bn = path.basename(qrAbs);
-            sent = await this.sock.sendMessage(chat.jid, {
-              image: imgBuffer,
-              mimetype: getImageMimeType(qrAbs),
-              caption: text
-            });
+            sent = await this.withGlobalSendSlot(
+              () =>
+                this.sock.sendMessage(chat.jid, {
+                  image: imgBuffer,
+                  mimetype: getImageMimeType(qrAbs),
+                  caption: text
+                }),
+              { config, chatKeyJid: chat.jid }
+            );
             storedMediaUrl = `/media/${encodeURIComponent(bn)}`;
             storedMediaId = YAPE_QR_MEDIA_ID;
           } else {
-            sent = await this.sock.sendMessage(chat.jid, { text });
+            sent = await this.withGlobalSendSlot(
+              () => this.sock.sendMessage(chat.jid, { text }),
+              { config, chatKeyJid: chat.jid }
+            );
           }
         } else {
-          sent = await this.sock.sendMessage(chat.jid, { text });
+          sent = await this.withGlobalSendSlot(
+            () => this.sock.sendMessage(chat.jid, { text }),
+            { config, chatKeyJid: chat.jid }
+          );
         }
 
         const sentId = sent?.key?.id || `fu_${now}`;
@@ -2472,7 +3029,7 @@ export class WhatsAppManager extends EventEmitter {
           id: sentId,
           fromMe: true,
           isAi: true,
-          senderName: receivedSamples ? 'Seguimiento tras muestras (QR)' : 'Seguimiento automático (60 min)',
+          senderName: allowFollowUpMedia ? 'Seguimiento tras muestras (QR)' : 'Seguimiento automático (60 min)',
           text,
           mediaUrl: storedMediaUrl,
           mediaId: storedMediaId,
@@ -2483,7 +3040,7 @@ export class WhatsAppManager extends EventEmitter {
           followUpSentAt: now,
           followUpCount: (crm.followUpCount || 0) + 1,
           followUpScheduledAt: 0,
-          addTag: receivedSamples ? 'Seguimiento con QR enviado' : 'Seguimiento enviado'
+          addTag: allowFollowUpMedia ? 'Seguimiento con QR enviado' : 'Seguimiento enviado'
         });
         sentCount++;
 
@@ -2492,7 +3049,7 @@ export class WhatsAppManager extends EventEmitter {
           this.emit('chats-updated');
           this.emit('log', {
             level: 'info',
-            text: `Seguimiento de silencio enviado a "${updated.name}" (${receivedSamples ? 'tras muestras + QR Yape' : 'consulta general'}).`
+            text: `Seguimiento de silencio enviado a "${updated.name}" (${allowFollowUpMedia ? 'tras muestras + QR Yape' : 'solo texto seguro'}).`
           });
         }
       } catch (err) {

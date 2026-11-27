@@ -256,20 +256,30 @@ function renderWaStatus() {
     $('deviceAccountName').textContent = user?.name || 'WhatsApp Conectado';
     $('deviceAccountPhone').textContent = user?.phone || '';
   } else {
-    const cls = status === 'disconnected' ? 'status-dot err' : 'status-dot warn';
+    const isSuspended = status === 'suspended';
+    const cls = (status === 'disconnected' || isSuspended) ? 'status-dot err' : 'status-dot warn';
     sideDot.className = cls;
     qrDot.className = cls;
     qrText.textContent = statusMessage || 'Esperando código QR...';
 
-    $('sidebarAvatar').textContent = 'QR';
-    $('sidebarAccountName').textContent = status === 'qr' ? 'Esperando escaneo' : 'Sin vincular';
-    $('sidebarAccountPhone').textContent = 'Haz clic para conectar';
+    $('sidebarAvatar').textContent = isSuspended ? '!' : 'QR';
+    $('sidebarAccountName').textContent = isSuspended
+      ? 'Cuenta restringida'
+      : (status === 'qr' ? 'Esperando escaneo' : 'Sin vincular');
+    $('sidebarAccountPhone').textContent = isSuspended ? 'Revisa WhatsApp en tu celular' : 'Haz clic para conectar';
 
     $('fullQrFrame').classList.remove('hidden');
     $('connectedDeviceBox').classList.add('hidden');
 
     if (qrDataUrl) {
       $('fullQrFrame').innerHTML = `<img src="${qrDataUrl}" alt="Código QR de WhatsApp" />`;
+    } else if (isSuspended || status === 'disconnected') {
+      $('fullQrFrame').innerHTML = `
+        <div class="qr-loader" style="padding:18px;text-align:center;">
+          <strong style="color:#ef4444;font-size:0.95rem;">${isSuspended ? '⚠️ Cuenta suspendida o restringida' : 'Sesión desconectada'}</strong>
+          <span style="margin-top:8px;display:block;font-size:0.84rem;line-height:1.4;">${escapeHtml(statusMessage || 'Pulsa Reconectar cuando tu teléfono esté listo.')}</span>
+        </div>
+      `;
     } else {
       $('fullQrFrame').innerHTML = `
         <div class="qr-loader">
@@ -2283,11 +2293,21 @@ function populateAllSettings(cfg) {
   $('cfgAutoFailover').checked = cfg.autoFailover !== false;
   $('cfgTemp').value = cfg.temperature ?? 0.35;
   $('cfgTempVal').textContent = String(cfg.temperature ?? 0.35);
-  $('cfgHistory').value = cfg.maxHistoryMessages ?? 10;
-  $('cfgDelay').value = cfg.replyDelayMs ?? 1200;
+  $('cfgHistory').value = cfg.maxHistoryMessages ?? 16;
+  $('cfgDelay').value = cfg.replyDelayMs ?? 9000;
   $('cfgBotEnabled').checked = Boolean(cfg.botEnabled);
   $('cfgPauseOnHuman').checked = Boolean(cfg.pauseOnHumanReply);
   $('cfgReplyGroups').checked = Boolean(cfg.replyInGroups);
+
+  const ab = cfg.antiBan || {};
+  if ($('cfgAiFirstReasoning')) $('cfgAiFirstReasoning').checked = ab.aiFirstReasoning !== false;
+  if ($('cfgBotToBotShield')) $('cfgBotToBotShield').checked = ab.botToBotShield !== false;
+  if ($('cfgTwoStepFirstContact')) $('cfgTwoStepFirstContact').checked = ab.twoStepFirstContact !== false;
+  if ($('cfgSafeFollowUpTextOnly')) $('cfgSafeFollowUpTextOnly').checked = ab.safeFollowUpTextOnly !== false;
+  if ($('cfgDelayMinSec')) $('cfgDelayMinSec').value = Math.round((ab.replyDelayMinMs ?? cfg.replyDelayMinMs ?? 8000) / 1000);
+  if ($('cfgDelayMaxSec')) $('cfgDelayMaxSec').value = Math.round((ab.replyDelayMaxMs ?? cfg.replyDelayMaxMs ?? 10000) / 1000);
+  if ($('cfgMaxMsgsPerHour')) $('cfgMaxMsgsPerHour').value = ab.maxMessagesPerHour ?? 45;
+  if ($('cfgMaxNewPerDay')) $('cfgMaxNewPerDay').value = ab.maxNewContactsPerDay ?? 40;
 
   $('cfgBusinessName').value = cfg.businessName || '';
   $('cfgAssistantName').value = cfg.assistantName || '';
@@ -2340,6 +2360,9 @@ function collectFullConfigPayload() {
   const openaiModel = selModel === '__custom__' ? $('cfgCustomModel').value.trim() : selModel;
   const prevCfg = state.config || {};
   const prevFollow = prevCfg.salesPlaybook?.autoFollowUp || {};
+  const prevAntiBan = prevCfg.antiBan || {};
+  const delayMinSec = Math.max(3, Number($('cfgDelayMinSec')?.value || 8));
+  const delayMaxSec = Math.max(delayMinSec, Number($('cfgDelayMaxSec')?.value || 10));
 
   return {
     aiProvider: provider,
@@ -2352,7 +2375,26 @@ function collectFullConfigPayload() {
     detectedModels: state.detectedModels,
     temperature: Number($('cfgTemp').value),
     maxHistoryMessages: Number($('cfgHistory').value),
-    replyDelayMs: Number($('cfgDelay').value),
+    replyDelayMs: Number($('cfgDelay').value) || Math.round(((delayMinSec + delayMaxSec) / 2) * 1000),
+    replyDelayMinMs: delayMinSec * 1000,
+    replyDelayMaxMs: delayMaxSec * 1000,
+    mediaSequenceIntervalMs: delayMinSec * 1000,
+    antiBan: {
+      ...prevAntiBan,
+      enabled: true,
+      aiFirstReasoning: $('cfgAiFirstReasoning') ? $('cfgAiFirstReasoning').checked : true,
+      botToBotShield: $('cfgBotToBotShield') ? $('cfgBotToBotShield').checked : true,
+      twoStepFirstContact: $('cfgTwoStepFirstContact') ? $('cfgTwoStepFirstContact').checked : true,
+      safeFollowUpTextOnly: $('cfgSafeFollowUpTextOnly') ? $('cfgSafeFollowUpTextOnly').checked : true,
+      replyDelayMinMs: delayMinSec * 1000,
+      replyDelayMaxMs: delayMaxSec * 1000,
+      mediaIntervalMinMs: delayMinSec * 1000,
+      mediaIntervalMaxMs: delayMaxSec * 1000,
+      globalSendGapMinMs: delayMinSec * 1000,
+      globalSendGapMaxMs: delayMaxSec * 1000,
+      maxMessagesPerHour: Number($('cfgMaxMsgsPerHour')?.value || 45),
+      maxNewContactsPerDay: Number($('cfgMaxNewPerDay')?.value || 40)
+    },
     botEnabled: $('cfgBotEnabled').checked,
     pauseOnHumanReply: $('cfgPauseOnHuman').checked,
     replyInGroups: $('cfgReplyGroups').checked,

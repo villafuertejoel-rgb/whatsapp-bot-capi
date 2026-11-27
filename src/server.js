@@ -4,9 +4,11 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import sharp from 'sharp';
 import { Server as SocketIOServer } from 'socket.io';
 import {
   MEDIA_DIR,
+  DEFAULT_ANTIBAN,
   ensureMediaDir,
   listMediaFiles,
   resolveMediaByIdOrFile,
@@ -73,7 +75,7 @@ import {
   getSalesDashboardMetrics,
   exportOrdersSafeCsv
 } from './orders.js';
-import { WhatsAppManager } from './whatsapp.js';
+import { WhatsAppManager, detectAutomatedOrServiceSender } from './whatsapp.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -181,6 +183,8 @@ app.get('/api/status', (_req, res) => {
     fallbackModel: config.fallbackModel || aiSettings.fallbackModel,
     schedule: config.schedule,
     scheduleStatus: evaluateSchedule(config),
+    antiBan: config.antiBan || DEFAULT_ANTIBAN,
+    antiBanStats: wa.getAntiBanStats(),
     analytics: getAnalytics()
   });
 });
@@ -417,7 +421,7 @@ app.get('/api/media', (_req, res) => {
   res.json({ ok: true, items: listMediaFiles() });
 });
 
-app.post('/api/media/upload', (req, res) => {
+app.post('/api/media/upload', async (req, res) => {
   try {
     ensureMediaDir();
     const rawName = String(req.body?.mediaId || req.body?.filename || `IMG_${Date.now()}`).trim();
@@ -426,19 +430,50 @@ app.post('/api/media/upload', (req, res) => {
     if (!m) {
       return res.status(400).json({ ok: false, error: 'Formato de imagen inválido (usa PNG, JPG o WEBP).' });
     }
-    const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+    const rawExt = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
     const safeBase = rawName.replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 60) || `IMG_${Date.now()}`;
-    const filename = `${safeBase}.${ext}`;
-    const buf = Buffer.from(m[2], 'base64');
-    if (buf.length > 10 * 1024 * 1024) {
+    const rawBuf = Buffer.from(m[2], 'base64');
+    if (rawBuf.length > 10 * 1024 * 1024) {
       return res.status(400).json({ ok: false, error: 'La imagen supera el límite de 10 MB.' });
     }
-    fs.writeFileSync(path.join(MEDIA_DIR, filename), buf);
-    pushLog({ level: 'success', text: `Imagen "${filename}" subida a la biblioteca de WhatsApp.` });
+
+    // Automatically compress uploaded images for WhatsApp anti-ban lightweight delivery (<150 KB target)
+    let outBuf = rawBuf;
+    let outExt = rawExt;
+    const isQrImage = /qr|yape/i.test(safeBase);
+    try {
+      if (rawExt !== 'gif') {
+        if (isQrImage) {
+          outExt = 'png';
+          outBuf = await sharp(rawBuf)
+            .resize({ width: 720, withoutEnlargement: true })
+            .png({ palette: true, quality: 85, compressionLevel: 9 })
+            .toBuffer();
+        } else {
+          outExt = 'jpg';
+          outBuf = await sharp(rawBuf)
+            .resize({ width: 1024, height: 1280, fit: 'inside', withoutEnlargement: true })
+            .jpeg({ quality: 78, mozjpeg: true, progressive: true })
+            .toBuffer();
+        }
+      }
+    } catch {
+      outBuf = rawBuf;
+      outExt = rawExt;
+    }
+
+    const filename = `${safeBase}.${outExt}`;
+    fs.writeFileSync(path.join(MEDIA_DIR, filename), outBuf);
+    const savedPct = rawBuf.length > 0 ? Math.max(0, Math.round((1 - outBuf.length / rawBuf.length) * 100)) : 0;
+    pushLog({
+      level: 'success',
+      text: `Imagen "${filename}" optimizada (${Math.round(outBuf.length / 1024)} KB, -${savedPct}%) y subida a la biblioteca.`
+    });
     res.json({
       ok: true,
       mediaFile: filename,
       mediaId: safeBase,
+      sizeBytes: outBuf.length,
       mediaUrl: `/media/${encodeURIComponent(filename)}`,
       items: listMediaFiles()
     });
@@ -463,6 +498,31 @@ app.post('/api/sandbox/chat', async (req, res) => {
 
     if (!userMessage) {
       return res.status(400).json({ ok: false, error: 'Escribe un mensaje para probar el agente.' });
+    }
+
+    const antiBanSim = { ...DEFAULT_ANTIBAN, ...(overrideConfig.antiBan || {}) };
+    if (antiBanSim.enabled && antiBanSim.botToBotShield) {
+      const botSimCheck = detectAutomatedOrServiceSender({
+        senderName: String(req.body?.senderName || ''),
+        text: userMessage
+      });
+      if (botSimCheck.isBot) {
+        return res.json({
+          ok: true,
+          source: 'anti_bot_shield',
+          matchedRuleName: `🛡️ Escudo Anti-Bot (${botSimCheck.reason})`,
+          reply: '🛡️ [Chat silenciado automáticamente: detectado como bot externo, cuenta oficial de banco/Yape o mensaje automático. En WhatsApp real NO se envía ninguna respuesta ni QR.]',
+          replies: [],
+          mediaUrl: '',
+          mediaUrls: [],
+          mediaId: '',
+          nextPendingMenuRuleId: '',
+          nextSentRuleIds: sentRuleIds,
+          crmMeta: { stage: 'lost', intentScore: 0, ignoreChat: true, isOtherBot: true, needsHuman: false },
+          modelUsed: 'Escudo Anti-Bot (0 tokens)',
+          latencyMs: 2
+        });
+      }
     }
 
     const normUserMsg = userMessage
@@ -691,40 +751,46 @@ app.post('/api/sandbox/chat', async (req, res) => {
     const alreadyGreetedSim =
       sentRuleIds.includes('kw_ad_entry') ||
       history.some((h) => h && (h.role === 'assistant' || h.fromMe) && /\b(hola|bienvenid|buen[oa]s)\b/i.test(String(h.content || h.text || '')));
+    const hasPriorBotReplySim = history.some((h) => h && (h.role === 'assistant' || h.fromMe));
     const hasPriorMediaSim = history.some((h) => h && (h.role === 'assistant' || h.fromMe) && Boolean(h.mediaUrl || h.mediaId));
-    const isFirstBotReplySim = !hasPriorMediaSim && !sentRuleIds.includes('kw_ad_entry');
+    const isFirstBotReplySim = !hasPriorBotReplySim && !hasPriorMediaSim && !sentRuleIds.includes('kw_ad_entry');
+    const twoStepActiveSim = Boolean(antiBanSim.enabled && antiBanSim.twoStepFirstContact);
     const nonVisualRulesSim = new Set(['kw_handoff', 'kw_who_are_you', 'kw_yape_number', 'kw_think_about_it']);
 
     let keywordGuide = '';
     let forceSendImage = '';
     let markRuleId = '';
+    const aiCredsSim = resolveAiSettings(overrideConfig);
     if (kwMatch && kwMatch.type === 'rule') {
       const rule = kwMatch.rule;
-      const normUser = userMessage.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-      const hasConcreteDoubt =
-        !(normUser.includes('hola, quiero informacion sobre los apuntes de ingles del profesor capi') && normUser.length < 95) &&
-        ['audio', 'video', 'clase', 'fisic', 'impres', 'plin', 'descuent', 'b1', 'b2', 'examen', 'certific', 'hablar fluido', 'conversacion', '12 tiempos', 'ejercic', 'bono', '200 frases', 'pagina', 'temas', 'titular', 'sirve para', 'explica'].some((t) => normUser.includes(t));
+      const shouldAiReasonSim =
+        rule.actionType === 'ai_guide' ||
+        (antiBanSim.enabled && antiBanSim.aiFirstReasoning && rule.actionType !== 'menu' && Boolean(aiCredsSim.apiKey));
 
-      if ((rule.id === 'kw_ad_entry' || rule.id === 'kw_what_includes' || rule.id === 'kw_capi_ventas') && hasConcreteDoubt) {
-        keywordGuide =
-          'El cliente ya trajo una consulta concreta. Responde primero su duda con precisión usando el catálogo de 435 páginas y niveles A1/A2/B1. Usa Profesor_Capi_Que_Incluye (sin precio prematuro, salvo que pregunte el precio) y cierra con una pregunta útil.';
-        if (isFirstBotReplySim || rule.id === 'kw_what_includes') {
-          forceSendImage = WELCOME_CONTENT_MEDIA_FILE;
-        }
-        markRuleId = rule.id;
+      if (shouldAiReasonSim && aiCredsSim.apiKey) {
+        keywordGuide = [
+          `Intención detectada (${rule.name}, disparador "${kwMatch.matchedKeyword}").`,
+          rule.response ? `Guía sugerida (NO copies literal, razona y adáptala al mensaje): ${rule.response}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n');
+        markRuleId = rule.sendOncePerChat ? rule.id : '';
       } else {
         const nextSentRuleIds =
           rule.sendOncePerChat && !sentRuleIds.includes(rule.id)
             ? [...sentRuleIds, rule.id]
             : sentRuleIds;
         if ((rule.actionType === 'exact' || rule.actionType === 'menu') && (kwMatch.replyMessages.length > 0 || kwMatch.mediaUrl || (kwMatch.mediaUrls && kwMatch.mediaUrls.length > 0))) {
-          const allowedUrls = (kwMatch.mediaUrls?.length ? kwMatch.mediaUrls : (kwMatch.mediaUrl ? [kwMatch.mediaUrl] : []))
+          let allowedUrls = (kwMatch.mediaUrls?.length ? kwMatch.mediaUrls : (kwMatch.mediaUrl ? [kwMatch.mediaUrl] : []))
             .filter((u) => {
               const id = decodeURIComponent(u.split('/').pop() || '').replace(/\.[^.]+$/, '').toUpperCase();
               return !PRIVATE_MEDIA_IDS.has(id) || simulateMapasEligible;
             });
           let effectiveMediaId = kwMatch.mediaId || '';
-          if (isFirstBotReplySim && allowedUrls.length === 0 && !nonVisualRulesSim.has(rule.id)) {
+          if (twoStepActiveSim && isFirstBotReplySim) {
+            allowedUrls = [];
+            effectiveMediaId = '';
+          } else if (isFirstBotReplySim && allowedUrls.length === 0 && !nonVisualRulesSim.has(rule.id)) {
             allowedUrls.push(`/media/${encodeURIComponent(WELCOME_CONTENT_MEDIA_FILE)}`);
             effectiveMediaId = WELCOME_CONTENT_MEDIA_ID;
           }
@@ -741,7 +807,7 @@ app.post('/api/sandbox/chat', async (req, res) => {
             reply: simReplies.join('\n\n'),
             replies: simReplies,
             afterMediaText: kwMatch.afterMediaText || '',
-            mediaIntervalMs: kwMatch.mediaIntervalMs || 3000,
+            mediaIntervalMs: kwMatch.mediaIntervalMs || 9000,
             mediaUrl: allowedUrls[0] || '',
             mediaUrls: allowedUrls,
             mediaId: effectiveMediaId,
@@ -769,11 +835,14 @@ app.post('/api/sandbox/chat', async (req, res) => {
       (m) => !PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || simulateMapasEligible
     );
     const alreadySentCard = sentRuleIds.includes('kw_capi_ventas') || sentRuleIds.includes('kw_resend_image');
+    const recentlySentMediaIdsSim = history
+      .filter((h) => h && (h.role === 'assistant' || h.fromMe) && h.mediaId)
+      .map((h) => String(h.mediaId));
     const result = await generateAIReply({
       config: overrideConfig,
       history,
       userMessage,
-      senderName: 'Cliente de Prueba',
+      senderName: String(req.body?.senderName || 'Cliente de Prueba'),
       includeCrm: true,
       isSleepMode: simulateSleep,
       keywordGuide,
@@ -781,18 +850,41 @@ app.post('/api/sandbox/chat', async (req, res) => {
       alreadySentCard,
       alreadyGreeted: alreadyGreetedSim,
       isFirstBotReply: isFirstBotReplySim,
+      twoStepFirstContact: twoStepActiveSim,
+      recentlySentMediaIds: recentlySentMediaIdsSim,
       mapasEligible: simulateMapasEligible,
       mapasExpired: simulateMapasExpired
     });
+
+    if (result.crmMeta?.ignoreChat || result.crmMeta?.isOtherBot || !String(result.replyText || '').trim()) {
+      return res.json({
+        ok: true,
+        source: 'anti_bot_shield',
+        matchedRuleName: `🛡️ Razonamiento IA: bot externo o chat no comercial (${result.modelUsed})`,
+        reply: '🛡️ [La IA razonó que este mensaje es otro bot o no comercial. En WhatsApp real se silencia y pausa el chat sin enviar respuesta ni QR.]',
+        replies: [],
+        mediaUrl: '',
+        mediaUrls: [],
+        mediaId: '',
+        nextPendingMenuRuleId: '',
+        nextSentRuleIds: sentRuleIds,
+        crmMeta: result.crmMeta,
+        modelUsed: result.modelUsed,
+        failoverUsed: result.failoverUsed,
+        latencyMs: result.latencyMs
+      });
+    }
 
     const reqIds = [
       ...(forceSendImage ? [forceSendImage] : []),
       ...(Array.isArray(result.crmMeta?.sendImages) ? result.crmMeta.sendImages : (result.crmMeta?.sendImage ? [result.crmMeta.sendImage] : []))
     ];
-    const resolvedList = [...new Set(reqIds)]
+    let resolvedList = [...new Set(reqIds)]
       .map((id) => resolveMediaByIdOrFile(id))
       .filter((m) => m && (!PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || simulateMapasEligible));
-    if (isFirstBotReplySim && resolvedList.length === 0 && !result.crmMeta?.followUpOptOut && !result.crmMeta?.needsHuman) {
+    if (twoStepActiveSim && isFirstBotReplySim) {
+      resolvedList = [];
+    } else if (!twoStepActiveSim && isFirstBotReplySim && resolvedList.length === 0 && !result.crmMeta?.followUpOptOut && !result.crmMeta?.needsHuman) {
       const normSim = userMessage.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
       const asksPrice = /\b(cuanto cuesta|cuanto esta|cuanto vale|precio|costo|que oferta|oferta)\b/.test(normSim);
       const fallbackMedia = resolveMediaByIdOrFile(asksPrice ? SALES_PRICE_MEDIA_FILE : WELCOME_CONTENT_MEDIA_FILE);

@@ -11,11 +11,12 @@ export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 export const AUTH_DIR = path.join(ROOT_DIR, 'auth_info_baileys');
 
 export const MEDIA_FILE_ALIASES = {
-  capi_contenido: 'Profesor_Capi_Que_Incluye.png',
-  profesor_capi_que_incluye: 'Profesor_Capi_Que_Incluye.png',
-  capi_ventas: 'Profesor_Capi_Ventas_WhatsApp.png',
-  profesor_capi_ventas_whatsapp: 'Profesor_Capi_Ventas_WhatsApp.png',
-  capi_mapas_oferta: 'Profesor_Capi_Mapas_Promo_Compradores.png',
+  capi_contenido: 'Profesor_Capi_Que_Incluye.jpg',
+  profesor_capi_que_incluye: 'Profesor_Capi_Que_Incluye.jpg',
+  capi_ventas: 'Profesor_Capi_Ventas_WhatsApp.jpg',
+  profesor_capi_ventas_whatsapp: 'Profesor_Capi_Ventas_WhatsApp.jpg',
+  capi_mapas_oferta: 'Profesor_Capi_Mapas_Promo_Compradores.jpg',
+  profesor_capi_mapas_promo_compradores: 'Profesor_Capi_Mapas_Promo_Compradores.jpg',
   capi_mapas_muestra: 'Muestra_Mapas_p110_Preposiciones.jpg',
   capi_p018: 'Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg',
   capi_p028: 'Muestra_Capi_p028_Pronombres.jpg',
@@ -125,8 +126,32 @@ export const DEFAULT_CRM = {
   priceSharedAt: 0,
   greetedAt: 0,
   firstVisualSentAt: 0,
+  botDetectedAt: 0,
+  twoWayConfirmedAt: 0,
   lastCustomerMsgAt: 0,
   lastReplyAt: 0
+};
+
+export const DEFAULT_ANTIBAN = {
+  enabled: true,
+  aiFirstReasoning: true,
+  botToBotShield: true,
+  twoStepFirstContact: true,
+  delayedReadReceipt: true,
+  replyDelayMinMs: 8000,
+  replyDelayMaxMs: 10000,
+  mediaIntervalMinMs: 8000,
+  mediaIntervalMaxMs: 10000,
+  globalSendGapMinMs: 8000,
+  globalSendGapMaxMs: 10000,
+  batchBreakEvery: 12,
+  batchBreakMinMs: 20000,
+  batchBreakMaxMs: 35000,
+  maxRepliesPerChatPer10Min: 6,
+  maxMessagesPerHour: 45,
+  maxNewContactsPerDay: 40,
+  mediaResendCooldownMs: 30 * 60 * 1000,
+  safeFollowUpTextOnly: true
 };
 
 export const DEFAULT_SCHEDULE = {
@@ -277,12 +302,13 @@ export const DEFAULT_CONFIG = {
   openaiBaseUrl: '',
   autoFailover: true,
   detectedModels: [],
-  temperature: 0.25,
+  temperature: 0.35,
   maxHistoryMessages: 16,
-  replyDelayMs: 4000,
-  replyDelayMinMs: 3000,
-  replyDelayMaxMs: 5000,
-  mediaSequenceIntervalMs: 3000,
+  replyDelayMs: 9000,
+  replyDelayMinMs: 8000,
+  replyDelayMaxMs: 10000,
+  mediaSequenceIntervalMs: 9000,
+  antiBan: DEFAULT_ANTIBAN,
   replyInGroups: false,
   pauseOnHumanReply: true,
   businessName: 'Aula Prime',
@@ -472,7 +498,7 @@ export function normalizeKeywordRule(raw = {}, idx = 0) {
     afterMediaText: String(raw.afterMediaText || '').trim(),
     mediaIntervalMs: Number.isFinite(Number(raw.mediaIntervalMs)) && Number(raw.mediaIntervalMs) > 0
       ? Number(raw.mediaIntervalMs)
-      : 3000,
+      : 9000,
     response: String(raw.response || '').trim(),
     menuOptions,
     enabled: raw.enabled !== false
@@ -537,14 +563,64 @@ function normalizeTraining(raw = {}) {
   };
 }
 
+function normalizeAntiBan(raw = {}, fallbackMin = 8000, fallbackMax = 10000) {
+  const minDelay = clampInt(raw.replyDelayMinMs ?? fallbackMin ?? DEFAULT_ANTIBAN.replyDelayMinMs, 3000, 30000, DEFAULT_ANTIBAN.replyDelayMinMs);
+  const maxDelay = Math.max(
+    minDelay,
+    clampInt(raw.replyDelayMaxMs ?? fallbackMax ?? DEFAULT_ANTIBAN.replyDelayMaxMs, minDelay, 40000, Math.max(minDelay, DEFAULT_ANTIBAN.replyDelayMaxMs))
+  );
+  const mediaMin = clampInt(raw.mediaIntervalMinMs ?? DEFAULT_ANTIBAN.mediaIntervalMinMs, 3000, 30000, DEFAULT_ANTIBAN.mediaIntervalMinMs);
+  const mediaMax = Math.max(
+    mediaMin,
+    clampInt(raw.mediaIntervalMaxMs ?? DEFAULT_ANTIBAN.mediaIntervalMaxMs, mediaMin, 40000, Math.max(mediaMin, DEFAULT_ANTIBAN.mediaIntervalMaxMs))
+  );
+  const gapMin = clampInt(raw.globalSendGapMinMs ?? DEFAULT_ANTIBAN.globalSendGapMinMs, 2000, 30000, DEFAULT_ANTIBAN.globalSendGapMinMs);
+  const gapMax = Math.max(
+    gapMin,
+    clampInt(raw.globalSendGapMaxMs ?? DEFAULT_ANTIBAN.globalSendGapMaxMs, gapMin, 40000, Math.max(gapMin, DEFAULT_ANTIBAN.globalSendGapMaxMs))
+  );
+  const brkMin = clampInt(raw.batchBreakMinMs ?? DEFAULT_ANTIBAN.batchBreakMinMs, 5000, 120000, DEFAULT_ANTIBAN.batchBreakMinMs);
+  const brkMax = Math.max(
+    brkMin,
+    clampInt(raw.batchBreakMaxMs ?? DEFAULT_ANTIBAN.batchBreakMaxMs, brkMin, 180000, Math.max(brkMin, DEFAULT_ANTIBAN.batchBreakMaxMs))
+  );
+
+  return {
+    enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : DEFAULT_ANTIBAN.enabled,
+    aiFirstReasoning: raw.aiFirstReasoning !== undefined ? Boolean(raw.aiFirstReasoning) : DEFAULT_ANTIBAN.aiFirstReasoning,
+    botToBotShield: raw.botToBotShield !== undefined ? Boolean(raw.botToBotShield) : DEFAULT_ANTIBAN.botToBotShield,
+    twoStepFirstContact: raw.twoStepFirstContact !== undefined ? Boolean(raw.twoStepFirstContact) : DEFAULT_ANTIBAN.twoStepFirstContact,
+    delayedReadReceipt: raw.delayedReadReceipt !== undefined ? Boolean(raw.delayedReadReceipt) : DEFAULT_ANTIBAN.delayedReadReceipt,
+    replyDelayMinMs: minDelay,
+    replyDelayMaxMs: maxDelay,
+    mediaIntervalMinMs: mediaMin,
+    mediaIntervalMaxMs: mediaMax,
+    globalSendGapMinMs: gapMin,
+    globalSendGapMaxMs: gapMax,
+    batchBreakEvery: clampInt(raw.batchBreakEvery ?? DEFAULT_ANTIBAN.batchBreakEvery, 4, 100, DEFAULT_ANTIBAN.batchBreakEvery),
+    batchBreakMinMs: brkMin,
+    batchBreakMaxMs: brkMax,
+    maxRepliesPerChatPer10Min: clampInt(raw.maxRepliesPerChatPer10Min ?? DEFAULT_ANTIBAN.maxRepliesPerChatPer10Min, 3, 25, DEFAULT_ANTIBAN.maxRepliesPerChatPer10Min),
+    maxMessagesPerHour: clampInt(raw.maxMessagesPerHour ?? DEFAULT_ANTIBAN.maxMessagesPerHour, 10, 300, DEFAULT_ANTIBAN.maxMessagesPerHour),
+    maxNewContactsPerDay: clampInt(raw.maxNewContactsPerDay ?? DEFAULT_ANTIBAN.maxNewContactsPerDay, 5, 500, DEFAULT_ANTIBAN.maxNewContactsPerDay),
+    mediaResendCooldownMs: clampInt(raw.mediaResendCooldownMs ?? DEFAULT_ANTIBAN.mediaResendCooldownMs, 60000, 24 * 3600 * 1000, DEFAULT_ANTIBAN.mediaResendCooldownMs),
+    safeFollowUpTextOnly: raw.safeFollowUpTextOnly !== undefined ? Boolean(raw.safeFollowUpTextOnly) : DEFAULT_ANTIBAN.safeFollowUpTextOnly
+  };
+}
+
 function mergeConfigWithDefaults(parsed = {}) {
   const rawTriggers = Array.isArray(parsed.salesPlaybook?.keywordTriggers)
     ? parsed.salesPlaybook.keywordTriggers
     : DEFAULT_KEYWORD_RULES;
+  const antiBan = normalizeAntiBan(parsed.antiBan || DEFAULT_ANTIBAN, parsed.replyDelayMinMs, parsed.replyDelayMaxMs);
 
   return {
     ...DEFAULT_CONFIG,
     ...parsed,
+    replyDelayMinMs: antiBan.replyDelayMinMs,
+    replyDelayMaxMs: antiBan.replyDelayMaxMs,
+    mediaSequenceIntervalMs: clampInt(parsed.mediaSequenceIntervalMs ?? antiBan.mediaIntervalMinMs, 3000, 30000, 9000),
+    antiBan,
     autoFailover: parsed.autoFailover !== undefined ? Boolean(parsed.autoFailover) : true,
     schedule: normalizeSchedule(parsed.schedule || DEFAULT_SCHEDULE),
     training: normalizeTraining(parsed.training || DEFAULT_TRAINING),
@@ -617,9 +693,29 @@ export function saveConfig(partial = {}) {
     ? normalizeTraining({ ...current.training, ...partial.training })
     : current.training;
 
+  const nextAntiBan = normalizeAntiBan(
+    {
+      ...(current.antiBan || DEFAULT_ANTIBAN),
+      ...(partial.antiBan || {}),
+      ...(partial.replyDelayMinMs !== undefined ? { replyDelayMinMs: partial.replyDelayMinMs } : {}),
+      ...(partial.replyDelayMaxMs !== undefined ? { replyDelayMaxMs: partial.replyDelayMaxMs } : {})
+    },
+    partial.replyDelayMinMs ?? current.replyDelayMinMs,
+    partial.replyDelayMaxMs ?? current.replyDelayMaxMs
+  );
+
   const updated = {
     ...current,
     ...partial,
+    antiBan: nextAntiBan,
+    replyDelayMinMs: nextAntiBan.replyDelayMinMs,
+    replyDelayMaxMs: nextAntiBan.replyDelayMaxMs,
+    mediaSequenceIntervalMs: clampInt(
+      partial.mediaSequenceIntervalMs ?? current.mediaSequenceIntervalMs ?? nextAntiBan.mediaIntervalMinMs,
+      3000,
+      30000,
+      9000
+    ),
     schedule: nextSchedule,
     training: nextTraining,
     salesPlaybook: mergedSalesPlaybook,
@@ -631,8 +727,8 @@ export function saveConfig(partial = {}) {
       : (current.privateDelivery || DEFAULT_CONFIG.privateDelivery),
     detectedModels: Array.isArray(partial.detectedModels) ? partial.detectedModels : current.detectedModels,
     temperature: clampNumber(partial.temperature ?? current.temperature, 0, 1.5, 0.35),
-    maxHistoryMessages: clampInt(partial.maxHistoryMessages ?? current.maxHistoryMessages, 2, 40, 10),
-    replyDelayMs: clampInt(partial.replyDelayMs ?? current.replyDelayMs, 0, 10000, 1200),
+    maxHistoryMessages: clampInt(partial.maxHistoryMessages ?? current.maxHistoryMessages, 2, 40, 16),
+    replyDelayMs: clampInt(partial.replyDelayMs ?? current.replyDelayMs, 0, 30000, 9000),
     botEnabled: Boolean(partial.botEnabled ?? current.botEnabled),
     autoFailover: Boolean(partial.autoFailover ?? current.autoFailover ?? true),
     replyInGroups: Boolean(partial.replyInGroups ?? current.replyInGroups),
@@ -926,7 +1022,7 @@ export function evaluateKeywordRules({ config, incomingText, chat = null, schedu
         matchedKeyword: matchedKw,
         replyMessages,
         afterMediaText,
-        mediaIntervalMs: rule.mediaIntervalMs || 3000,
+        mediaIntervalMs: rule.mediaIntervalMs || 9000,
         mediaFile: allMediaFiles[0] || '',
         mediaFiles: allMediaFiles,
         mediaId: allMediaFiles[0] ? (rule.mediaId || allMediaFiles[0].replace(/\.[^.]+$/, '')) : '',
@@ -1277,6 +1373,12 @@ export function updateChatCrm(jid, patch = {}) {
   }
   if (patch.firstVisualSentAt !== undefined) {
     chat.crm.firstVisualSentAt = Number(patch.firstVisualSentAt) || 0;
+  }
+  if (patch.botDetectedAt !== undefined) {
+    chat.crm.botDetectedAt = Number(patch.botDetectedAt) || 0;
+  }
+  if (patch.twoWayConfirmedAt !== undefined) {
+    chat.crm.twoWayConfirmedAt = Number(patch.twoWayConfirmedAt) || 0;
   }
 
   scheduleSaveChats();
