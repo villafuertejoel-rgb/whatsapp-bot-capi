@@ -2,6 +2,7 @@ import './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordControlAudit, maskPhonePartial } from './db.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,19 +11,51 @@ export const DATA_DIR = path.join(ROOT_DIR, 'data');
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 export const AUTH_DIR = path.join(ROOT_DIR, 'auth_info_baileys');
 
+export const BLOCKED_PUBLIC_MEDIA_KEYS = new Set([
+  'video_capi_original',
+  'profesor_capi_aula_prime_original_34s',
+  'ref_arturo_vera',
+  'arturo_vera_whatsapp_pizarra_sin_audio',
+  'ref_majo',
+  'majo_consejos_ventas_whatsapp',
+  'ref_patitas',
+  'referencia_competencia_profesor_patitas'
+]);
+
 export const MEDIA_FILE_ALIASES = {
-  capi_contenido: 'Profesor_Capi_Que_Incluye.jpg',
-  profesor_capi_que_incluye: 'Profesor_Capi_Que_Incluye.jpg',
-  capi_ventas: 'Profesor_Capi_Ventas_WhatsApp.jpg',
-  profesor_capi_ventas_whatsapp: 'Profesor_Capi_Ventas_WhatsApp.jpg',
-  capi_mapas_oferta: 'Profesor_Capi_Mapas_Promo_Compradores.jpg',
-  profesor_capi_mapas_promo_compradores: 'Profesor_Capi_Mapas_Promo_Compradores.jpg',
-  capi_mapas_muestra: 'Muestra_Mapas_p110_Preposiciones.jpg',
+  // Canonical registro.json IDs (Kit Neon 2026-11-27.1)
+  libro_p024: '01_Capi_p024_Pronombres_personales.jpg',
+  libro_p048: '02_Capi_p048_Articulos_ilustrados.jpg',
+  libro_p059: '03_Capi_p059_Adjetivos_ilustrados.jpg',
+  libro_p122: '04_Capi_p122_Tabla_12_tiempos_verbales.jpg',
+  libro_p296: '05_Capi_p296_Frases_para_pedir_comida.jpg',
+  tarjetas_p002: 'Capi_Tarjetas_p002.jpg',
+  tarjetas_p004: 'Capi_Tarjetas_p004.jpg',
+  mapas_p038: 'Muestra_Mapas_p038_Oraciones_Cortas.jpg',
+  mapas_p044: 'Muestra_Mapas_p044_Pronombres_Personales.jpg',
+  mapas_p110: 'Muestra_Mapas_p110_Preposiciones.jpg',
+  mapas_p150: 'Muestra_Mapas_p150_Preguntas_en_Pasado.jpg',
+  libro_que_incluye: 'Libro_Que_Incluye.jpg',
+  libro_precio: 'Libro_Precio_S10.jpg',
+  mapas_promo: 'Mapas_Mentales_Oferta_Privada.jpg',
+  pago_qr_yape: 'Aula_Prime_QR_Yape.png',
+  video_capi_demo: 'Profesor_Capi_Demo_WhatsApp_20s.mp4',
+  // Legacy backward-compatible aliases
+  capi_contenido: 'Libro_Que_Incluye.jpg',
+  profesor_capi_que_incluye: 'Libro_Que_Incluye.jpg',
+  capi_ventas: 'Libro_Precio_S10.jpg',
+  profesor_capi_ventas_whatsapp: 'Libro_Precio_S10.jpg',
+  capi_mapas_oferta: 'Mapas_Mentales_Oferta_Privada.jpg',
+  profesor_capi_mapas_promo_compradores: 'Mapas_Mentales_Oferta_Privada.jpg',
+  capi_mapas_muestra: 'Muestra_Mapas_p044_Pronombres_Personales.jpg',
   capi_p018: 'Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg',
+  capi_p024: '01_Capi_p024_Pronombres_personales.jpg',
   capi_p028: 'Muestra_Capi_p028_Pronombres.jpg',
   capi_p041: 'Muestra_Capi_p041_Sustantivos_Contables.jpg',
-  capi_p048: 'Muestra_Capi_p048_Articulos.jpg',
-  capi_p059: 'Muestra_Capi_p059_Adjetivos.jpg',
+  capi_p048: '02_Capi_p048_Articulos_ilustrados.jpg',
+  capi_p059: '03_Capi_p059_Adjetivos_ilustrados.jpg',
+  capi_p122: '04_Capi_p122_Tabla_12_tiempos_verbales.jpg',
+  capi_p296: '05_Capi_p296_Frases_para_pedir_comida.jpg',
   aula_prime_qr_yape: 'Aula_Prime_QR_Yape.png',
   qr_yape: 'Aula_Prime_QR_Yape.png',
   capi_qr_yape: 'Aula_Prime_QR_Yape.png'
@@ -30,9 +63,34 @@ export const MEDIA_FILE_ALIASES = {
 
 export function resolvePrivateLinks(config = {}) {
   const pd = config?.privateDelivery || {};
-  const libroLink = String(pd.libroLink || pd.deliveryLink || process.env.ACCESO_LIBRO || '').trim();
+  const libroLink = String(
+    pd.libroLink || pd.deliveryLink || process.env.ACCESO_LIBRO_Y_TARJETAS || process.env.ACCESO_LIBRO || ''
+  ).trim();
   const mapasLink = String(pd.mapasLink || process.env.ACCESO_MAPAS || '').trim();
   return { libroLink, mapasLink };
+}
+
+export function resolveAuthorizedPaymentDetails(config = {}) {
+  const pd = config?.privateDelivery || {};
+  const yapeNumber = String(pd.yapeNumber || '934 468 688').trim();
+  const yapeHolder = String(pd.yapeHolder || process.env.YAPE_TITULAR_AUTORIZADO || '').trim();
+  const backupTransferBank = String(pd.backupTransferBank || process.env.TRANSFERENCIA_BANCO_AUTORIZADO || '').trim();
+  const backupTransferHolder = String(pd.backupTransferHolder || yapeHolder || '').trim();
+  const backupTransferAccount = String(
+    pd.backupTransferAccount || process.env.TRANSFERENCIA_CUENTA_AUTORIZADA || ''
+  ).trim();
+  const backupTransferCci = String(pd.backupTransferCci || process.env.TRANSFERENCIA_CCI_AUTORIZADO || '').trim();
+  return {
+    yapeNumber,
+    yapeHolder,
+    yapeHolderConfigured: Boolean(yapeHolder),
+    backupTransferBank,
+    backupTransferHolder,
+    backupTransferAccount,
+    backupTransferCci,
+    backupTransferConfigured: Boolean(backupTransferBank && backupTransferHolder && backupTransferAccount),
+    transferVerified: Boolean(backupTransferBank && backupTransferHolder && backupTransferAccount)
+  };
 }
 
 export function ensureMediaDir() {
@@ -45,6 +103,7 @@ export function resolveMediaFilePath(mediaFile = '') {
   let clean = path.basename(String(mediaFile || '').trim());
   if (!clean || clean === '.' || clean === '..') return '';
   const aliasKey = clean.toLowerCase().replace(/\.[^.]+$/, '');
+  if (BLOCKED_PUBLIC_MEDIA_KEYS.has(aliasKey)) return '';
   if (MEDIA_FILE_ALIASES[aliasKey]) {
     clean = MEDIA_FILE_ALIASES[aliasKey];
   }
@@ -56,13 +115,21 @@ export function resolveMediaByIdOrFile(idOrFile = '') {
   let raw = String(idOrFile || '').trim();
   if (!raw) return null;
   const aliasKey = raw.toLowerCase().replace(/\.[^.]+$/, '');
+  if (BLOCKED_PUBLIC_MEDIA_KEYS.has(aliasKey)) return null;
   if (MEDIA_FILE_ALIASES[aliasKey]) {
     raw = MEDIA_FILE_ALIASES[aliasKey];
   }
   const direct = resolveMediaFilePath(raw);
   if (direct) {
     const file = path.basename(direct);
-    return { file, id: file.replace(/\.[^.]+$/, ''), absPath: direct, url: `/media/${encodeURIComponent(file)}` };
+    const isVideo = /\.mp4$/i.test(file);
+    return {
+      file,
+      id: file.replace(/\.[^.]+$/, ''),
+      absPath: direct,
+      url: `/media/${encodeURIComponent(file)}`,
+      mediaType: isVideo ? 'video' : 'image'
+    };
   }
   const target = raw.toLowerCase().replace(/\.[^.]+$/, '');
   const found = listMediaFiles().find((m) => m.id.toLowerCase() === target || m.file.toLowerCase() === raw.toLowerCase());
@@ -77,11 +144,13 @@ export function listMediaFiles() {
   try {
     return fs
       .readdirSync(MEDIA_DIR)
-      .filter((f) => /\.(png|jpe?g|webp|gif)$/i.test(f))
+      .filter((f) => /\.(png|jpe?g|webp|gif|mp4)$/i.test(f))
+      .filter((f) => !BLOCKED_PUBLIC_MEDIA_KEYS.has(f.toLowerCase().replace(/\.[^.]+$/, '')))
       .map((f) => ({
         file: f,
         id: f.replace(/\.[^.]+$/, ''),
-        url: `/media/${encodeURIComponent(f)}`
+        url: `/media/${encodeURIComponent(f)}`,
+        mediaType: /\.mp4$/i.test(f) ? 'video' : 'image'
       }));
   } catch {
     return [];
@@ -98,7 +167,10 @@ export const VALID_STAGES = ['new', 'interested', 'quoted', 'won', 'lost'];
 export const DEFAULT_CRM = {
   stage: 'new',
   intentScore: 0,
-  intentLabel: '',
+  intentLabel: 'Sin evaluar',
+  intentStatus: 'sin_evaluar', // sin_evaluar | interes_declarado | evaluando | intencion_pago | espera | rechazada | pago_por_conciliar | pagado | soporte_pendiente | baja
+  intentEvidence: '',
+  intentObservedAt: 0,
   isSuspectBuyer: false,
   tags: [],
   interest: '',
@@ -107,9 +179,23 @@ export const DEFAULT_CRM = {
   recommendedOfferId: '',
   estimatedValue: 0,
   needsHuman: false,
+  supportOpen: false,
+  supportReason: '',
+  pauseReason: '',
+  manualTakeoverAt: 0,
+  manualExclusion: false,
+  origin: 'directo', // anuncio_capi | mismo_video_capi | directo | importado
+  abVariant: '',
+  lastModelUsed: '',
+  lastProviderUsed: '',
+  sentMapasSamples: [],
+  sentTarjetasSamples: false,
+  sentVideoDemoAt: 0,
+  pendingSampleQueue: [],
   aiSummary: '',
   suggestedReply: '',
   lastAnalyzedAt: 0,
+  lastAnalyzedCustomerMsgAt: 0,
   handledOvernightAt: 0,
   pendingMenuRuleId: '',
   pendingMenuAt: 0,
@@ -669,7 +755,7 @@ export function loadConfig() {
   return cachedConfig;
 }
 
-export function saveConfig(partial = {}) {
+export function saveConfig(partial = {}, meta = {}) {
   const current = loadConfig();
   const mergedSalesPlaybook = partial.salesPlaybook
     ? {
@@ -704,9 +790,14 @@ export function saveConfig(partial = {}) {
     partial.replyDelayMaxMs ?? current.replyDelayMaxMs
   );
 
+  const nextBotEnabled = partial.botEnabled !== undefined ? Boolean(partial.botEnabled) : Boolean(current.botEnabled);
+  const nextPauseOnHuman = partial.pauseOnHumanReply !== undefined ? Boolean(partial.pauseOnHumanReply) : Boolean(current.pauseOnHumanReply);
+  const nextReplyInGroups = partial.replyInGroups !== undefined ? Boolean(partial.replyInGroups) : Boolean(current.replyInGroups);
+
   const updated = {
     ...current,
     ...partial,
+    revision: (Number(current.revision) || 1) + 1,
     antiBan: nextAntiBan,
     replyDelayMinMs: nextAntiBan.replyDelayMinMs,
     replyDelayMaxMs: nextAntiBan.replyDelayMaxMs,
@@ -729,11 +820,34 @@ export function saveConfig(partial = {}) {
     temperature: clampNumber(partial.temperature ?? current.temperature, 0, 1.5, 0.35),
     maxHistoryMessages: clampInt(partial.maxHistoryMessages ?? current.maxHistoryMessages, 2, 40, 16),
     replyDelayMs: clampInt(partial.replyDelayMs ?? current.replyDelayMs, 0, 30000, 9000),
-    botEnabled: Boolean(partial.botEnabled ?? current.botEnabled),
+    botEnabled: nextBotEnabled,
     autoFailover: Boolean(partial.autoFailover ?? current.autoFailover ?? true),
-    replyInGroups: Boolean(partial.replyInGroups ?? current.replyInGroups),
-    pauseOnHumanReply: Boolean(partial.pauseOnHumanReply ?? current.pauseOnHumanReply)
+    replyInGroups: nextReplyInGroups,
+    pauseOnHumanReply: nextPauseOnHuman
   };
+
+  // Audit every change to global control state (Section 7.1 & 7.2)
+  if (
+    Boolean(current.botEnabled) !== nextBotEnabled ||
+    current.schedule?.mode !== nextSchedule.mode ||
+    Boolean(current.pauseOnHumanReply) !== nextPauseOnHuman
+  ) {
+    recordControlAudit({
+      threadRef: 'GLOBAL',
+      actorRef: meta.actor || 'config_api',
+      previousState: {
+        botEnabled: Boolean(current.botEnabled),
+        scheduleMode: current.schedule?.mode || 'always',
+        pauseOnHumanReply: Boolean(current.pauseOnHumanReply)
+      },
+      newState: {
+        botEnabled: nextBotEnabled,
+        scheduleMode: nextSchedule.mode,
+        pauseOnHumanReply: nextPauseOnHuman
+      },
+      reason: meta.reason || 'actualizacion_configuracion_global'
+    });
+  }
 
   if (partial.aiProvider) {
     updated.aiProvider = ['gemini', 'groq', 'openai'].includes(partial.aiProvider)
@@ -875,7 +989,7 @@ export function evaluateSchedule(config = loadConfig(), now = new Date()) {
   };
 }
 
-export function isChatExcludedFromBot(config, chat) {
+export function isChatExcludedFromBot(config, chat, incomingText = '') {
   const sch = normalizeSchedule(config.schedule || DEFAULT_SCHEDULE);
   if (!chat) return false;
 
@@ -899,6 +1013,10 @@ export function isChatExcludedFromBot(config, chat) {
 
   // 2. Protect non-commercial / personal chats if enabled
   if (sch.excludePersonalChats && !chat.isGroup) {
+    // If incoming message has an explicit product or commercial inquiry, NEVER exclude!
+    if (incomingText && isExplicitCustomerInquiry(incomingText)) {
+      return false;
+    }
     const crm = chat.crm || {};
     const label = String(crm.intentLabel || '').toLowerCase();
     const tags = Array.isArray(crm.tags) ? crm.tags.map((t) => t.toLowerCase()) : [];
@@ -911,6 +1029,43 @@ export function isChatExcludedFromBot(config, chat) {
   }
 
   return false;
+}
+
+export function evaluateAgentControlDecision({ config = loadConfig(), chat = null, channelConnected = true, incomingText = '', now = new Date() } = {}) {
+  const schedule = evaluateSchedule(config, now);
+  const res = (canAutoReply, code, label) => ({ canAutoReply, shouldReply: canAutoReply, code, label, reason: label, schedule });
+
+  if (!channelConnected) return res(false, 'channel_disconnected', 'Canal desconectado');
+  if (!config.botEnabled || schedule.mode === 'off') return res(false, 'global_paused', 'Pausado globalmente');
+  if (chat?.isGroup && !config.replyInGroups) return res(false, 'group_ignored', 'Grupo ignorado');
+  if (chat?.crm?.followUpOptOut && chat?.aiPaused) return res(false, 'opt_out', 'Baja voluntaria');
+  if (chat && isChatExcludedFromBot(config, chat, incomingText)) return res(false, 'manually_excluded', 'Excluido manualmente');
+  if (chat?.aiPaused) return res(false, 'thread_manual', chat.crm?.pauseReason || 'Pausado por asesor');
+  if (!schedule.activeNow) return res(false, 'outside_schedule', 'Fuera de horario');
+  return res(true, 'active', schedule.mode === 'always' ? 'Activo 24/7' : schedule.statusLabel);
+}
+
+export function isExplicitCustomerInquiry(rawText = '') {
+  const norm = normalizeMatchText(rawText);
+  if (!norm) return false;
+
+  // 1. Exact short inquiry keywords
+  if (/^(inf|info|informacion|detalles|precio|precios|costo|costos|libro|libros|apuntes|muestra|muestras|temario|yape)$/.test(norm)) {
+    return true;
+  }
+
+  // 2. Clear inquiry / product / purchase intent expressions
+  const inquiryRegexes = [
+    /\b(inf|info|informacion|detalles|caracteristicas|temario|contenido|indice)\b/,
+    /\b(precio|precios|costo|costos|valor|cuanto\s+cuesta|cuanto\s+vale|cuanto\s+esta|a\s+cuanto|cuanto\s+es)\b/,
+    /\b(libro|libros|apuntes|profesor\s+capi|capi|tarjetas|tarjetas\s+de\s+frases|mapas|mapas\s+mentales|pdf|ingles|curso)\b/,
+    /\b(comprar|adquirir|adquisicion|pago|pagar)\b/,
+    /\b(muestra|muestras|ver\s+por\s+dentro|ejemplo|ejemplos|paginas)\b/,
+    /\b(me\s+interesa|estoy\s+interesado|estoy\s+interesada|deseo\s+el\s+libro|quiero\s+el\s+libro|quiero\s+aprender)\b/,
+    /\b(hola|buenas|buenos\s+dias|buenas\s+tardes|buenas\s+noches)\s+(inf|info|informacion|precio|costo|libro|apuntes|me\s+interesa|quisiera|quiero)\b/
+  ];
+
+  return inquiryRegexes.some((re) => re.test(norm));
 }
 
 // ==================== SENDY PRO / MANYCHAT KEYWORD ENGINE ====================
@@ -1113,6 +1268,10 @@ function normalizeChatCrm(chat) {
     }
   }
   return chat;
+}
+
+export function resetChatsCache() {
+  cachedChats = null;
 }
 
 export function loadChats() {
@@ -1380,77 +1539,226 @@ export function updateChatCrm(jid, patch = {}) {
   if (patch.twoWayConfirmedAt !== undefined) {
     chat.crm.twoWayConfirmedAt = Number(patch.twoWayConfirmedAt) || 0;
   }
+  if (typeof patch.intentStatus === 'string') {
+    chat.crm.intentStatus = patch.intentStatus.trim().slice(0, 40);
+  }
+  if (typeof patch.intentEvidence === 'string') {
+    chat.crm.intentEvidence = patch.intentEvidence.trim().slice(0, 180);
+  }
+  if (patch.intentObservedAt !== undefined) {
+    chat.crm.intentObservedAt = Number(patch.intentObservedAt) || 0;
+  }
+  if (patch.supportOpen !== undefined) {
+    chat.crm.supportOpen = Boolean(patch.supportOpen);
+  }
+  if (typeof patch.supportReason === 'string') {
+    chat.crm.supportReason = patch.supportReason.trim().slice(0, 180);
+  }
+  if (typeof patch.pauseReason === 'string') {
+    chat.crm.pauseReason = patch.pauseReason.trim().slice(0, 90);
+  }
+  if (patch.manualTakeoverAt !== undefined) {
+    chat.crm.manualTakeoverAt = Number(patch.manualTakeoverAt) || 0;
+  }
+  if (patch.manualExclusion !== undefined) {
+    chat.crm.manualExclusion = Boolean(patch.manualExclusion);
+  }
+  if (typeof patch.origin === 'string' && patch.origin.trim()) {
+    chat.crm.origin = patch.origin.trim().slice(0, 50);
+  }
+  if (typeof patch.abVariant === 'string') {
+    chat.crm.abVariant = patch.abVariant.trim().slice(0, 10);
+  }
+  if (typeof patch.lastModelUsed === 'string') {
+    chat.crm.lastModelUsed = patch.lastModelUsed.trim().slice(0, 80);
+  }
+  if (typeof patch.lastProviderUsed === 'string') {
+    chat.crm.lastProviderUsed = patch.lastProviderUsed.trim().slice(0, 40);
+  }
+  if (Array.isArray(patch.sentMapasSamples)) {
+    chat.crm.sentMapasSamples = [...new Set(patch.sentMapasSamples.map(String).filter(Boolean))];
+  }
+  if (patch.sentTarjetasSamples !== undefined) {
+    chat.crm.sentTarjetasSamples = Boolean(patch.sentTarjetasSamples);
+  }
+  if (patch.sentVideoDemoAt !== undefined) {
+    chat.crm.sentVideoDemoAt = Number(patch.sentVideoDemoAt) || 0;
+  }
+  if (Array.isArray(patch.pendingSampleQueue)) {
+    chat.crm.pendingSampleQueue = patch.pendingSampleQueue.map(String).filter(Boolean);
+  }
+  if (patch.lastAnalyzedCustomerMsgAt !== undefined) {
+    chat.crm.lastAnalyzedCustomerMsgAt = Number(patch.lastAnalyzedCustomerMsgAt) || 0;
+  }
 
   scheduleSaveChats();
   return chat;
 }
 
-export function getChatSummaries() {
+export function getChatSummaries(skuProjectionFn = null) {
   const chats = loadChats();
   return Object.values(chats)
     .map((c) => {
       normalizeChatCrm(c);
+      const skuProjection = typeof skuProjectionFn === 'function' ? skuProjectionFn(c.jid) : null;
       return {
         jid: c.jid,
         altJid: c.altJid || '',
         name: c.name,
         phone: c.phone,
+        phoneMasked: c.isGroup ? 'Grupo' : maskPhonePartial(c.phone || c.jid),
         isGroup: c.isGroup,
         aiPaused: Boolean(c.aiPaused),
+        pauseReason: c.crm?.pauseReason || (c.aiPaused ? 'Pausado por asesor' : ''),
         unreadCount: c.unreadCount || 0,
         lastMessageText: c.lastMessageText || '',
         lastMessageTime: c.lastMessageTime || 0,
         messageCount: c.messages?.length || 0,
+        skuProjection,
         crm: { ...c.crm }
       };
     })
-    .sort((a, b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0));
+    .sort((a, b) => {
+      // Priority sorting: open support first, then pending payment, then recent customer message!
+      const prioA = a.crm?.supportOpen ? 3 : (a.crm?.intentStatus === 'pago_por_conciliar' ? 2 : (a.unreadCount > 0 ? 1 : 0));
+      const prioB = b.crm?.supportOpen ? 3 : (b.crm?.intentStatus === 'pago_por_conciliar' ? 2 : (b.unreadCount > 0 ? 1 : 0));
+      if (prioB !== prioA) return prioB - prioA;
+      return (b.lastMessageTime || 0) - (a.lastMessageTime || 0);
+    });
 }
 
-export function getAnalytics() {
+export function getAnalytics(salesMetrics = null, skuProjectionFn = null) {
   const chats = Object.values(loadChats()).filter((c) => !c.isGroup);
   const config = loadConfig();
   const stages = { new: 0, interested: 0, quoted: 0, won: 0, lost: 0 };
   let totalAiReplies = 0;
   let totalCustomerMsgs = 0;
   let needsHumanCount = 0;
+  let supportOpenCount = 0;
   let hotLeadsCount = 0;
   let suspectBuyersCount = 0;
   let analyzedChatsCount = 0;
   let scoreSum = 0;
-  let closedRevenue = 0;
+  let closedRevenueFromCrm = 0;
   let pipelineRevenue = 0;
   let unreadTotal = 0;
 
   const cutoff18h = Date.now() - 18 * 3600 * 1000;
   const overnightChats = [];
+  const productPipelineCards = [];
 
   for (const c of chats) {
     normalizeChatCrm(c);
-    stages[c.crm.stage] = (stages[c.crm.stage] || 0) + 1;
+    const proj = typeof skuProjectionFn === 'function' ? skuProjectionFn(c.jid) : null;
+    // Paid book order NEVER regresses below 'won' in contact stage summary
+    const effectiveStage = proj?.hasPaidLibro ? 'won' : c.crm.stage;
+    stages[effectiveStage] = (stages[effectiveStage] || 0) + 1;
+
     unreadTotal += c.unreadCount || 0;
     if (c.crm.needsHuman) needsHumanCount++;
+    if (c.crm.supportOpen) supportOpenCount++;
     if (c.crm.lastAnalyzedAt > 0) {
       analyzedChatsCount++;
       scoreSum += c.crm.intentScore || 0;
     }
     const isHot =
-      (c.crm.intentScore || 0) >= 70 ||
-      c.crm.tags.some((t) => t.toLowerCase().includes('caliente') || t.toLowerCase().includes('alto interés'));
+      !proj?.hasPaidLibro &&
+      ((c.crm.intentScore || 0) >= 70 ||
+        c.crm.intentStatus === 'intencion_pago' ||
+        c.crm.tags.some((t) => t.toLowerCase().includes('caliente') || t.toLowerCase().includes('alto interés')));
     if (isHot) hotLeadsCount++;
 
     const isSuspect =
       c.crm.isSuspectBuyer ||
+      ['interes_declarado', 'evaluando', 'intencion_pago'].includes(c.crm.intentStatus) ||
       (c.crm.intentScore || 0) >= 45 ||
-      c.crm.stage === 'interested' ||
-      c.crm.stage === 'quoted';
-    if (isSuspect && c.crm.stage !== 'won' && c.crm.stage !== 'lost') {
+      effectiveStage === 'interested' ||
+      effectiveStage === 'quoted';
+    if (isSuspect && effectiveStage !== 'won' && effectiveStage !== 'lost') {
       suspectBuyersCount++;
     }
 
-    if (c.crm.stage === 'won') closedRevenue += Number(c.crm.estimatedValue) || 0;
-    if (c.crm.stage === 'interested' || c.crm.stage === 'quoted') {
-      pipelineRevenue += Number(c.crm.estimatedValue) || 0;
+    if (effectiveStage === 'won') closedRevenueFromCrm += Number(c.crm.estimatedValue) || 0;
+    // Open pipeline value excludes already paid book revenue!
+    if (proj?.hasPaidLibro) {
+      if (proj.CAPI_MAPAS?.status === 'cotizado' || proj.CAPI_MAPAS?.status === 'pago_por_conciliar') {
+        pipelineRevenue += (proj.CAPI_MAPAS.amountCents || 600) / 100;
+      }
+    } else if (effectiveStage === 'interested' || effectiveStage === 'quoted') {
+      pipelineRevenue += Number(c.crm.estimatedValue) || 10;
+    }
+
+    // Per-SKU Embudo projection (Section 6 & Scenarios #43 & #44: book stays closed while Mapas is quoted!)
+    if (proj?.hasPaidLibro) {
+      productPipelineCards.push({
+        cardId: `${c.jid}::CAPI_LIBRO`,
+        jid: c.jid,
+        name: c.name,
+        phoneMasked: maskPhonePartial(c.phone || c.jid),
+        sku: 'CAPI_LIBRO',
+        productLabel: 'Apuntes Profesor Capi',
+        stage: 'won',
+        statusLabel: proj.CAPI_LIBRO.label || 'Venta exitosa',
+        amountSoles: (proj.CAPI_LIBRO.amountCents || 1000) / 100,
+        orderCode: proj.CAPI_LIBRO.orderCode || '',
+        lockedByPayment: true,
+        intentLabel: 'Pagado',
+        supportOpen: Boolean(c.crm.supportOpen),
+        lastMessageText: c.lastMessageText || ''
+      });
+      if (proj.CAPI_MAPAS && proj.CAPI_MAPAS.status !== 'none') {
+        const mStage =
+          proj.CAPI_MAPAS.status === 'venta_exitosa' || proj.CAPI_MAPAS.status === 'pago_confirmado'
+            ? 'won'
+            : proj.CAPI_MAPAS.status === 'revertido'
+              ? 'lost'
+              : 'quoted';
+        productPipelineCards.push({
+          cardId: `${c.jid}::CAPI_MAPAS`,
+          jid: c.jid,
+          name: c.name,
+          phoneMasked: maskPhonePartial(c.phone || c.jid),
+          sku: 'CAPI_MAPAS',
+          productLabel: 'Mapas Mentales (S/6)',
+          stage: mStage,
+          statusLabel: proj.CAPI_MAPAS.label || 'Cotizado',
+          amountSoles: (proj.CAPI_MAPAS.amountCents || 600) / 100,
+          orderCode: proj.CAPI_MAPAS.orderCode || '',
+          lockedByPayment: mStage === 'won',
+          intentLabel: mStage === 'won' ? 'Pagado' : 'Evaluando complemento',
+          supportOpen: Boolean(c.crm.supportOpen),
+          lastMessageText: c.lastMessageText || ''
+        });
+      }
+    } else {
+      const subCategory =
+        c.crm.followUpOptOut
+          ? 'Baja voluntaria'
+          : (c.crm.tags || []).some((t) => String(t).toLowerCase() === 'bot externo')
+            ? 'Bot externo'
+            : (c.crm.tags || []).some((t) => ['personal', 'chat_personal', 'familia'].includes(String(t).toLowerCase()))
+              ? 'Personal'
+              : c.crm.intentStatus === 'espera'
+                ? 'A la espera'
+                : '';
+      productPipelineCards.push({
+        cardId: `${c.jid}::CAPI_LIBRO`,
+        jid: c.jid,
+        name: c.name,
+        phoneMasked: maskPhonePartial(c.phone || c.jid),
+        sku: 'CAPI_LIBRO',
+        productLabel: c.crm.interest || 'Apuntes Profesor Capi',
+        stage: effectiveStage,
+        statusLabel: subCategory || c.crm.intentLabel || 'Sin evaluar',
+        amountSoles: effectiveStage === 'lost' ? 0 : (Number(c.crm.estimatedValue) || (effectiveStage === 'quoted' ? 10 : 0)),
+        orderCode: proj?.CAPI_LIBRO?.orderCode || '',
+        lockedByPayment: false,
+        intentLabel: c.crm.intentLabel || 'Sin evaluar',
+        intentStatus: c.crm.intentStatus || 'sin_evaluar',
+        intentEvidence: c.crm.intentEvidence || '',
+        supportOpen: Boolean(c.crm.supportOpen),
+        lastMessageText: c.lastMessageText || ''
+      });
     }
 
     if ((c.crm.handledOvernightAt || 0) >= cutoff18h) {
@@ -1458,7 +1766,7 @@ export function getAnalytics() {
         jid: c.jid,
         name: c.name,
         phone: c.phone,
-        stage: c.crm.stage,
+        stage: effectiveStage,
         intentScore: c.crm.intentScore || 0,
         interest: c.crm.interest || '',
         needsHuman: Boolean(c.crm.needsHuman),
@@ -1472,26 +1780,50 @@ export function getAnalytics() {
     }
   }
 
+  // Reconcile verified closed revenue directly from Orders ledger (Panel == Ventas y Pagos!)
+  const verifiedClosedRevenue = salesMetrics
+    ? Number((Number(salesMetrics.netRevenueCents ?? salesMetrics.confirmedRevenueCents ?? 0) / 100).toFixed(2))
+    : closedRevenueFromCrm;
+
+  // Calibration check (Section 6: require >=200 resolved & >=30 positive before showing probability %)
+  const calibrationSampleResolved = salesMetrics ? (salesMetrics.paidOrdersCount || 0) + (stages.lost || 0) : 0;
+  const calibrationPositive = salesMetrics ? (salesMetrics.paidOrdersCount || 0) : 0;
+  const probabilityCalibrated = calibrationSampleResolved >= 200 && calibrationPositive >= 30;
+
   const priorityLeads = chats
-    .map((c) => ({
-      jid: c.jid,
-      name: c.name,
-      phone: c.phone,
-      stage: c.crm.stage,
-      intentScore: c.crm.intentScore || 0,
-      intentLabel: c.crm.intentLabel || '',
-      isSuspectBuyer: Boolean(c.crm.isSuspectBuyer),
-      interest: c.crm.interest || '',
-      objection: c.crm.objection || '',
-      nextAction: c.crm.nextAction || '',
-      aiSummary: c.crm.aiSummary || '',
-      estimatedValue: c.crm.estimatedValue || 0,
-      needsHuman: Boolean(c.crm.needsHuman),
-      lastMessageTime: c.lastMessageTime || 0,
-      messageCount: c.messages?.length || 0
-    }))
-    .sort((a, b) => (b.intentScore - a.intentScore) || (b.lastMessageTime - a.lastMessageTime))
-    .slice(0, 12);
+    .map((c) => {
+      const proj = typeof skuProjectionFn === 'function' ? skuProjectionFn(c.jid) : null;
+      return {
+        jid: c.jid,
+        name: c.name,
+        phone: c.phone,
+        phoneMasked: maskPhonePartial(c.phone || c.jid),
+        stage: proj?.hasPaidLibro ? 'won' : c.crm.stage,
+        intentScore: c.crm.intentScore || 0,
+        intentLabel: c.crm.intentLabel || 'Sin evaluar',
+        intentStatus: c.crm.intentStatus || 'sin_evaluar',
+        intentEvidence: c.crm.intentEvidence || '',
+        intentObservedAt: c.crm.intentObservedAt || c.crm.lastCustomerMsgAt || 0,
+        isSuspectBuyer: Boolean(c.crm.isSuspectBuyer),
+        interest: c.crm.interest || '',
+        objection: c.crm.objection || '',
+        nextAction: c.crm.nextAction || '',
+        aiSummary: c.crm.aiSummary || '',
+        estimatedValue: proj?.verifiedTotalCents ? proj.verifiedTotalCents / 100 : (c.crm.estimatedValue || 0),
+        needsHuman: Boolean(c.crm.needsHuman),
+        supportOpen: Boolean(c.crm.supportOpen),
+        supportReason: c.crm.supportReason || '',
+        origin: c.crm.origin || 'directo',
+        skuProjection: proj,
+        lastMessageTime: c.lastMessageTime || 0,
+        messageCount: c.messages?.length || 0
+      };
+    })
+    .sort((a, b) => {
+      if (b.supportOpen !== a.supportOpen) return (b.supportOpen ? 1 : 0) - (a.supportOpen ? 1 : 0);
+      return (b.intentScore - a.intentScore) || (b.lastMessageTime - a.lastMessageTime);
+    })
+    .slice(0, 15);
 
   const activeOffersCount = Array.isArray(config.offers)
     ? config.offers.filter((o) => o.active !== false).length
@@ -1503,14 +1835,44 @@ export function getAnalytics() {
     totalAiReplies,
     totalCustomerMsgs,
     needsHumanCount,
+    supportOpenCount,
     hotLeadsCount,
     suspectBuyersCount,
     analyzedChatsCount,
     avgIntentScore: analyzedChatsCount > 0 ? Math.round(scoreSum / analyzedChatsCount) : 0,
     activeOffersCount,
-    closedRevenue,
-    pipelineRevenue,
+    closedRevenue: verifiedClosedRevenue,
+    pipelineRevenue: Number(pipelineRevenue.toFixed(2)),
+    verifiedSales: salesMetrics
+      ? {
+          rangeKey: salesMetrics.rangeKey,
+          rangeLabel: salesMetrics.rangeLabel,
+          rangeStartLima: salesMetrics.rangeStartLima || '',
+          countedUntilLima: salesMetrics.countedUntilLima || '',
+          paidOrdersCount: salesMetrics.paidOrdersCount || 0,
+          uniqueBuyersCount: salesMetrics.uniqueBuyersCount || 0,
+          successfulSalesCount: salesMetrics.successfulSalesCount || 0,
+          pendingDeliveryCount: salesMetrics.pendingDeliveryCount || 0,
+          reviewOrdersCount: salesMetrics.reviewOrdersCount || 0,
+          netRevenueCents: salesMetrics.netRevenueCents ?? salesMetrics.confirmedRevenueCents ?? 0,
+          grossPaidRevenueCents: salesMetrics.grossPaidRevenueCents ?? salesMetrics.confirmedRevenueCents ?? 0,
+          revertedCount: salesMetrics.revertedCount || 0,
+          revertedAmountCents: salesMetrics.revertedAmountCents || 0,
+          libroSalesCount: salesMetrics.libroSalesCount || 0,
+          mapasSalesCount: salesMetrics.mapasSalesCount || 0,
+          mapasDenominatorLabel: salesMetrics.mapasDenominatorLabel || '0 de 0'
+        }
+      : null,
+    calibration: {
+      probabilityCalibrated,
+      resolvedCount: calibrationSampleResolved,
+      positiveCount: calibrationPositive,
+      note: probabilityCalibrated
+        ? 'Calibrado con evidencia histórica'
+        : `Etiquetas con evidencia (${calibrationSampleResolved}/200 casos resueltos para publicar %)`
+    },
     stages,
+    productPipelineCards,
     priorityLeads,
     overnightChats: overnightChats.sort((a, b) => b.handledAt - a.handledAt),
     scheduleStatus: evaluateSchedule(config),
@@ -1532,10 +1894,31 @@ export function markChatRead(jid) {
   return chat;
 }
 
-export function setChatAiPaused(jid, paused) {
+export function setChatAiPaused(jid, paused, meta = {}) {
   const chat = getChatByJid(jid);
   if (!chat) return null;
-  chat.aiPaused = Boolean(paused);
+  normalizeChatCrm(chat);
+  const prevPaused = Boolean(chat.aiPaused);
+  const nextPaused = Boolean(paused);
+  chat.aiPaused = nextPaused;
+  if (nextPaused) {
+    chat.crm.pauseReason = String(meta.reason || 'Pausado por asesor').slice(0, 90);
+    if (meta.isManualOperator !== false) {
+      chat.crm.manualTakeoverAt = Date.now();
+    }
+  } else {
+    chat.crm.pauseReason = '';
+    chat.crm.manualTakeoverAt = 0;
+  }
+  if (prevPaused !== nextPaused) {
+    recordControlAudit({
+      threadRef: chat.jid,
+      actorRef: meta.actor || 'sistema',
+      previousState: { mode: prevPaused ? 'manual' : 'auto' },
+      newState: { mode: nextPaused ? 'manual' : 'auto', pauseReason: chat.crm.pauseReason },
+      reason: meta.reason || (nextPaused ? 'pausa_hilo' : 'reactivacion_hilo')
+    });
+  }
   scheduleSaveChats();
   return chat;
 }

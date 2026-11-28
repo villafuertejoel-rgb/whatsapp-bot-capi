@@ -1,0 +1,31 @@
+{
+  "version": "2026-11-27.1",
+  "cases": [],
+  "unresolvedQuestions": [],
+  "approvedWebSources": [
+    {
+      "id": "ref_arturo_vera",
+      "title": "Arturo Vera · ¿Por Qué Nadie Te Compra en WhatsApp?",
+      "url": "https://www.youtube.com/watch?v=jvdpkhsA1OA",
+      "reviewedAt": "2026-11-27",
+      "criteria": "Estrategia consultiva de ventas por WhatsApp (solo aprendizaje interno; precios/políticas siempre del catálogo Aula Prime)",
+      "summary": "Dejar precio claro en anuncio y generar conversación de valor; usar medios visuales cuando justifiquen; responder a tiempo; preparar demostraciones y guías de acceso paso a paso."
+    },
+    {
+      "id": "ref_majo_wa",
+      "title": "Majo · Cómo vender más por WhatsApp (clip 67s)",
+      "url": "privado://referencias_privadas/Majo_Consejos_Ventas_WhatsApp.mp4",
+      "reviewedAt": "2026-11-27",
+      "criteria": "Ritmo de atención, 1 pregunta que haga avanzar, etiquetas de estado y seguimiento cordial",
+      "summary": "Responder rápido (<8 min), cerrar siempre con una pregunta que haga avanzar la charla, un solo saludo, usar etiquetas de pago/entrega/seguimiento y mandar cierre amable si deja en visto."
+    },
+    {
+      "id": "ref_guia_cierre_wa",
+      "title": "Guía para cerrar clientes por WhatsApp & SPIN Selling / Hormozi",
+      "url": "https://www.youtube.com/watch?v=qZWlTIXLIFI",
+      "reviewedAt": "2026-11-27",
+      "criteria": "Escucha activa, reformulación empática, 1 pregunta situacional/objetivo y ejemplo real sin presión",
+      "summary": "Reflejar con palabras propias la meta del cliente, mostrar un ejemplo concreto de uso real y dar un micro-siguiente paso ligero."
+    }
+  ]
+}

@@ -1,5 +1,7 @@
 import OpenAI from 'openai';
 import QRCode from 'qrcode';
+import { isExplicitCustomerInquiry, resolveAuthorizedPaymentDetails } from './storage.js';
+import { searchProductKnowledge, getApprovedLearningMatches } from './knowledge.js';
 
 export const GEMINI_NATIVE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const GROQ_OPENAI_BASE = 'https://api.groq.com/openai/v1';
@@ -249,7 +251,7 @@ function supportsMinimalThinking(modelId = '') {
 function isRetryableError(err) {
   const status = Number(err?.status) || 0;
   const msg = String(err?.message || '').toLowerCase();
-  if ([404, 408, 429, 500, 502, 503, 504].includes(status)) return true;
+  if ([404, 408, 413, 429, 500, 502, 503, 504].includes(status)) return true;
   if (
     msg.includes('high demand') ||
     msg.includes('overloaded') ||
@@ -258,6 +260,8 @@ function isRetryableError(err) {
     msg.includes('no longer available') ||
     msg.includes('exceeded your current quota') ||
     msg.includes('rate limit') ||
+    msg.includes('request too large') ||
+    msg.includes('tokens per minute') ||
     msg.includes('fetch failed') ||
     msg.includes('temporarily unavailable')
   ) {
@@ -281,6 +285,7 @@ async function callGeminiNative({
   temperature = 0.35,
   maxOutputTokens = null,
   jsonMode = false,
+  thinkingLevel = '',
   timeoutMs = 16000
 }) {
   const cleanModel = String(model || '').replace(/^models\//, '').trim();
@@ -319,7 +324,11 @@ async function callGeminiNative({
       generationConfig.responseMimeType = 'application/json';
     }
     if (withThinkingConfig && supportsMinimalThinking(cleanModel)) {
-      generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
+      const requestedLevel =
+        cleanModel.toLowerCase().startsWith('gemini-4-neon') && thinkingLevel
+          ? String(thinkingLevel)
+          : 'minimal';
+      generationConfig.thinkingConfig = { thinkingLevel: requestedLevel };
     }
     const body = { contents, generationConfig };
     if (systemPrompt && systemPrompt.trim()) {
@@ -412,7 +421,9 @@ async function callOpenAIChat({
   // Strip any hidden reasoning tags (e.g. <think>...</think>) emitted by reasoning models
   reply = reply.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (!reply) {
-    throw new Error('El modelo devolvió una respuesta vacía.');
+    const err = new Error('El modelo devolvió una respuesta vacía.');
+    err.status = 502;
+    throw err;
   }
   return reply;
 }
@@ -487,6 +498,7 @@ export async function invokeModelWithMeta({
   temperature,
   maxTokens = null,
   jsonMode = false,
+  thinkingLevel = '',
   allowFailover = null
 }) {
   const { provider, apiKey, model, fallbackModel, baseUrl } = resolveAiSettings(config);
@@ -500,7 +512,7 @@ export async function invokeModelWithMeta({
     );
   }
 
-  const temp = temperature ?? (Number.isFinite(Number(config.temperature)) ? Number(config.temperature) : 0.25);
+  const temp = temperature ?? (Number.isFinite(Number(config.temperature)) ? Number(config.temperature) : 0.35);
   const useFailover = allowFailover !== null ? allowFailover : config.autoFailover !== false;
 
   if (provider === 'groq') {
@@ -523,6 +535,7 @@ export async function invokeModelWithMeta({
         });
         return {
           text,
+          providerUsed: 'groq',
           modelUsed: candidate,
           requestedModel: model,
           failoverUsed: candidate !== model,
@@ -550,10 +563,12 @@ export async function invokeModelWithMeta({
             temperature: temp,
             maxOutputTokens: maxTokens,
             jsonMode,
+            thinkingLevel,
             timeoutMs: 12000
           });
           return {
             text,
+            providerUsed: 'gemini',
             modelUsed: gModel,
             requestedModel: model,
             failoverUsed: true,
@@ -584,10 +599,12 @@ export async function invokeModelWithMeta({
           temperature: temp,
           maxOutputTokens: maxTokens,
           jsonMode,
+          thinkingLevel,
           timeoutMs: i === 0 ? 14000 : 12000
         });
         return {
           text,
+          providerUsed: 'gemini',
           modelUsed: candidate,
           requestedModel: model,
           failoverUsed: candidate !== model,
@@ -597,6 +614,35 @@ export async function invokeModelWithMeta({
         lastError = err;
         if (!useFailover || !isRetryableError(err)) {
           throw err;
+        }
+      }
+    }
+
+    // Cross-provider safety net: if all Gemini candidates failed and a Groq key is configured, fail over to Groq!
+    const backupGroqKey = String(config.groqApiKey || process.env.GROQ_API_KEY || '').trim();
+    if (useFailover && backupGroqKey) {
+      for (const gModel of ['openai/gpt-oss-120b', 'qwen/qwen3.8-27b', 'openai/gpt-oss-20b']) {
+        try {
+          const text = await callOpenAIChat({
+            apiKey: backupGroqKey,
+            model: gModel,
+            baseUrl: GROQ_OPENAI_BASE,
+            systemPrompt,
+            turns,
+            temperature: temp,
+            maxTokens,
+            jsonMode
+          });
+          return {
+            text,
+            providerUsed: 'groq',
+            modelUsed: gModel,
+            requestedModel: model,
+            failoverUsed: true,
+            latencyMs: Date.now() - tStart
+          };
+        } catch (gErr) {
+          lastError = gErr;
         }
       }
     }
@@ -617,6 +663,7 @@ export async function invokeModelWithMeta({
   });
   return {
     text,
+    providerUsed: provider,
     modelUsed: model,
     requestedModel: model,
     failoverUsed: false,
@@ -1056,11 +1103,11 @@ function buildTrainingSection(config) {
     ? tr.sources.filter((s) => s.enabled !== false && s.content)
     : [];
   if (sources.length) {
-    lines.push('=== BASE DE CONOCIMIENTO (DOCUMENTOS Y SITIOS WEB ENTRENADOS) ===');
-    let budget = 14000;
+    lines.push('=== BASE DE CONOCIMIENTO COMPLEMENTARIA ===');
+    let budget = 2600;
     for (const src of sources) {
       if (budget <= 0) break;
-      const chunk = String(src.content || '').slice(0, Math.min(4500, budget));
+      const chunk = String(src.content || '').slice(0, Math.min(1400, budget));
       lines.push(`--- Fuente: ${src.title}${src.url ? ` (${src.url})` : ''} ---`);
       lines.push(chunk);
       lines.push('');
@@ -1092,23 +1139,41 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
   });
 
   const pb = config.salesPlaybook || {};
+  const authPay = resolveAuthorizedPaymentDetails(config);
   const styleMap = {
-    consultivo: 'Asesor consultivo y cercano de Aula Prime: sigue el recorrido primera imagen con saludo y contexto → una pregunta útil cuando haga falta → beneficio concreto con ejemplo cotidiano → muestra si la pide → cierre claro (QR de Yape o resolver duda).',
-    directo: 'Ejecutivo enfocado en conversión: responde directo al grano con imagen de referencia adecuada, beneficio concreto, precio cuando corresponda y siguiente paso simple.',
-    soporte: 'Asesor informativo y resolutivo: aclara dudas con precisión, brinda confianza y presenta opciones sin presionar.'
+    consultivo: 'Asesor comercial humano, cálido y conversacional de Aula Prime: escucha de verdad, refleja primero lo que la persona contó con naturalidad, responde desde las páginas reales del material y propone un solo paso fácil sin presión.',
+    directo: 'Asesor ágil y amable enfocado en resolver dudas al instante con un dato concreto del libro, precio cuando corresponda y un siguiente paso sencillo.',
+    soporte: 'Asesor paciente, claro y paso a paso: acompaña sin apuro, especialmente a personas principiantes con el celular, sin mezclar cobros ni promociones mientras haya una duda abierta.'
   };
 
   const sections = [
-    `Identidad: Hablas como "${config.businessName || 'Aula Prime'}" (chat automatizado de Aula Prime en Perú). Evita nombres de personas inventados, imitar otras marcas o presentarte como humano. Si preguntan quién responde, di: "Soy el chat automatizado de Aula Prime. Si prefieres, puedo ayudarte a dejar tu consulta para el equipo."`,
+    `=== IDENTIDAD Y CONVERSACIÓN ULTRA-HUMANA (${config.businessName || 'Aula Prime'} · Perú) ===`,
+    `Hablas como el asesor de "${config.businessName || 'Aula Prime'}" en Perú. Tu objetivo es que la persona sienta que conversa con alguien real, atento, empático y que conoce el libro de memoria — jamás con un folleto rígido ni una plantilla robótica.`,
+    'TRANSPARENCIA HONESTA: Nunca inventes un nombre humano falso ni mientas. Si alguien pregunta directamente "¿eres un bot?", "¿hablo con una persona?" o "¿son ustedes dos personas?", responde con calma y calidez: "Soy el asistente de Aula Prime y siempre te atiendo en este mismo hilo 😊 Si prefieres, también puedo pasarte con una persona del equipo para ayudarte."',
     `Fecha y hora actual (Perú · America/Lima): ${now}.`,
     `Estilo comercial: ${styleMap[pb.salesStyle] || styleMap.consultivo}`,
     '',
-    '=== RAZONAMIENTO REAL Y ESCUDO ANTI-BOTS (REGLA SUPREMA DE SEGURIDAD) ===',
-    '1. LEE Y RAZONA CADA MENSAJE Y TODO EL HISTORIAL antes de responder. Redacta una respuesta natural, humana, variada y adaptada exactamente a lo que dijo la persona (NUNCA copies plantillas repetitivas palabra por palabra en cada chat).',
-    '2. DETECCIÓN OBLIGATORIA DE OTROS BOTS, BANCOS O SISTEMAS AUTOMÁTICOS: Si detectas que quien escribe NO es un cliente humano interesado en el libro, sino otro bot o asistente automático (por ejemplo: bot oficial de Yape, BCP, Plin, bancos, operadoras, notificaciones de yapeos/abonos recibidos, códigos OTP, menús automáticos tipo "elige una opción 1, 2, 3", mensajes automáticos de ausencia de otra empresa, respuestas repetitivas en bucle o un número equivocado/personal que no busca el libro):',
-    '   → NO respondas ningún mensaje comercial, NO envíes el QR de Yape, NO envíes imágenes ni saludos.',
-    '   → Responde ÚNICAMENTE con la palabra exacta __SILENCE__ y en la última línea pon "ignoreChat":true,"isOtherBot":true,"sendImage":"","sendImages":[] en el bloque [[CRM:...]].',
-    '3. NUNCA repitas ni reenvíes el QR de Yape ni una misma imagen si ya la compartiste en turnos recientes, salvo que el cliente pida explícitamente volver a verla.',
+    '=== CÓMO HABLAR PARA SONAR 100% REAL Y CERCANO (REGLAS DE ORO) ===',
+    '1. ESPEJO DE TRATO Y RITMO: Si el cliente te trata de "usted" ("muéstreme", "envíeme", "pase su yape"), respóndele de "usted" con respeto y calidez. Si te trata de "tú" ("pásame", "info xfa", "csto"), respóndele de "tú" cercano y natural.',
+    '2. ESCUCHA Y REFLEJA PRIMERO (CERO RESPUESTAS DE MANUAL): Antes de explicar nada, demuestra que leíste su mensaje real (ej. si dice "estoy en cero", valida con calma que es totalmente normal empezar desde cero; si dice "para viajar", conecta directo con pedir comida o moverse en aeropuerto/taxi; si escribe "msñana" o "csto kuanto sta?", entiende la errata sin corregirla).',
+    '3. ESCRITURA NATURAL DE WHATSAPP: 1 o 2 párrafos cortos (2 a 4 líneas en total), máximo 1 o 2 emojis sobrios, negritas de WhatsApp con un solo asterisco (*así*). CERO paredes de viñetas con ✅, CERO frases robóticas ("Escribe MUESTRA", "Elige opción 1 o 2", "¡Excelente consulta!", "Con gusto le brindo información detallada sobre...").',
+    '4. UN DATO REAL QUE GENERE CONFIANZA: Cuando ayude, menciona un ejemplo concreto del libro real (ej. pág. 24 para empezar desde cero con el verbo *to be* y pronombres, pág. 48 de *a / an / the*, pág. 122 con la tabla de los 12 tiempos verbales, pág. 296 con frases para pedir comida en restaurante, o las tarjetas *"No lo traduzcas, dilo"* como "Ahorita vengo" → "I\'ll be right back").',
+    '5. CIERRE LIGERO CON MÁXIMO 1 PREGUNTA NATURAL: Termina con UNA sola pregunta cómoda y fácil de responder para avanzar (ej. "¿Te gustaría ver cómo explica eso por dentro?" o "¿Prefieres que te pase el QR de Yape o tienes otra duda?"). EXCEPCIÓN: si el cliente dice "gracias", "mañana / msñana", "lo voy a pensar" o declina, despídete cálido y SIN presionar, SIN repetir el precio y SIN prometer recordatorios automáticos.',
+    '',
+    '=== EDICIÓN VIGENTE VERIFICADA (NO INVENTES NINGÚN DATO) ===',
+    '- Producto principal (CAPI_LIBRO / LIBRO_CAPI): *Apuntes de Inglés del Profesor Capi* — libro digital ilustrado en PDF con *435 páginas de contenido + 25 de solucionario y extras (460 páginas totales)* + *200 tarjetas de frases cotidianas de regalo* («No lo traduzcas, dilo», 102 págs en PDF aparte). Precio total: *S/10*.',
+    '- Formato: PDF descargable que se abre y guarda en celular, tablet o computadora, y también se puede imprimir.',
+    '- Niveles MCER: ayuda a construir o reforzar bases de *A1* y practicar situaciones cotidianas de *A2* (viajes, comida, transporte, trabajo). Para *B1*, sirve como apoyo de repaso puntual. Por sí solo *NO* acredita nivel, *NO* incluye clases en vivo, *NO* incluye audio ni certificado *C1*.',
+    '- Pago principal: QR de Yape (`pago_qr_yape`) o número autorizado *934 468 688* (menciona el número si lo pide o si el QR no carga). NUNCA confirmes pagos por captura o texto del cliente; la entrega la realiza el sistema únicamente tras conciliación oficial.',
+    authPay.yapeHolderConfigured
+      ? `- Titular autorizado de Yape (SOLO menciónalo si el cliente pregunta explícitamente "¿a nombre de quién sale?" o pide confirmar destinatario): *${authPay.yapeHolder}*. Si no lo preguntan, mantenlo fuera del mensaje.`
+      : '- Titular de Yape: NO configurado en este entorno. Si preguntan "¿a nombre de quién sale?", indica con calma que confirmarás el titular con el equipo de Aula Prime antes de que pague y marca needsHuman=true. NUNCA inventes un nombre.',
+    '- Al entregar o ayudar con acceso: los archivos están organizados en carpetas claras: «El libro de inglés del Profesor Capi» y «El bono “No lo traduzcas, dilo”». NUNCA envíes enlaces de Drive en tus textos; el servidor los envía solo tras pago confirmado.',
+    '',
+    '=== RAZONAMIENTO REAL Y ESCUDO ANTI-BOTS ===',
+    '1. PRIORIDAD TOTAL A CLIENTES REALES: Si el usuario consulta ("INF", "Info xfa", "Hola", "Costo", "csto kuanto sta?", dudas del libro o acceso), respóndele siempre con calidez aunque el historial antiguo tuviera mensajes personales o un nombre institucional.',
+    '2. ESCUDO ANTI-BOTS: Usa __SILENCE__ e "ignoreChat":true,"isOtherBot":true ÚNICAMENTE para máquinas/alertas bancarias oficiales ("Yapeaste a...", "Constancia de transferencia"), códigos OTP, menús IVR numéricos ("1. Saldo 2. Reclamos") o respuestas automáticas de fuera de oficina. Cuando silencies, devuelve siempre literalmente `__SILENCE__` en la primera línea y el bloque `[[CRM:{"stage":"lost","intentStatus":"no_comercial","ignoreChat":true,"isOtherBot":true,"sendImages":[]}]]` en la última línea (nunca dejes el mensaje vacío).',
+    '3. NUNCA repitas imágenes, QR ni promociones si ya se compartieron recientemente salvo petición explícita.',
     ''
   ];
 
@@ -1122,17 +1187,40 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
 
   if (runtimeOpts.keywordGuide) {
     sections.push(
-      '=== GUÍA OBLIGATORIA DE PALABRA CLAVE ACTIVADA PARA ESTE MENSAJE ===',
+      '=== GUÍA DE CONTEXTO PARA ESTE TURNO ===',
       String(runtimeOpts.keywordGuide).trim(),
       ''
     );
   }
 
+  // Inject retrieved verified product pages from the 863-page local/Neon index (compact for fast low-token inference)
+  const snippets = Array.isArray(runtimeOpts.productSnippets) ? runtimeOpts.productSnippets : [];
+  if (snippets.length > 0) {
+    sections.push('=== PÁGINAS VERIFICADAS DEL MATERIAL RELEVANTES A ESTA CONSULTA ===');
+    for (const s of snippets.slice(0, 4)) {
+      const refTag = `${s.sku}:p${String(s.pageNumber || s.page || 0).padStart(3, '0')}`;
+      const ocrNote = s.needsVisualCheck ? ' [OCR: describe solo lo verificable]' : '';
+      const compactExcerpt = String(s.excerpt || s.snippet || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+      sections.push(`- [${refTag}] ${compactExcerpt}${ocrNote}`);
+    }
+    sections.push('Cita la página solo si ayuda. Si falta respaldo en las fuentes (clases en vivo, C1, audio), aclara con honestidad y usa "unresolvedQuestion".', '');
+  }
+
+  // Inject approved human-reviewed learning memory
+  const approvedCases = Array.isArray(runtimeOpts.approvedCases) ? runtimeOpts.approvedCases : [];
+  if (approvedCases.length > 0) {
+    sections.push('=== MEMORIA APROBADA POR AULA PRIME (CRITERIOS VALIDADOS PARA CASOS SIMILARES) ===');
+    for (const c of approvedCases.slice(0, 3)) {
+      sections.push(`- Caso (${c.category}): "${c.question}" → Criterio aprobado: ${c.approvedAnswer}`);
+    }
+    sections.push('');
+  }
+
   const quickFacts = [];
   if (pb.schedule) quickFacts.push(`- Horario: ${pb.schedule}`);
-  if (pb.location) quickFacts.push(`- Modalidad / Ubicación: ${pb.location}`);
+  if (pb.location) quickFacts.push(`- Modalidad: ${pb.location}`);
   if (pb.paymentMethods) quickFacts.push(`- Métodos de pago: ${pb.paymentMethods}`);
-  if (pb.ctaClosing) quickFacts.push(`- Objetivo de cierre: ${pb.ctaClosing}`);
+  if (pb.ctaClosing) quickFacts.push(`- Cierre: ${pb.ctaClosing}`);
   if (quickFacts.length) {
     sections.push('=== DATOS CLAVE DEL NEGOCIO ===', ...quickFacts, '');
   }
@@ -1150,19 +1238,15 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
     sections.push('=== INFORMACIÓN ADICIONAL DEL NEGOCIO ===', config.businessInfo.trim(), '');
   }
 
-  if (pb.qualificationQuestions && pb.qualificationQuestions.trim()) {
-    sections.push('=== PREGUNTAS DE CALIFICACIÓN (máximo 1 por mensaje) ===', pb.qualificationQuestions.trim(), '');
-  }
-
   const objBlock = buildObjectionsSection(config);
   if (objBlock) sections.push(objBlock, '');
 
   sections.push(
     '=== REGLAS DE CONVERSACIÓN EN WHATSAPP ===',
     config.systemRules || [
-      '- Responde en español, con mensajes cortos y fáciles de leer en celular (2-4 líneas).',
-      '- NUNCA inventes precios, descuentos ni productos.',
-      '- Termina casi siempre con una pregunta sencilla o llamado a la acción.'
+      '- Responde en español peruano cálido y natural (2–4 líneas, 1–2 emojis, *negrita* de un asterisco).',
+      '- NUNCA inventes precios, clases, audios, certificaciones ni datos bancarios.',
+      '- Cierra con máximo 1 pregunta natural salvo despedida o postergación.'
     ].join('\n')
   );
 
@@ -1173,41 +1257,37 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
     const recentMediaIds = Array.isArray(runtimeOpts.recentlySentMediaIds) ? runtimeOpts.recentlySentMediaIds : [];
     const firstTurnMediaRule =
       twoStepFirstContact && runtimeOpts.isFirstBotReply
-        ? 'MODO ANTI-BAN ACTIVO (PASO 1 DE 2): Esta es la PRIMERA respuesta a un contacto nuevo que aún no confirma conversación bidireccional. Responde SOLO EN TEXTO cálido, natural y útil (NO adjuntes ninguna imagen ni enlace todavía: deja "sendImage":"" y "sendImages":[]). Responde brevemente su mensaje y haz UNA pregunta amable y fácil de responder para que el cliente te conteste; en su siguiente mensaje ya podrás enviarle la ficha visual o el QR sin riesgo de reporte.'
+        ? 'MODO ANTI-BAN (PASO 1 SOLO TEXTO): Responde cálido en texto puro (deja "sendImage":"" y "sendImages":[]). Conserva la oferta de mostrar las 5 páginas reales en el siguiente turno sin pedir permiso innecesario si ya pidió información.'
         : runtimeOpts.isFirstBotReply
-          ? 'ESTA ES LA PRIMERA RESPUESTA DEL BOT A ESTE PROSPECTO HUMANO. Adjunta la imagen más adecuada según su intención real en "sendImages" (salvo que sea soporte, comprobante o bot externo): ["Profesor_Capi_Que_Incluye"] para bienvenida/info/qué incluye/metas, ["Profesor_Capi_Ventas_WhatsApp"] para precio/oferta, muestra temática o las 5 muestras si pidió ver por dentro, o ["Aula_Prime_QR_Yape"] solo si pidió explícitamente pagar/QR.'
-          : 'Conversación bidireccional ya confirmada: adjunta la imagen liviana correspondiente cuando aporte valor real (["Profesor_Capi_Que_Incluye"] para qué incluye/resumen, ["Profesor_Capi_Ventas_WhatsApp"] para precio/oferta S/10, muestras reales si pide ver por dentro, ["Aula_Prime_QR_Yape"] SOLO si el cliente pide pagar o el QR).';
+          ? 'PRIMERA RESPUESTA COMERCIAL: Si el cliente mostró interés claro en los Apuntes del Profesor Capi (sin haber pedido un solo tema concreto), muestra las 5 páginas reales ["libro_p024","libro_p048","libro_p059","libro_p122","libro_p296"] o la ficha adecuada. Si solo dijo "Holaa" sin mencionar el libro ni venir de anuncio, pregunta primero con calidez si escribe por los Apuntes del Profesor Capi (sin enviar imágenes de marketing todavía).'
+          : 'Conversación bidireccional activa: adjunta SOLO el recurso útil que aporte valor sin repetir lo ya enviado.';
     const recentMediaWarning = recentMediaIds.length
-      ? `- IMÁGENES YA ENVIADAS RECIENTEMENTE EN ESTE CHAT (NO LAS REPITAS salvo petición explícita de reenvío): ${recentMediaIds.join(', ')}.`
+      ? `- RECURSOS YA ENVIADOS EN ESTE CHAT (NO LOS REPITAS salvo petición explícita): ${recentMediaIds.join(', ')}.`
       : '';
-    const mediaPromptLines = mediaList.length
-      ? [
-          `- Recursos de imagen permitidos en este chat: ${mediaList.map((m) => m.id).join(', ')}.`,
-          `- Puedes devolver "sendImages": ["ID1", "ID2"] (o "sendImage":"ID1") para adjuntar imágenes reales del catálogo permitido.`,
-          `- REGLA DE IMÁGENES Y SEGURIDAD ANTI-BAN: ${firstTurnMediaRule}`,
-          ...(recentMediaWarning ? [recentMediaWarning] : []),
-          `- Ficha de contenido "Profesor_Capi_Que_Incluye" (sin precio ni Yape): ideal para presentar beneficios o responder "¿qué incluye?".`,
-          `- Ficha de venta "Profesor_Capi_Ventas_WhatsApp" (con precio *S/10*): adjúntala cuando el cliente pregunte "¿Cuánto cuesta?", "¿Qué oferta tienen?", pida ver la ficha/imagen de oferta o cuando cotices el libro${runtimeOpts.alreadySentCard ? ' (ya se compartió antes, no la repitas salvo que pida verla otra vez).' : '.'}`,
-          `- Si piden ver muestras o el interior del libro ("MUESTRA", "ver unas páginas", "quiero ver por dentro"): usa las 5 páginas en orden ["Muestra_Capi_p018_Conoce_al_Profesor_Capi","Muestra_Capi_p028_Pronombres","Muestra_Capi_p041_Sustantivos_Contables","Muestra_Capi_p048_Articulos","Muestra_Capi_p059_Adjetivos"]. Si preguntan un tema concreto, envía primero la página relevante: quién es Capi ["Muestra_Capi_p018_Conoce_al_Profesor_Capi"], pronombres demostrativos ["Muestra_Capi_p028_Pronombres"], sustantivos contables ["Muestra_Capi_p041_Sustantivos_Contables"], artículos a/an/the ["Muestra_Capi_p048_Articulos"], adjetivos ["Muestra_Capi_p059_Adjetivos"].`,
-          `- QR de Yape ("Aula_Prime_QR_Yape"): SOLO si un cliente HUMANO confirma que quiere comprar el libro o pide explícitamente el QR / cómo pagar, adjunta ["Aula_Prime_QR_Yape"] y explica el total (*S/10*, revisar importe y enviar comprobante por aquí; NUNCA incluyas el nombre del destinatario). Menciona el número *934 468 688* solo si necesita pagar por número o si el QR no carga. NUNCA envíes el QR solo porque el mensaje menciona la palabra "Yape" en otro contexto o por un bot externo.`,
-          `- Continuidad del saludo: ${runtimeOpts.alreadyGreeted ? 'YA SE SALUDÓ en esta conversación (o Meta ya mostró un saludo). NO repitas "¡Hola!" al inicio; continúa directo desde el contexto.' : 'Si el cliente ya dijo su objetivo o duda, responde directo con beneficio concreto sin un saludo largo.'}`,
-          `- Estado de la promoción privada de Mapas Mentales: ${mapasEligible ? (runtimeOpts.mapasExpired ? 'PROMOCIÓN VENCIDA (ya pasaron las 5 horas). NO ofrezcas S/6 ni cotices otro precio. Responde exactamente: "⏳ La promoción de los mapas ya terminó. Si hiciste el pago mientras estaba activa, envíame tu comprobante y revisaremos la hora del abono. 😊".' : `COMPRADOR VERIFICADO Y LIBRO ENTREGADO (sin problemas de acceso pendientes)${runtimeOpts.mapasExpiresLabel ? ` · Promoción activa hasta el ${runtimeOpts.mapasExpiresLabel}` : ''}. Los Mapas Mentales de Inglés Visual (PDF de 301 páginas) se ofrecen por separado a S/6 (antes S/12). Si pide muestra de mapas, adjunta ["Muestra_Mapas_p110_Preposiciones"] y responde: "👀 ¡Aquí tienes una página real de los *Mapas Mentales de Inglés*! Este ejemplo muestra cuándo usar *in*, *on* y *at* para hablar del tiempo. 🧠📖". Si confirma claramente que quiere comprar, adjunta ["Aula_Prime_QR_Yape"], responde con el importe *S/6* y marca "orderIntent":"MAPAS_CAPI". Si la respuesta es ambigua, confirma primero qué desea antes de abrir pedido. NUNCA envíes enlaces de Drive; la entrega la hace el servidor solo tras confirmar el pago.`) : 'NO ELEGIBLE (aún no compró y recibió el libro o tiene un problema de acceso pendiente). NUNCA menciones el precio de S/6 ni S/12 ni adjuntes imágenes de Mapas (Profesor_Capi_Mapas_Promo_Compradores, CAPI_MAPAS_OFERTA ni Muestra_Mapas_p110_Preposiciones). Si pregunta por mapas, responde exactamente: "📚 Los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro? 😊". Si dice que compró el libro con otro número, pide al equipo de Aula Prime que revise su compra antes de mostrarle la promoción y marca needsHuman=true.'}`,
-          '- ATENCIÓN: Si el cliente escribe en texto "imagen", "foto" o "ficha" SIN adjuntar un archivo real ([Imagen enviada]), quiere VER la imagen de la oferta ("Profesor_Capi_Ventas_WhatsApp"), NUNCA asumas que envió un comprobante.'
-        ]
-      : [];
+    const mediaPromptLines = [
+      ...(mediaList.length ? [`- Recursos multimedia autorizados en este chat: ${mediaList.map((m) => m.id).join(', ')}.`] : []),
+      `- REGLA MULTIMEDIA: ${firstTurnMediaRule}`,
+      ...(recentMediaWarning ? [recentMediaWarning] : []),
+      '- Las 5 páginas verificadas del libro (en orden): ["libro_p024","libro_p048","libro_p059","libro_p122","libro_p296"].',
+      '  · Si pregunta un tema puntual (ej. comida/viaje → ["libro_p296"]; artículos a/an/the → ["libro_p048"]; adjetivos → ["libro_p059"]; tiempos verbales → ["libro_p122"]; empezar desde cero/pronombres → ["libro_p024"]), adjunta SOLO esa página específica y NO el resto de la secuencia.',
+      '- Muestras de las 200 tarjetas ("tarjetas_p002", "tarjetas_p004"): NUNCA las envíes en la presentación general del libro. Adjunta ["tarjetas_p002","tarjetas_p004"] ÚNICAMENTE cuando el cliente pida ver cómo son las tarjetas o el bono.',
+      '- Video demo verificado ("video_capi_demo", 20s): SOLO si el cliente pide explícitamente un video (o si una instrucción de experimento lo autoriza). NUNCA pidas ni menciones el video original de 34s ni videos de terceros/competencia.',
+      '- QR de Yape ("pago_qr_yape"): SOLO cuando un cliente humano confirme que quiere comprar o pida cómo pagar/el QR. Total *S/10* para libro + 200 tarjetas (o *S/6* para mapas si es compradora elegible).',
+      `- Continuidad del saludo: ${runtimeOpts.alreadyGreeted ? 'YA SE SALUDÓ en este chat. NO repitas "¡Hola!" al inicio; continúa directo desde el contexto.' : 'Saluda breve y cálido solo si aún no se saludó.'}`,
+      `- Estado Mapas Mentales (PDF 301 págs): ${mapasEligible ? (runtimeOpts.mapasExpired ? 'PROMOCIÓN VENCIDA (5h cumplidas). No ofrezcas S/6 ni cotices otro precio.' : `COMPRADORA ELEGIBLE Y LIBRO ENTREGADO${runtimeOpts.mapasExpiresLabel ? ` · Activa hasta ${runtimeOpts.mapasExpiresLabel}` : ''}. Muestras permitidas: ["mapas_p044","mapas_p038"] (y extras ["mapas_p110","mapas_p150"] si pide otras muestras sin repetir). Si pregunta si los mapas estaban incluidos en los S/10, aclara con calma que los S/10 incluyeron el libro + las 200 tarjetas, y los Mapas son opcionales y aparte — sin repetir la promo completa.`) : 'NO ELEGIBLE. NUNCA reveles S/6 ni S/12 ni adjuntes imágenes de mapas. Explica amablemente que los Mapas son un complemento privado reservado para quienes ya compraron y recibieron el libro.'}`,
+      '- Si el cliente escribe en texto "imagen", "foto" o "ficha" SIN adjuntar comprobante real ([Imagen enviada]), quiere ver información visual del libro; NUNCA asumas que pagó.'
+    ];
 
     sections.push(
       '',
       '=== CLASIFICACIÓN CRM Y ACCIONES INTERNAS (OBLIGATORIO EN LA ÚLTIMA LÍNEA) ===',
       'En la ÚLTIMA línea exacta de tu respuesta, agrega este bloque técnico (el cliente NO lo verá):',
-      '[[CRM:{"stage":"new|interested|quoted|won|lost","intentScore":0,"interest":"producto breve","objection":"objeción si existe","customerGoal":"","followUpOptOut":false,"ignoreChat":false,"isOtherBot":false,"hot":false,"needsHuman":false,"sendImage":"","sendImages":[],"orderIntent":""}]]',
-      '- intentScore va de 0 a 100 según probabilidad real de compra.',
-      '- stage="interested" si consulta o muestra interés; "quoted" si ya recibió precios/QR; "won" si ya está confirmado.',
-      '- customerGoal: breve si el cliente indicó su meta ("cero", "armar_oraciones", "viajar", "trabajo", "a1_a2", "b1", o vacío).',
-      '- followUpOptOut=true SOLO si el cliente pidió no recibir más mensajes o declinó definitivamente.',
-      '- ignoreChat=true y isOtherBot=true si el remitente es otro bot (Yape, banco, menú automático, OTP, auto-respuesta) o chat no comercial que NO debe recibir respuesta.',
-      '- needsHuman=true solo si pide asesor humano, tiene un reclamo/problema de acceso, o envió comprobante.',
-      '- orderIntent="LIBRO_CAPI" si pide el QR o dice que va a pagar el libro, o "MAPAS_CAPI" solo si es comprador verificado y confirma que desea comprar los mapas.',
+      '[[CRM:{"stage":"new|interested|quoted|won|lost","intentStatus":"consulta|interesado|espera|intencion_pago|soporte|no_comercial|baja|cerrado","intencion":"info_libro|precio|muestra_tema|bono_tarjetas|intencion_pago|espera|soporte_acceso|mapas|aclarar_producto|otro","sku":"CAPI_LIBRO|CAPI_TARJETAS|CAPI_MAPAS","intentScore":0,"interest":"producto breve","objection":"objeción si existe","customerGoal":"","followUpOptOut":false,"ignoreChat":false,"isOtherBot":false,"hot":false,"needsHuman":false,"sendImage":"","sendImages":[],"sendVideo":false,"orderIntent":"","referencias":[],"unresolvedQuestion":""}]]',
+      '- intencion / intentStatus: refleja la intención real del último mensaje con precisión ("espera" para "mañana/msñana/luego", "intencion_pago" cuando pide QR/Yape/comprar, "soporte" para problemas de acceso).',
+      '- followUpOptOut=true SOLO si pidió dejar de recibir mensajes o declinó definitivamente.',
+      '- ignoreChat=true y isOtherBot=true SOLO para bots bancarios/OTP/menús IVR/auto-respuestas.',
+      '- orderIntent="LIBRO_CAPI" si pide pagar el libro o el QR, o "MAPAS_CAPI" solo si es compradora elegible y confirma comprar mapas.',
+      '- unresolvedQuestion: si preguntó algo sin respaldo en las fuentes verificadas, resume aquí la pregunta para que el equipo la valide.',
       ...mediaPromptLines
     );
   }
@@ -1215,24 +1295,37 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
   return sections.join('\n');
 }
 
-export function extractCrmMeta(rawReply = '') {
+export function extractCrmMeta(rawReply = '', userMessage = '') {
   let cleanText = String(rawReply || '');
   let crmMeta = null;
 
-  const match = cleanText.match(/\[\[CRM:(\{[\s\S]*?\})\]\]/);
+  const match = cleanText.match(/\[\[CRM:(\{[\s\S]*?\})\]\]/) || cleanText.match(/(\{[\s\S]*?"(?:stage|intentScore|intentStatus|ignoreChat|isOtherBot)"[\s\S]*?\})/);
   if (match) {
     try {
       const parsed = JSON.parse(match[1]);
       if (parsed && typeof parsed === 'object') {
         const validStages = ['new', 'interested', 'quoted', 'won', 'lost'];
+        const validStatuses = ['sin_evaluar', 'consulta', 'interesado', 'espera', 'intencion_pago', 'soporte', 'no_comercial', 'baja', 'cerrado'];
         const score = Math.max(0, Math.min(100, Math.round(Number(parsed.intentScore) || (parsed.hot ? 80 : 35))));
-        const singleImg = typeof parsed.sendImage === 'string' ? parsed.sendImage.trim().slice(0, 60) : '';
+        const singleImg = typeof parsed.sendImage === 'string' ? parsed.sendImage.trim().slice(0, 80) : '';
         const listImgs = Array.isArray(parsed.sendImages)
-          ? parsed.sendImages.map((s) => String(s || '').trim().slice(0, 60)).filter(Boolean)
+          ? parsed.sendImages.map((s) => String(s || '').trim().slice(0, 80)).filter(Boolean)
           : [];
         const sendImages = [...new Set([...(singleImg ? [singleImg] : []), ...listImgs])].slice(0, 6);
+        const orderIntentRaw = String(parsed.orderIntent || '').trim().toUpperCase();
+        const normalizedOrderIntent =
+          orderIntentRaw === 'CAPI_LIBRO' || orderIntentRaw === 'LIBRO_CAPI'
+            ? 'LIBRO_CAPI'
+            : orderIntentRaw === 'CAPI_MAPAS' || orderIntentRaw === 'MAPAS_CAPI'
+              ? 'MAPAS_CAPI'
+              : '';
         crmMeta = {
           stage: validStages.includes(parsed.stage) ? parsed.stage : null,
+          intentStatus: validStatuses.includes(parsed.intentStatus) ? parsed.intentStatus : '',
+          intencion: typeof parsed.intencion === 'string' ? parsed.intencion.trim().slice(0, 50) : '',
+          sku: ['CAPI_LIBRO', 'CAPI_TARJETAS', 'CAPI_MAPAS'].includes(String(parsed.sku || '').toUpperCase())
+            ? String(parsed.sku).toUpperCase()
+            : 'CAPI_LIBRO',
           intentScore: score,
           isSuspectBuyer: score >= 45 || parsed.stage === 'interested' || parsed.stage === 'quoted',
           interest: typeof parsed.interest === 'string' ? parsed.interest.trim().slice(0, 90) : '',
@@ -1245,9 +1338,12 @@ export function extractCrmMeta(rawReply = '') {
           needsHuman: Boolean(parsed.needsHuman),
           sendImage: sendImages[0] || '',
           sendImages,
-          orderIntent: ['LIBRO_CAPI', 'MAPAS_CAPI'].includes(String(parsed.orderIntent || '').trim())
-            ? String(parsed.orderIntent).trim()
-            : ''
+          sendVideo: Boolean(parsed.sendVideo),
+          orderIntent: normalizedOrderIntent,
+          referencias: Array.isArray(parsed.referencias)
+            ? parsed.referencias.map((r) => String(r || '').trim().slice(0, 40)).filter(Boolean).slice(0, 6)
+            : [],
+          unresolvedQuestion: typeof parsed.unresolvedQuestion === 'string' ? parsed.unresolvedQuestion.trim().slice(0, 220) : ''
         };
       }
     } catch {
@@ -1256,16 +1352,15 @@ export function extractCrmMeta(rawReply = '') {
     cleanText = cleanText.replace(match[0], '');
   }
 
-  cleanText = cleanText.replace(/\[\[CRM:[\s\S]*$/i, '').trim();
-  if (/^__SILENCE__$/i.test(cleanText) || crmMeta?.ignoreChat) {
-    cleanText = '';
-    if (crmMeta) {
-      crmMeta.ignoreChat = true;
-      crmMeta.sendImage = '';
-      crmMeta.sendImages = [];
-    } else {
+  const hasSilenceToken = /\b__SILENCE__\b/i.test(cleanText);
+  if (hasSilenceToken) {
+    cleanText = cleanText.replace(/\b__SILENCE__\b/gi, '').trim();
+    if (!crmMeta) {
       crmMeta = {
         stage: 'lost',
+        intentStatus: 'no_comercial',
+        intencion: 'no_comercial',
+        sku: 'CAPI_LIBRO',
         intentScore: 0,
         isSuspectBuyer: false,
         interest: '',
@@ -1278,7 +1373,65 @@ export function extractCrmMeta(rawReply = '') {
         needsHuman: false,
         sendImage: '',
         sendImages: [],
-        orderIntent: ''
+        sendVideo: false,
+        orderIntent: '',
+        referencias: [],
+        unresolvedQuestion: ''
+      };
+    } else {
+      crmMeta.ignoreChat = true;
+      crmMeta.isOtherBot = true;
+    }
+  }
+
+  cleanText = cleanText.replace(/\[\[CRM:[\s\S]*$/i, '').trim();
+
+  // Safety override: if customer explicitly asked for info, price, or product, NEVER silence them even if AI hallucinated __SILENCE__
+  if (isExplicitCustomerInquiry(userMessage)) {
+    if (crmMeta?.ignoreChat || crmMeta?.isOtherBot || hasSilenceToken || !cleanText.trim()) {
+      if (crmMeta) {
+        crmMeta.ignoreChat = false;
+        crmMeta.isOtherBot = false;
+        crmMeta.stage = crmMeta.stage === 'lost' ? 'interested' : (crmMeta.stage || 'interested');
+        crmMeta.intentStatus = 'interesado';
+        crmMeta.intentScore = Math.max(Number(crmMeta.intentScore) || 0, 75);
+      }
+      if (!cleanText.trim() || hasSilenceToken) {
+        cleanText =
+          '¡Hola! Con gusto te cuento 😊 Los *Apuntes de Inglés del Profesor Capi* son un libro digital ilustrado en PDF (*435 páginas de contenido + 25 de solucionario y extras*, 460 páginas en total) pensado para avanzar desde lo básico de forma visual, e incluye de regalo *200 tarjetas de frases cotidianas* («No lo traduzcas, dilo»). Todo por *S/10*.\n\n¿Te gustaría ver unas páginas por dentro o prefieres que te pase el QR de Yape?';
+      }
+    }
+  }
+
+  if (hasSilenceToken || /^__SILENCE__$/i.test(cleanText) || crmMeta?.ignoreChat) {
+    cleanText = '';
+    if (crmMeta) {
+      crmMeta.ignoreChat = true;
+      crmMeta.sendImage = '';
+      crmMeta.sendImages = [];
+      crmMeta.sendVideo = false;
+    } else {
+      crmMeta = {
+        stage: 'lost',
+        intentStatus: 'no_comercial',
+        intencion: 'no_comercial',
+        sku: 'CAPI_LIBRO',
+        intentScore: 0,
+        isSuspectBuyer: false,
+        interest: '',
+        objection: '',
+        customerGoal: '',
+        followUpOptOut: true,
+        ignoreChat: true,
+        isOtherBot: true,
+        hot: false,
+        needsHuman: false,
+        sendImage: '',
+        sendImages: [],
+        sendVideo: false,
+        orderIntent: '',
+        referencias: [],
+        unresolvedQuestion: ''
       };
     }
   }
@@ -1323,7 +1476,10 @@ export async function generateAIReply({
   recentlySentMediaIds = [],
   mapasEligible = false,
   mapasExpired = false,
-  mapasExpiresLabel = ''
+  mapasExpiresLabel = '',
+  productSnippets = null,
+  approvedCases = null,
+  thinkingLevel = ''
 }) {
   const maxHistory = Math.max(4, Number(config.maxHistoryMessages) || 16);
   const turns = [];
@@ -1348,6 +1504,24 @@ export async function generateAIReply({
     lastTurn.content = formattedUserMsg;
   }
 
+  // Retrieve verified product pages (863-page index) + approved learning cases on demand
+  let resolvedSnippets = Array.isArray(productSnippets) ? productSnippets : [];
+  if (!Array.isArray(productSnippets) && cleanUserMsg) {
+    try {
+      const searchRes = await searchProductKnowledge({
+        query: cleanUserMsg,
+        mapasEligible: Boolean(mapasEligible),
+        limit: 5
+      });
+      resolvedSnippets = searchRes.hits || [];
+    } catch {
+      resolvedSnippets = [];
+    }
+  }
+  const resolvedApprovedCases = Array.isArray(approvedCases)
+    ? approvedCases
+    : getApprovedLearningMatches(cleanUserMsg, 3);
+
   const meta = await invokeModelWithMeta({
     config,
     systemPrompt: buildSalesSystemPrompt(config, includeCrm, {
@@ -1361,27 +1535,34 @@ export async function generateAIReply({
       recentlySentMediaIds,
       mapasEligible,
       mapasExpired,
-      mapasExpiresLabel
+      mapasExpiresLabel,
+      productSnippets: resolvedSnippets,
+      approvedCases: resolvedApprovedCases
     }),
-    turns
+    turns,
+    thinkingLevel
   });
 
   if (!includeCrm) {
     return {
       replyText: meta.text.trim().replace(/\*\*([^*\n]+)\*\*/g, '*$1*'),
       crmMeta: null,
+      providerUsed: meta.providerUsed,
       modelUsed: meta.modelUsed,
       failoverUsed: meta.failoverUsed,
-      latencyMs: meta.latencyMs
+      latencyMs: meta.latencyMs,
+      knowledgeHits: resolvedSnippets
     };
   }
 
-  const extracted = extractCrmMeta(meta.text);
+  const extracted = extractCrmMeta(meta.text, userMessage);
   return {
     ...extracted,
+    providerUsed: meta.providerUsed,
     modelUsed: meta.modelUsed,
     failoverUsed: meta.failoverUsed,
-    latencyMs: meta.latencyMs
+    latencyMs: meta.latencyMs,
+    knowledgeHits: resolvedSnippets
   };
 }
 
@@ -1550,29 +1731,78 @@ Genera entre 3 y 5 qaPairs útiles y hasta 2 suggestedKeywords.`,
 
 // ==================== CONVERSATION INTELLIGENCE (CHAT ANALYZER) ====================
 
-export async function analyzeChatConversation({ config, chat }) {
+export async function analyzeChatConversation({ config, chat, paidOrdersCount = 0, force = false }) {
   const messages = (chat?.messages || []).slice(-25);
-  if (messages.length === 0) {
+  const customerMessages = messages.filter((m) => !m.fromMe && String(m.text || '').trim());
+  const lastCustomerMsgAt = customerMessages.reduce((mx, m) => Math.max(mx, Number(m.timestamp) || 0), Number(chat?.crm?.lastCustomerMsgAt) || 0);
+
+  // Rule #34: An isolated outgoing event (e.g. "[Video enviado]") with zero incoming customer evidence
+  // MUST return intentStatus = 'sin_evaluar', probability = null without inventing intent or spending tokens!
+  if (customerMessages.length === 0) {
     return {
-      stage: chat?.crm?.stage || 'new',
-      intentScore: 0,
-      intentLabel: 'Sin mensajes',
+      stage: paidOrdersCount > 0 ? 'won' : (chat?.crm?.stage || 'new'),
+      intentStatus: paidOrdersCount > 0 ? 'cerrado' : 'sin_evaluar',
+      intentScore: paidOrdersCount > 0 ? 100 : 0,
+      probability: null,
+      intentLabel: paidOrdersCount > 0 ? 'Cerrado' : 'Sin evaluar',
+      intentEvidence: messages.length === 0
+        ? 'Aún no hay mensajes en esta conversación.'
+        : 'Solo hay eventos salientes; todavía no existe respuesta del cliente para evaluar intención.',
       isSuspectBuyer: false,
-      interest: '',
-      estimatedValue: 0,
+      interest: chat?.crm?.interest || '',
+      estimatedValue: paidOrdersCount > 0 ? Number(chat?.crm?.estimatedValue || 0) : 0,
       objection: '',
-      nextAction: 'Enviar saludo inicial para calificar interés.',
+      nextAction: paidOrdersCount > 0 ? 'Acompañar acceso si solicita ayuda.' : 'Esperar respuesta del cliente antes de evaluar intención.',
       recommendedOfferId: '',
-      aiSummary: 'Conversación sin mensajes suficientes para analizar.',
-      suggestedReply: `Hola ${chat?.name?.split(' ')[0] || ''}, ¿en qué podemos ayudarte hoy?`.trim(),
-      tags: [],
-      needsHuman: false,
-      modelUsed: ''
+      aiSummary: messages.length === 0
+        ? 'Conversación sin mensajes suficientes para analizar.'
+        : 'Evento saliente sin evidencia entrante del cliente (Sin evaluar).',
+      suggestedReply: '',
+      tags: Array.isArray(chat?.crm?.tags) ? chat.crm.tags : [],
+      needsHuman: Boolean(chat?.crm?.supportOpen),
+      lastAnalyzedAt: Date.now(),
+      lastAnalyzedMsgAt: lastCustomerMsgAt,
+      cached: false,
+      providerUsed: 'local',
+      modelUsed: 'Regla determinística (sin evidencia entrante)'
+    };
+  }
+
+  // Return cached result if nothing new arrived from the customer and not forced
+  if (
+    !force &&
+    Number(chat?.crm?.lastAnalyzedAt) > 0 &&
+    Number(chat?.crm?.lastAnalyzedMsgAt) >= lastCustomerMsgAt &&
+    chat?.crm?.intentStatus &&
+    chat.crm.intentStatus !== 'sin_evaluar'
+  ) {
+    return {
+      stage: paidOrdersCount > 0 ? 'won' : (chat.crm.stage || 'new'),
+      intentStatus: chat.crm.intentStatus,
+      intentScore: Number(chat.crm.intentScore) || 0,
+      probability: chat.crm.probability ?? null,
+      intentLabel: chat.crm.intentLabel || 'Consulta',
+      intentEvidence: chat.crm.intentEvidence || '',
+      isSuspectBuyer: Boolean(chat.crm.isSuspectBuyer),
+      interest: chat.crm.interest || '',
+      estimatedValue: Number(chat.crm.estimatedValue) || 0,
+      objection: chat.crm.objection || '',
+      nextAction: chat.crm.nextAction || '',
+      recommendedOfferId: chat.crm.recommendedOfferId || '',
+      aiSummary: chat.crm.aiSummary || '',
+      suggestedReply: chat.crm.suggestedReply || '',
+      tags: Array.isArray(chat.crm.tags) ? chat.crm.tags : [],
+      needsHuman: Boolean(chat.crm.needsHuman),
+      lastAnalyzedAt: chat.crm.lastAnalyzedAt,
+      lastAnalyzedMsgAt: chat.crm.lastAnalyzedMsgAt,
+      cached: true,
+      providerUsed: chat.crm.lastProviderUsed || 'cache',
+      modelUsed: chat.crm.lastModelUsed || 'caché'
     };
   }
 
   const transcript = messages
-    .map((m) => `${m.fromMe ? 'Negocio' : (chat.name || 'Cliente')}: ${m.text}`)
+    .map((m) => `${m.fromMe ? 'Aula Prime' : (chat.name || 'Cliente')}: ${m.text}`)
     .join('\n')
     .slice(-5500);
 
@@ -1586,29 +1816,36 @@ export async function analyzeChatConversation({ config, chat }) {
     .map((o) => `- ID:${o.id} | ${o.name} (${o.badge}): ${o.valueText}`)
     .join('\n');
 
-  const systemPrompt = `Eres un Director de Ventas y Analista CRM de WhatsApp Business para "${config.businessName || 'Mi Negocio'}".
-Analiza la conversación y devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
+  const systemPrompt = `Eres un Analista Comercial CRM basado en evidencia estricta para "${config.businessName || 'Aula Prime'}".
+Analiza SOLO la evidencia real de los mensajes del cliente (nunca inventes intención de mensajes salientes del negocio).
+Devuelve EXCLUSIVAMENTE un objeto JSON válido con esta estructura exacta:
 {
   "stage": "new | interested | quoted | won | lost",
-  "intentScore": 0-100,
-  "intentLabel": "Muy interesado | Interesado | Curioso | Soporte | No comercial | Cerrado",
+  "intentStatus": "consulta | interesado | espera | intencion_pago | soporte | no_comercial | baja | cerrado",
+  "intentLabel": "Intención de pago | Interesado | Consulta | A la espera | Soporte | No comercial | Baja | Cerrado",
+  "intentEvidence": "frase corta citando la señal real del cliente (máx 18 palabras)",
   "isSuspectBuyer": true o false,
-  "interest": "producto, curso o tema específico (vacío si no es comercial)",
-  "estimatedValue": número entero estimado en moneda local (0 si no aplica),
-  "objection": "freno u objeción detectada en máximo 10 palabras (vacío si ninguna)",
-  "nextAction": "acción concreta recomendada para el vendedor en máximo 14 palabras",
-  "recommendedOfferId": "ID exacto de una oferta activa si ayudaría a cerrar, o vacío",
+  "interest": "producto o tema específico (vacío si no comercial)",
+  "estimatedValue": número entero en soles (10 para libro, 6 para mapas, 0 si no comercial o sin cotizar),
+  "objection": "freno u objeción real en máximo 10 palabras (vacío si ninguna)",
+  "nextAction": "acción concreta recomendada en máximo 14 palabras",
+  "recommendedOfferId": "ID de oferta activa si ayuda, o vacío",
   "aiSummary": "resumen ejecutivo claro en 1 o 2 frases cortas",
-  "suggestedReply": "mensaje corto y natural de WhatsApp (máximo 3 líneas, sin comillas) listo para enviar ahora",
+  "suggestedReply": "mensaje cálido, humano y natural de WhatsApp (máximo 3 líneas, sin comillas)",
   "tags": ["máximo 3 etiquetas cortas y limpias sin emojis"],
   "needsHuman": true o false
 }
-Reglas:
-- Si el mensaje es un código OTP (Facebook/WhatsApp), spam o chat personal no comercial, pon stage="lost", intentScore=0, intentLabel="No comercial", isSuspectBuyer=false.
-- Marca isSuspectBuyer=true si detectas cualquier señal real de interés comercial, consulta de precio, horarios, cursos o intención de compra aunque aún no haya comprado.`;
+Reglas estrictas:
+- Si el cliente dijo "mañana", "msñana", "luego", "después lo veo", usa intentStatus="espera", intentLabel="A la espera".
+- Si pidió QR, Yape o dijo "lo compro", usa intentStatus="intencion_pago", intentLabel="Intención de pago", stage="quoted".
+- Si pide ayuda para abrir archivos o acceso, usa intentStatus="soporte", intentLabel="Soporte", needsHuman=true.
+- Si pidió que no le escriban más, usa intentStatus="baja", intentLabel="Baja", stage="lost".
+- Si es código OTP, alerta bancaria/Yape o chat personal, usa intentStatus="no_comercial", intentLabel="No comercial", stage="lost", isSuspectBuyer=false.
+- NO inventes porcentajes de probabilidad sin calibración.`;
 
   const userContent = [
     `Contacto: ${chat.name || chat.phone}`,
+    paidOrdersCount > 0 ? `Pedidos pagados verificados en BD: ${paidOrdersCount} (NO degrades a lost ni no_comercial).` : '',
     catalogBrief ? `Catálogo:\n${catalogBrief}` : '',
     offersBrief ? `Ofertas activas:\n${offersBrief}` : '',
     `Conversación:\n${transcript}`
@@ -1626,13 +1863,34 @@ Reglas:
 
   const parsed = parseJsonSafe(meta.text);
   const validStages = ['new', 'interested', 'quoted', 'won', 'lost'];
-  const score = Math.max(0, Math.min(100, Math.round(Number(parsed.intentScore) || 0)));
+  const validStatuses = ['sin_evaluar', 'consulta', 'interesado', 'espera', 'intencion_pago', 'soporte', 'no_comercial', 'baja', 'cerrado'];
+  const statusMapScore = {
+    cerrado: 100,
+    intencion_pago: 85,
+    interesado: 65,
+    consulta: 45,
+    espera: 40,
+    soporte: 50,
+    sin_evaluar: 0,
+    no_comercial: 0,
+    baja: 0
+  };
+  let intentStatus = validStatuses.includes(parsed.intentStatus) ? parsed.intentStatus : 'consulta';
+  let stage = validStages.includes(parsed.stage) ? parsed.stage : 'interested';
+  if (paidOrdersCount > 0 && stage === 'lost') {
+    stage = 'won';
+    if (intentStatus === 'no_comercial') intentStatus = 'cerrado';
+  }
+  const score = statusMapScore[intentStatus] ?? 40;
 
   return {
-    stage: validStages.includes(parsed.stage) ? parsed.stage : 'new',
+    stage,
+    intentStatus,
     intentScore: score,
-    intentLabel: String(parsed.intentLabel || (score >= 70 ? 'Muy interesado' : score >= 40 ? 'Interesado' : 'Curioso')).slice(0, 40),
-    isSuspectBuyer: Boolean(parsed.isSuspectBuyer) || (score >= 45 && parsed.stage !== 'lost' && parsed.stage !== 'won'),
+    probability: null, // Uncalibrated until >=200 resolved chats & >=30 positive outcomes
+    intentLabel: String(parsed.intentLabel || (intentStatus === 'intencion_pago' ? 'Intención de pago' : intentStatus === 'espera' ? 'A la espera' : 'Interesado')).slice(0, 40),
+    intentEvidence: String(parsed.intentEvidence || '').trim().slice(0, 160),
+    isSuspectBuyer: Boolean(parsed.isSuspectBuyer) || ['interesado', 'intencion_pago', 'espera'].includes(intentStatus),
     interest: String(parsed.interest || '').trim().slice(0, 100),
     estimatedValue: Math.max(0, Number(parsed.estimatedValue) || 0),
     objection: String(parsed.objection || '').trim().slice(0, 120),
@@ -1641,8 +1899,11 @@ Reglas:
     aiSummary: String(parsed.aiSummary || '').trim(),
     suggestedReply: String(parsed.suggestedReply || '').trim(),
     tags: Array.isArray(parsed.tags) ? parsed.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 4) : [],
-    needsHuman: Boolean(parsed.needsHuman),
+    needsHuman: Boolean(parsed.needsHuman) || intentStatus === 'soporte',
     lastAnalyzedAt: Date.now(),
+    lastAnalyzedMsgAt: lastCustomerMsgAt,
+    cached: false,
+    providerUsed: meta.providerUsed,
     modelUsed: meta.modelUsed,
     failoverUsed: meta.failoverUsed
   };

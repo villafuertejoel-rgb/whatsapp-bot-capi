@@ -1,0 +1,38 @@
+[
+  {
+    "sku": "CAPI_LIBRO",
+    "edicion": "460-vigente",
+    "estado": "referencia_catalogo",
+    "paginas_fisicas": 460,
+    "ruta": "conocimiento/materiales/Apuntes_Profesor_Capi_460_paginas.pdf",
+    "sha256": "236903c334615c99a9ec60ad2f956f9fab52542e72adf2ace23079cc5fc32e33",
+    "acceso": "privado",
+    "indice_por_pagina": "conocimiento/indices/CAPI_LIBRO.jsonl",
+    "paginas_contenido": 435,
+    "inicio_solucionario_y_extras": 436,
+    "coincide_byte_por_byte_con_entrega": true
+  },
+  {
+    "sku": "CAPI_TARJETAS",
+    "edicion": "200-vigente",
+    "estado": "referencia_catalogo",
+    "paginas_fisicas": 102,
+    "ruta": "conocimiento/materiales/200_Tarjetas_Profesor_Capi.pdf",
+    "sha256": "99c546502b7d16b650817a146d2625b4f56ef3152f8bf3f2b4699db79bf759ed",
+    "acceso": "privado",
+    "indice_por_pagina": "conocimiento/indices/CAPI_TARJETAS.jsonl",
+    "coincide_byte_por_byte_con_entrega": true
+  },
+  {
+    "sku": "CAPI_MAPAS",
+    "edicion": "301-vigente",
+    "estado": "referencia_catalogo",
+    "paginas_fisicas": 301,
+    "ruta": "conocimiento/materiales/Mapas_Mentales_Profesor_Capi_301_paginas.pdf",
+    "sha256": "3dabb4e6431db489bbacc939a05031cfd87cfe301b4fbbc08d142baa1a0556b0",
+    "acceso": "privado",
+    "indice_por_pagina": "conocimiento/indices/CAPI_MAPAS.jsonl",
+    "calidad": "OCR español e inglés. Cotejar páginas ilustradas contra el PDF.",
+    "coincide_byte_por_byte_con_entrega": true
+  }
+]

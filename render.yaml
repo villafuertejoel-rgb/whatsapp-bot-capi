@@ -11,11 +11,25 @@ services:
         value: production
       - key: HOST
         value: 0.0.0.0
+      - key: DATABASE_URL
+        sync: false
+      - key: DATA_ENCRYPTION_KEY
+        sync: false
+      - key: PHONE_HMAC_SECRET
+        sync: false
       - key: GEMINI_API_KEY
         sync: false
       - key: GROQ_API_KEY
         sync: false
+      - key: ACCESO_LIBRO_Y_TARJETAS
+        sync: false
       - key: ACCESO_LIBRO
         sync: false
       - key: ACCESO_MAPAS
+        sync: false
+      - key: YAPE_TITULAR_AUTORIZADO
+        sync: false
+      - key: TRANSFERENCIA_CUENTA_AUTORIZADA
+        sync: false
+      - key: TRANSFERENCIA_BANCO_AUTORIZADO
         sync: false

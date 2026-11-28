@@ -6,16 +6,41 @@ import { DATA_DIR, resolvePrivateLinks } from './storage.js';
 export const ORDERS_PATH = path.join(DATA_DIR, 'orders.json');
 export const RECEIPTS_DIR = path.join(DATA_DIR, 'receipts');
 
-export const WELCOME_CONTENT_MEDIA_FILE = 'Profesor_Capi_Que_Incluye.jpg';
-export const WELCOME_CONTENT_MEDIA_ID = 'Profesor_Capi_Que_Incluye';
-export const SALES_PRICE_MEDIA_FILE = 'Profesor_Capi_Ventas_WhatsApp.jpg';
-export const SALES_PRICE_MEDIA_ID = 'Profesor_Capi_Ventas_WhatsApp';
-export const MAPAS_PROMO_MEDIA_FILE = 'Profesor_Capi_Mapas_Promo_Compradores.jpg';
-export const MAPAS_PROMO_MEDIA_ID = 'CAPI_MAPAS_OFERTA';
-export const MAPAS_SAMPLE_MEDIA_FILE = 'Muestra_Mapas_p110_Preposiciones.jpg';
-export const MAPAS_SAMPLE_MEDIA_ID = 'Muestra_Mapas_p110_Preposiciones';
+export const WELCOME_CONTENT_MEDIA_FILE = 'Libro_Que_Incluye.jpg';
+export const WELCOME_CONTENT_MEDIA_ID = 'libro_que_incluye';
+export const SALES_PRICE_MEDIA_FILE = 'Libro_Precio_S10.jpg';
+export const SALES_PRICE_MEDIA_ID = 'libro_precio';
+export const MAPAS_PROMO_MEDIA_FILE = 'Mapas_Mentales_Oferta_Privada.jpg';
+export const MAPAS_PROMO_MEDIA_ID = 'mapas_promo';
+export const MAPAS_SAMPLE_MEDIA_FILE = 'Muestra_Mapas_p044_Pronombres_Personales.jpg';
+export const MAPAS_SAMPLE_MEDIA_ID = 'mapas_p044';
 export const YAPE_QR_MEDIA_FILE = 'Aula_Prime_QR_Yape.png';
-export const YAPE_QR_MEDIA_ID = 'Aula_Prime_QR_Yape';
+export const YAPE_QR_MEDIA_ID = 'pago_qr_yape';
+export const VIDEO_DEMO_MEDIA_FILE = 'Profesor_Capi_Demo_WhatsApp_20s.mp4';
+export const VIDEO_DEMO_MEDIA_ID = 'video_capi_demo';
+
+export const LIBRO_5_SAMPLE_FILES = [
+  '01_Capi_p024_Pronombres_personales.jpg',
+  '02_Capi_p048_Articulos_ilustrados.jpg',
+  '03_Capi_p059_Adjetivos_ilustrados.jpg',
+  '04_Capi_p122_Tabla_12_tiempos_verbales.jpg',
+  '05_Capi_p296_Frases_para_pedir_comida.jpg'
+];
+
+export const TARJETAS_SAMPLE_FILES = [
+  'Capi_Tarjetas_p002.jpg',
+  'Capi_Tarjetas_p004.jpg'
+];
+
+export const MAPAS_INITIAL_SAMPLE_FILES = [
+  'Muestra_Mapas_p044_Pronombres_Personales.jpg',
+  'Muestra_Mapas_p038_Oraciones_Cortas.jpg'
+];
+
+export const MAPAS_EXTRA_SAMPLE_FILES = [
+  'Muestra_Mapas_p110_Preposiciones.jpg',
+  'Muestra_Mapas_p150_Preguntas_en_Pasado.jpg'
+];
 
 export const MAPAS_PROMO_VALIDITY_MS = 5 * 3600 * 1000;
 export const MAPAS_OFFER_DELAY_MIN_MS = 5 * 60 * 1000;
@@ -25,10 +50,40 @@ export const RECEIPT_FOLLOWUP_DELAY_MAX_MS = 10 * 60 * 1000;
 
 export const PRIVATE_MEDIA_IDS = new Set([
   'PROFESOR_CAPI_MAPAS_PROMO_COMPRADORES',
+  'MAPAS_MENTALES_OFERTA_PRIVADA',
+  'MAPAS_PROMO',
   'CAPI_MAPAS_OFERTA',
   'CAPI_MAPAS_MUESTRA',
-  'MUESTRA_MAPAS_P110_PREPOSICIONES'
+  'MAPAS_P038',
+  'MAPAS_P044',
+  'MAPAS_P110',
+  'MAPAS_P150',
+  'MUESTRA_MAPAS_P038_ORACIONES_CORTAS',
+  'MUESTRA_MAPAS_P044_PRONOMBRES_PERSONALES',
+  'MUESTRA_MAPAS_P110_PREPOSICIONES',
+  'MUESTRA_MAPAS_P150_PREGUNTAS_EN_PASADO'
 ]);
+
+export const BLOCKED_INTERNAL_MEDIA_IDS = new Set([
+  'VIDEO_CAPI_ORIGINAL',
+  'PROFESOR_CAPI_AULA_PRIME_ORIGINAL_34S',
+  'REF_ARTURO_VERA',
+  'ARTURO_VERA_WHATSAPP_PIZARRA_SIN_AUDIO',
+  'REF_MAJO',
+  'MAJO_CONSEJOS_VENTAS_WHATSAPP',
+  'REF_PATITAS',
+  'REFERENCIA_COMPETENCIA_PROFESOR_PATITAS'
+]);
+
+export function normalizeSkuCode(raw = 'LIBRO_CAPI') {
+  const up = String(raw || '').trim().toUpperCase();
+  if (up === 'CAPI_MAPAS' || up === 'MAPAS_CAPI') return 'MAPAS_CAPI';
+  return 'LIBRO_CAPI';
+}
+
+export function toCatalogSku(raw = 'LIBRO_CAPI') {
+  return normalizeSkuCode(raw) === 'MAPAS_CAPI' ? 'CAPI_MAPAS' : 'CAPI_LIBRO';
+}
 
 export function randomBetweenMs(minMs, maxMs) {
   const lo = Math.max(0, Math.round(Number(minMs) || 0));
@@ -140,8 +195,11 @@ export function canPersistExpiryControl() {
 export const SKUS = {
   LIBRO_CAPI: {
     sku: 'LIBRO_CAPI',
-    name: 'Apuntes de Inglés del Profesor Capi + 200 tarjetas',
-    shortName: 'Libro + 200 tarjetas',
+    catalogSku: 'CAPI_LIBRO',
+    edition: '460-vigente',
+    catalogVersion: '2026-11-27.1',
+    name: 'Apuntes de Inglés del Profesor Capi (435 págs + 25 solucionario) + 200 tarjetas',
+    shortName: 'Libro (460 págs) + 200 tarjetas',
     amountCents: 1000,
     currency: 'PEN',
     deliveryKey: 'libroLink',
@@ -149,8 +207,11 @@ export const SKUS = {
   },
   MAPAS_CAPI: {
     sku: 'MAPAS_CAPI',
+    catalogSku: 'CAPI_MAPAS',
+    edition: '301-vigente',
+    catalogVersion: '2026-11-27.1',
     name: 'Mapas Mentales de Inglés Visual (301 págs)',
-    shortName: 'Mapas Mentales (Promo)',
+    shortName: 'Mapas Mentales (Promo S/6)',
     amountCents: 600,
     originalAmountCents: 1200,
     currency: 'PEN',
@@ -160,105 +221,101 @@ export const SKUS = {
 };
 
 export const FIXED_RECEIPT_MESSAGES = {
-  LEGIBLE: 'Gracias, recibí tu comprobante. Estamos verificando el abono con calma. En cuanto quede confirmado, recibirás tu material digital por este chat.',
+  LEGIBLE: 'Gracias, ya recibí tu comprobante 😊 Estoy revisando que el abono corresponda a tu pedido. Apenas quede confirmado, te mando tu material digital por aquí.',
   LEGIBLE_MAPAS:
-    '📸 Gracias, recibí tu comprobante. Estamos verificando el abono de tu compra de mapas. Cuando esté confirmado, recibirás el material por este chat.',
+    'Gracias, ya recibí tu comprobante de los mapas 😊 Estoy revisando el abono y, apenas quede confirmado, te paso tu acceso por aquí.',
   FOLLOWUP_STILL_REVIEW:
-    'Hola, te cuento con tranquilidad que tu comprobante sigue en revisión. En cuanto se valide el abono, te enviaré el material por este chat.',
+    'Hola 😊 Te aviso con calma que tu comprobante sigue en revisión. En cuanto se valide el abono, te mando el material digital por aquí.',
   FOLLOWUP_STILL_REVIEW_MAPAS:
-    'Hola, te cuento con tranquilidad que tu comprobante de los mapas sigue en revisión. En cuanto se valide el abono, te enviaré el PDF por este chat.',
+    'Hola 😊 Te aviso que tu comprobante de los mapas sigue en revisión. Apenas se valide el abono, te envío el PDF por aquí.',
   PAGO_TARDIO_MAPAS:
-    'Recibí tu comprobante de los mapas. Como la promoción de 5 horas ya había vencido, tu pago pasó a revisión de Aula Prime para verificar la hora del abono antes de continuar.',
-  SIN_CAPTURA: 'Gracias. ¿Puedes enviarme el comprobante por este chat para que podamos verificar el abono?',
-  BORROSA: '¿Puedes enviarme una captura más clara donde se vea el monto, la fecha y el número de operación, si aparece?',
-  NO_ES_PAGO: 'Recibí tu imagen. Si es por una compra, envíame el comprobante donde se vea el monto y la fecha de la operación.',
-  REVISION: 'Tu comprobante quedó en revisión. Aula Prime verificará los datos de la operación antes de completar la entrega.',
-  PENDIENTE_TRANSITO: 'Todavía estamos verificando la transferencia. Te enviaré el material cuando el abono figure confirmado.',
-  DOS_ORDENES: '¿A qué pedido corresponde esta captura? Puedes indicarme el producto o el código del pedido.'
+    'Recibí tu comprobante de los mapas 😊 Como la promoción de 5 horas ya había vencido, lo pasé a revisión con Aula Prime para verificar la hora exacta del abono antes de continuar.',
+  SIN_CAPTURA: 'Gracias 😊 ¿Me podrías pasar la captura del comprobante por aquí para verificar el abono?',
+  BORROSA: '¿Me podrías mandar una captura un poquito más clara donde se vea el monto, la fecha y el número de operación si aparece? 😊',
+  NO_ES_PAGO: 'Recibí tu imagen 😊 Si es por una compra, mándame la captura del comprobante donde se vea el monto y la fecha de la operación.',
+  REVISION: 'Tu comprobante quedó en revisión con Aula Prime para verificar los datos de la operación antes de enviarte el acceso.',
+  PENDIENTE_TRANSITO: 'Todavía figura en proceso la transferencia. Apenas el abono aparezca confirmado, te mando tu material por aquí 😊',
+  DOS_ORDENES: 'Veo que tienes dos pedidos abiertos. ¿Me confirmas a cuál corresponde esta captura (al libro o a los mapas)? 😊'
 };
 
 export const FIXED_BOOK_PAYMENT_MESSAGES = {
   QR: [
-    '¡Claro! 😊 Te paso el *QR de Yape*. El total por el libro y las 200 tarjetas es *S/10*.',
+    '¡Claro! 😊 Son *S/10* por el libro digital ilustrado (435 páginas de contenido + 25 de solucionario y extras) y las *200 tarjetas de frases*.',
     '',
-    'Revisa el importe en Yape y, después de pagar, envíame tu comprobante por aquí. Te mando el material una vez confirmado el abono. 📩'
+    'Puedes escanear el *QR de Yape* o yapear al *934 468 688*. Cuando lo hagas, envíame el comprobante por aquí para revisar el abono y mandarte tu acceso. 📩'
   ].join('\n'),
   NUMBER_FALLBACK: [
-    '¡Claro! 😊 Si prefieres pagar por número, puedes yapear *S/10* al *934 468 688* y enviarme tu comprobante por aquí. Te mando el material una vez confirmado el abono. 📩'
+    '¡Claro! 😊 Son *S/10* por el libro y las *200 tarjetas de frases*.',
+    '',
+    'Puedes yapear al *934 468 688* y, cuando lo hagas, envíame el comprobante por aquí para revisar el abono y enviarte tu material. 📩'
   ].join('\n'),
   TWO_OPEN_ORDERS_CONFIRM:
-    'Veo que tienes dos pedidos posibles (*Apuntes del Profesor Capi · S/10* y *Mapas Mentales · S/6*). ¿Cuál deseas pagar ahora para pasarte el QR con el importe correcto? 😊'
+    'Veo dos pedidos abiertos (*Apuntes del Profesor Capi · S/10* y *Mapas Mentales · S/6*). ¿Cuál deseas pagar ahora para pasarte el dato correcto? 😊'
 };
 
 export const FIXED_MAPAS_MESSAGES = {
   NOT_ELIGIBLE:
-    '📚 Los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron los Apuntes del Profesor Capi. ¿Quieres que te muestre páginas del libro? 😊',
+    '📚 Los *Mapas Mentales de Inglés Visual* son un complemento privado reservado para quienes ya compraron y recibieron los *Apuntes del Profesor Capi*. ¿Quieres que te muestre cinco páginas del libro para que lo conozcas por dentro? 😊',
   OTHER_NUMBER_REVIEW:
-    'Entiendo. Como los Mapas Mentales de Inglés están reservados para quienes ya compraron y recibieron el libro, voy a pedir al equipo de *Aula Prime* que revise tu compra realizada con otro número antes de habilitarte la promoción. Si deseas, compártenos el número con el que compraste para agilizar la revisión.',
+    'Entiendo 😊 Como los Mapas Mentales son solo para quienes ya compraron y recibieron el libro, voy a pedir al equipo de *Aula Prime* que verifique tu compra del otro número antes de habilitarte la promoción. ¿Me compartes el número con el que compraste para revisarlo rápido?',
   EXPIRED:
-    '⏳ La promoción de los mapas ya terminó. Si hiciste el pago mientras estaba activa, envíame tu comprobante y revisaremos la hora del abono. 😊',
+    '⏳ La promoción de 5 horas para los mapas ya terminó. Si hiciste el abono antes de que venciera, envíame tu comprobante por aquí y revisamos la hora exacta. 😊',
   SAMPLE_CAPTION:
-    '👀 ¡Aquí tienes una página real de los *Mapas Mentales de Inglés*! Este ejemplo muestra cuándo usar *in*, *on* y *at* para hablar del tiempo. 🧠📖',
+    'Son esquemas ilustrados para repasar reglas y frases de inglés de un vistazo. 🧠 Aquí tienes dos páginas reales para que veas cómo se organizan.',
   PAYMENT_YAPE: [
-    '🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.',
+    '¡Genial! 🙌 Tu pedido de los *Mapas Mentales de Inglés Visual* (301 páginas) es de *S/6*.',
     '',
-    'Te paso el *QR de Yape*. Revisa el importe en Yape y, después de pagar, envíame tu comprobante por aquí. Cuando validemos el abono, recibirás el PDF. 📩'
+    'Puedes usar el *QR de Yape* o yapear al *934 468 688*. Cuando lo hagas, envíame el comprobante por aquí para verificar el abono y pasarte el acceso. 📩'
   ].join('\n'),
   PAYMENT_YAPE_NUMBER: [
-    '🙌 Tu pedido de *Mapas Mentales de Inglés* cuesta *S/6*.',
+    '¡Genial! 🙌 Tu pedido de los *Mapas Mentales de Inglés Visual* (301 páginas) es de *S/6*.',
     '',
-    '📲 Si prefieres pagar por número, yapea al *934 468 688* y envíame tu comprobante por aquí. Cuando validemos el abono, recibirás el PDF. 📩'
+    '📲 Puedes yapear al *934 468 688* y enviarme el comprobante por aquí para verificar el abono y enviarte el PDF. 📩'
   ].join('\n'),
   AMBIGUOUS_CONFIRM:
-    '😊 Para confirmar antes de abrir tu pedido: ¿quieres ver una muestra de los mapas o prefieres que te pase el QR de Yape para comprarlos por *S/6*?',
-  DECLINE: '😊 ¡Gracias por tu compra del libro! Si necesitas ayuda para acceder a tus archivos, escríbeme por aquí.'
+    '😊 Para ayudarte mejor: ¿quieres ver primero dos páginas de muestra de los mapas o prefieres que te pase el QR de Yape para llevarlos por *S/6*?',
+  DECLINE: '¡Perfecto, no te preocupes! 😊 Disfruta muchísimo tu libro y las tarjetas; si necesitas ayuda para abrir cualquier archivo, me escribes por aquí.'
 };
 
 export function buildMapasOfferMessage(expiresAt = 0, referenceTs = Date.now()) {
   const hasRealExpiry = Number.isFinite(Number(expiresAt)) && Number(expiresAt) > 0;
   const lines = [
-    '🎉 ¡Por tu compra del libro tienes acceso a una promoción del Profesor Capi!',
+    '🎉 Gracias por comprar los *Apuntes del Profesor Capi*. Como cliente, puedes llevarte los *Mapas Mentales de Inglés Visual* por *S/6* (antes S/12).',
     '',
-    '🧠 Los *Mapas Mentales de Inglés Visual* te ayudan a repasar gramática, tiempos verbales y vocabulario con esquemas y ejemplos. Son 301 páginas en PDF por *S/6*. Antes S/12.'
+    'Son 301 páginas con esquemas para repasar gramática, tiempos verbales y vocabulario. Los puedes usar junto al libro para repasar un tema en una sola mirada. 🧠'
   ];
   if (hasRealExpiry) {
     lines.push(
       '',
-      `⏳ Tu promoción dura *5 horas* y vence el *${formatPeruDateTime(expiresAt, referenceTs)}*.`
+      `Esta oferta está disponible hasta *${formatPeruDateTime(expiresAt, referenceTs)}*. Si quieres ver cómo se organizan, puedes pedirme una muestra. 😊`
     );
+  } else {
+    lines.push('', 'Si quieres ver cómo se organizan, puedes pedirme una muestra. 😊');
   }
-  lines.push(
-    '',
-    '¿Quieres ver una muestra o te paso los datos para comprar los mapas? 😊'
-  );
   return lines.join('\n');
 }
 
 export function buildDeliveryMessage(sku, accessLink) {
   const link = String(accessLink || '').trim();
-  if (sku === 'MAPAS_CAPI') {
+  if (normalizeSkuCode(sku) === 'MAPAS_CAPI') {
     return [
-      '✅ *¡Pago confirmado! Gracias por tu compra.* 🎉',
+      '✅ *Pago confirmado.* Aquí tienes tus *Mapas Mentales de Inglés Visual* (301 páginas en PDF). 🧠',
       '',
-      '🧠 Aquí tienes tus *Mapas Mentales de Inglés Visual*.',
-      '',
-      '📥 *Abre o descarga tu PDF aquí:*',
+      'Toca este enlace y abre el archivo:',
       '{{ACCESO_MAPAS}}',
       '',
-      'Si tienes problemas para abrirlo, escríbeme *ACCESO*. 😊'
+      'Si te pide permiso o no carga, escríbeme por aquí y te ayudo. 😊'
     ]
       .join('\n')
       .replace('{{ACCESO_MAPAS}}', link);
   }
   return [
-    '✅ *Pago confirmado. ¡Gracias por comprar en Aula Prime!*',
+    '✅ *Pago confirmado.* Aquí tienes tus *Apuntes de Inglés del Profesor Capi* (435 páginas de contenido + 25 de solucionario y extras) y las *200 tarjetas de regalo* («No lo traduzcas, dilo»). 📘',
     '',
-    'Aquí tienes tus *Apuntes de Inglés del Profesor Capi* (435 páginas) y las *200 tarjetas de regalo*.',
-    '',
-    '📥 *Abre o descarga tus dos PDF aquí:*',
+    'Toca este enlace y abre el archivo:',
     '{{ACCESO_LIBRO}}',
     '',
-    'Si te aparece algún problema al abrir los archivos, escríbeme *ACCESO*.'
+    '📂 Dentro verás dos carpetas: entra a *«El libro de inglés del Profesor Capi»* para abrir tu libro, y a *«El bono “No lo traduzcas, dilo”»* para ver tus 200 tarjetas. Si te pide permiso o no carga, escríbeme por aquí y te ayudo. 😊'
   ]
     .join('\n')
     .replace('{{ACCESO_LIBRO}}', link);
@@ -302,6 +359,10 @@ function persistStore(store) {
   const tmp = `${ORDERS_PATH}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(store, null, 2), 'utf8');
   fs.renameSync(tmp, ORDERS_PATH);
+}
+
+export function resetOrdersStoreCache() {
+  cachedStore = null;
 }
 
 export function loadOrdersStore() {
@@ -405,8 +466,11 @@ export function createOrReuseOpenOrder({
   paymentMethod = 'yape',
   config = {},
   now = Date.now(),
-  allowAfterExpiryForReview = false
+  allowAfterExpiryForReview = false,
+  allowExpiredForReceiptReview = false
 }) {
+  const allowExpiredReview = Boolean(allowAfterExpiryForReview || allowExpiredForReceiptReview);
+  sku = normalizeSkuCode(sku);
   const skuMeta = SKUS[sku];
   if (!skuMeta) return { ok: false, error: 'SKU inválido.' };
 
@@ -430,7 +494,7 @@ export function createOrReuseOpenOrder({
     const hasOpenMapas = Boolean(
       elig.mapasOrder && (elig.mapasOrder.paymentStatus === 'PENDIENTE' || elig.mapasOrder.paymentStatus === 'EN_REVISION')
     );
-    if (elig.mapsOfferExpired && !hasOpenMapas && !allowAfterExpiryForReview) {
+    if (elig.mapsOfferExpired && !hasOpenMapas && !allowExpiredReview) {
       return { ok: false, error: 'MAPAS_PROMO_EXPIRED', message: FIXED_MAPAS_MESSAGES.EXPIRED };
     }
   }
@@ -580,6 +644,24 @@ export function recordReceiptAndEvaluate({
 }) {
   ensureReceiptsDir();
   const store = loadOrdersStore();
+
+  // Deduplicate repeated receipt screenshots by message ID (Scenario #20: foto_duplicada)
+  if (msgId) {
+    const existingDup = store.receipts.find((r) => r.msgId && r.msgId === msgId && r.jid === jid);
+    if (existingDup) {
+      const existingOrder = existingDup.orderId ? store.orders.find((o) => o.id === existingDup.orderId) : null;
+      return {
+        ok: true,
+        duplicate: true,
+        duplicateReceipt: true,
+        receipt: existingDup,
+        order: existingOrder || null,
+        classification: existingDup.ocrStatus || 'DUPLICADA_MSG',
+        autoConfirmed: false,
+        replyText: ''
+      };
+    }
+  }
 
   // Save screenshot privately (restricted to operator endpoints)
   let imageFile = '';
@@ -778,7 +860,11 @@ export function recordReceiptAndEvaluate({
         order.paymentStatus = 'CONFIRMADO';
         order.matchedMovementId = matchedMovement.id;
         order.reconciledTxRef = matchedMovement.txRef || cleanRef;
+        order.validatedBy = matchedMovement.source || 'registro_receptor';
+        order.verificationMethod = 'registro_receptor';
         order.confirmedAt = now;
+        order.receiptFollowUpScheduledAt = 0;
+        order.receiptFollowUpSentAt = order.receiptFollowUpSentAt || now;
         order.deliveryStatus = 'EN_COLA';
         autoConfirmed = true;
         classification = 'CONCILIADO_AUTO';
@@ -892,6 +978,7 @@ export function reconcileOrderByOperator({
       return {
         ok: false,
         duplicate: true,
+        errorCode: 'TX_REF_ALREADY_USED',
         error: `La referencia "${cleanRef}" ya fue utilizada en otro pedido (${usedElsewhere.reconciledOrderId}).`
       };
     }
@@ -926,7 +1013,12 @@ export function reconcileOrderByOperator({
   order.paymentStatus = 'CONFIRMADO';
   order.matchedMovementId = movement.id;
   order.reconciledTxRef = movement.txRef;
+  order.validatedBy = operatorName;
+  order.verificationMethod = source || 'operador';
   order.confirmedAt = Date.now();
+  // Immediately cancel any scheduled "still in review" follow-up so late review notices NEVER fire after payment confirmation!
+  order.receiptFollowUpScheduledAt = 0;
+  order.receiptFollowUpSentAt = order.receiptFollowUpSentAt || order.confirmedAt;
   if (order.deliveryStatus === 'SIN_ENVIAR') order.deliveryStatus = 'EN_COLA';
   addOrderTimeline(
     order,
@@ -1105,11 +1197,83 @@ export function getDueScheduledOrders(now = Date.now()) {
   );
   const dueReceiptFollowUps = store.orders.filter(
     (o) =>
+      (o.paymentStatus === 'EN_REVISION' || o.paymentStatus === 'PENDIENTE') &&
       Number(o.receiptFollowUpScheduledAt) > 0 &&
       !Number(o.receiptFollowUpSentAt) &&
       now >= Number(o.receiptFollowUpScheduledAt)
   );
   return { dueMapasOffers, dueReceiptFollowUps };
+}
+
+export function getProductStageProjectionByJid(jid) {
+  const orders = getOrdersByJid(jid);
+  const libroOrders = orders.filter((o) => normalizeSkuCode(o.sku) === 'LIBRO_CAPI');
+  const mapasOrders = orders.filter((o) => normalizeSkuCode(o.sku) === 'MAPAS_CAPI');
+
+  const resolveSkuStatus = (list) => {
+    if (!list.length) return { status: 'none', label: '', amountCents: 0, orderCode: '' };
+    const paidDelivered = list.find((o) => o.paymentStatus === 'CONFIRMADO' && (o.deliveryStatus === 'ENTREGADO' || o.deliveryStatus === 'ENVIADO'));
+    if (paidDelivered) {
+      return {
+        status: 'venta_exitosa',
+        label: paidDelivered.deliveryStatus === 'ENTREGADO' ? 'Venta exitosa' : 'Pagado · Enviado',
+        amountCents: paidDelivered.amountCents,
+        orderCode: paidDelivered.code,
+        deliveredAt: paidDelivered.deliveredAt || 0,
+        paidAt: paidDelivered.confirmedAt || 0
+      };
+    }
+    const paid = list.find((o) => o.paymentStatus === 'CONFIRMADO');
+    if (paid) {
+      return {
+        status: 'pago_confirmado',
+        label: 'Pago confirmado (entrega pend.)',
+        amountCents: paid.amountCents,
+        orderCode: paid.code,
+        paidAt: paid.confirmedAt || 0
+      };
+    }
+    const inRev = list.find((o) => o.paymentStatus === 'EN_REVISION');
+    if (inRev) {
+      return { status: 'pago_por_conciliar', label: 'Pago por conciliar', amountCents: inRev.amountCents, orderCode: inRev.code };
+    }
+    const pending = list.find((o) => o.paymentStatus === 'PENDIENTE');
+    if (pending) {
+      return { status: 'cotizado', label: 'Cotizado', amountCents: pending.amountCents, orderCode: pending.code };
+    }
+    const rev = list.find((o) => o.paymentStatus === 'REVERTIDO');
+    if (rev) {
+      return { status: 'revertido', label: 'Revertido', amountCents: rev.amountCents, orderCode: rev.code };
+    }
+    return { status: 'none', label: '', amountCents: 0, orderCode: '' };
+  };
+
+  const libro = resolveSkuStatus(libroOrders);
+  let mapas = resolveSkuStatus(mapasOrders);
+  if (mapas.status === 'none') {
+    const offeredLibro = libroOrders.find(
+      (o) => Number(o.mapsOfferSentAt) > 0 && (!Number(o.mapsOfferExpiresAt) || Date.now() <= Number(o.mapsOfferExpiresAt))
+    );
+    if (offeredLibro) {
+      mapas = {
+        status: 'cotizado',
+        label: 'Oferta Mapas S/6 cotizada',
+        amountCents: SKUS.MAPAS_CAPI.amountCents,
+        orderCode: ''
+      };
+    }
+  }
+  const verifiedTotalCents =
+    (libro.status === 'venta_exitosa' || libro.status === 'pago_confirmado' ? libro.amountCents : 0) +
+    (mapas.status === 'venta_exitosa' || mapas.status === 'pago_confirmado' ? mapas.amountCents : 0);
+
+  return {
+    CAPI_LIBRO: libro,
+    CAPI_MAPAS: mapas,
+    hasPaidLibro: libro.status === 'venta_exitosa' || libro.status === 'pago_confirmado',
+    hasPaidMapas: mapas.status === 'venta_exitosa' || mapas.status === 'pago_confirmado',
+    verifiedTotalCents
+  };
 }
 
 export function markOrderAccessIssue(jid, hasIssue = true, detail = '') {
@@ -1133,6 +1297,8 @@ export function revertOrderPayment(orderId, reason = 'Reverso registrado por ope
   const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
   if (!order) return null;
   order.paymentStatus = 'REVERTIDO';
+  order.revertedAt = Date.now();
+  order.receiptFollowUpScheduledAt = 0;
   if (order.matchedMovementId) {
     const mov = store.movements.find((m) => m.id === order.matchedMovementId);
     if (mov) mov.status = 'REVERTIDO';
@@ -1199,46 +1365,100 @@ export function getSalesDashboardMetrics(rangeKey = 'today') {
   const bounds = getLimaRangeBounds(rangeKey);
   const inRange = (ts) => ts >= bounds.start && ts <= bounds.end;
 
+  // Include every order that was ever paid in range (even if later reversed) for gross + deduct reversals cleanly in net
+  const paidEvents = store.orders.filter(
+    (o) => (o.paymentStatus === 'CONFIRMADO' || (o.paymentStatus === 'REVERTIDO' && o.confirmedAt > 0)) && inRange(o.confirmedAt || o.createdAt)
+  );
   const confirmedOrders = store.orders.filter(
     (o) => o.paymentStatus === 'CONFIRMADO' && inRange(o.confirmedAt || o.createdAt)
   );
   const revertedOrders = store.orders.filter(
-    (o) => o.paymentStatus === 'REVERTIDO' && inRange(o.updatedAt || o.createdAt)
+    (o) => o.paymentStatus === 'REVERTIDO' && inRange(o.revertedAt || o.updatedAt || o.createdAt)
   );
   const reviewOrders = store.orders.filter((o) => o.paymentStatus === 'EN_REVISION');
   const pendingDeliveryOrders = store.orders.filter(
     (o) => o.paymentStatus === 'CONFIRMADO' && ['SIN_ENVIAR', 'EN_COLA', 'ERROR'].includes(o.deliveryStatus)
   );
-  const mapasSales = confirmedOrders.filter((o) => o.sku === 'MAPAS_CAPI');
+  const successfulSalesOrders = confirmedOrders.filter(
+    (o) => o.deliveryStatus === 'ENTREGADO' || o.deliveryStatus === 'ENVIADO'
+  );
+  const libroSales = confirmedOrders.filter((o) => normalizeSkuCode(o.sku) === 'LIBRO_CAPI');
+  const mapasSales = confirmedOrders.filter((o) => normalizeSkuCode(o.sku) === 'MAPAS_CAPI');
 
+  const grossPaidRevenueCents = paidEvents.reduce((s, o) => s + (o.amountCents || 0), 0);
   const confirmedRevenueCents = confirmedOrders.reduce((s, o) => s + (o.amountCents || 0), 0);
   const revertedAmountCents = revertedOrders.reduce((s, o) => s + (o.amountCents || 0), 0);
+  const netRevenueCents = Math.max(0, grossPaidRevenueCents - revertedAmountCents);
+  const libroRevenueCents = libroSales.reduce((s, o) => s + (o.amountCents || 0), 0);
+  const mapasRevenueCents = mapasSales.reduce((s, o) => s + (o.amountCents || 0), 0);
+  const uniqueBuyersSet = new Set(confirmedOrders.map((o) => o.jid));
 
-  // Mapas offer conversion: unique buyers who received offer in range -> % who paid Mapas
+  // Mapas offer conversion: unique buyers who received offer in range -> % who paid Mapas (always showing denominator!)
   const offeredBuyers = new Set(
     store.orders
-      .filter((o) => o.sku === 'LIBRO_CAPI' && o.mapsOfferSentAt && inRange(o.mapsOfferSentAt))
+      .filter((o) => normalizeSkuCode(o.sku) === 'LIBRO_CAPI' && o.mapsOfferSentAt && inRange(o.mapsOfferSentAt))
       .map((o) => o.jid)
   );
   const convertedBuyers = new Set(
     store.orders
-      .filter((o) => o.sku === 'MAPAS_CAPI' && o.paymentStatus === 'CONFIRMADO' && offeredBuyers.has(o.jid))
+      .filter((o) => normalizeSkuCode(o.sku) === 'MAPAS_CAPI' && o.paymentStatus === 'CONFIRMADO' && (offeredBuyers.has(o.jid) || inRange(o.confirmedAt || o.createdAt)))
       .map((o) => o.jid)
   );
-  const mapasConversionPct = offeredBuyers.size
-    ? Math.round((convertedBuyers.size / offeredBuyers.size) * 100)
-    : 0;
+  const denom = Math.max(offeredBuyers.size, convertedBuyers.size);
+  const mapasConversionPct = denom ? Math.round((convertedBuyers.size / denom) * 100) : 0;
 
   // Daily series grouped by America/Lima date
   const dayMap = new Map();
   for (const o of confirmedOrders) {
     const key = toLimaDateKey(o.confirmedAt || o.createdAt);
-    const cur = dayMap.get(key) || { date: key, count: 0, revenueCents: 0 };
+    const cur = dayMap.get(key) || { date: key, count: 0, revenueCents: 0, buyers: new Set() };
     cur.count += 1;
     cur.revenueCents += o.amountCents || 0;
+    cur.buyers.add(o.jid);
     dayMap.set(key, cur);
   }
-  const dailySeries = [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date));
+  const dailySeries = [...dayMap.values()]
+    .map((d) => ({ date: d.date, count: d.count, revenueCents: d.revenueCents, uniqueBuyers: d.buyers.size }))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  // Customers & purchases rollup (1 buyer with 2 orders = 1 row with S/16 total & 2 orders)
+  const buyersMap = new Map();
+  for (const o of store.orders) {
+    if (o.paymentStatus !== 'CONFIRMADO' && o.paymentStatus !== 'EN_REVISION' && o.paymentStatus !== 'REVERTIDO') continue;
+    const cur = buyersMap.get(o.jid) || {
+      jid: o.jid,
+      chatName: o.chatName,
+      phoneMasked: o.phoneMasked,
+      paidOrdersCount: 0,
+      netCents: 0,
+      hasLibro: false,
+      hasMapas: false,
+      hasAccessIssue: false,
+      lastOrderAt: 0,
+      orders: []
+    };
+    if (o.paymentStatus === 'CONFIRMADO') {
+      cur.paidOrdersCount++;
+      cur.netCents += o.amountCents || 0;
+      if (normalizeSkuCode(o.sku) === 'LIBRO_CAPI') cur.hasLibro = true;
+      if (normalizeSkuCode(o.sku) === 'MAPAS_CAPI') cur.hasMapas = true;
+    }
+    if (o.hasAccessIssue) cur.hasAccessIssue = true;
+    cur.lastOrderAt = Math.max(cur.lastOrderAt, o.confirmedAt || o.createdAt || 0);
+    cur.orders.push({
+      code: o.code,
+      sku: o.sku,
+      catalogSku: toCatalogSku(o.sku),
+      amountCents: o.amountCents,
+      paymentStatus: o.paymentStatus,
+      deliveryStatus: o.deliveryStatus,
+      confirmedAt: o.confirmedAt || 0,
+      deliveredAt: o.deliveredAt || 0,
+      validatedBy: o.validatedBy || o.verificationMethod || ''
+    });
+    buyersMap.set(o.jid, cur);
+  }
+  const customersSummary = [...buyersMap.values()].sort((a, b) => b.lastOrderAt - a.lastOrderAt);
 
   const pendingReceipts = store.receipts
     .filter((r) => {
@@ -1250,18 +1470,28 @@ export function getSalesDashboardMetrics(rangeKey = 'today') {
   return {
     rangeKey,
     rangeLabel: bounds.label,
+    rangeStartLima: bounds.start > 0 ? new Date(bounds.start - 5 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 16) : 'Inicio',
     countedUntilLima: new Date(Date.now() - 5 * 3600 * 1000).toISOString().replace('T', ' ').slice(0, 16),
+    grossPaidRevenueCents,
     confirmedRevenueCents,
+    netRevenueCents,
+    libroRevenueCents,
+    mapasRevenueCents,
     paidOrdersCount: confirmedOrders.length,
+    uniqueBuyersCount: uniqueBuyersSet.size,
+    successfulSalesCount: successfulSalesOrders.length,
     reviewOrdersCount: reviewOrders.length,
     pendingDeliveryCount: pendingDeliveryOrders.length,
+    libroSalesCount: libroSales.length,
     mapasSalesCount: mapasSales.length,
     revertedCount: revertedOrders.length,
     revertedAmountCents,
-    mapasOfferSentBuyers: offeredBuyers.size,
+    mapasOfferSentBuyers: denom,
     mapasConvertedBuyers: convertedBuyers.size,
     mapasConversionPct,
+    mapasDenominatorLabel: `${convertedBuyers.size} de ${denom}`,
     dailySeries,
+    customersSummary,
     pendingReceiptsCount: pendingReceipts.length,
     pendingReceipts,
     orders: store.orders.slice(0, 150)

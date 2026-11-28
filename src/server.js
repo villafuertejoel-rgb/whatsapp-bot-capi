@@ -9,10 +9,12 @@ import { Server as SocketIOServer } from 'socket.io';
 import {
   MEDIA_DIR,
   DEFAULT_ANTIBAN,
+  BLOCKED_PUBLIC_MEDIA_KEYS,
   ensureMediaDir,
   listMediaFiles,
   resolveMediaByIdOrFile,
   resolvePrivateLinks,
+  resolveAuthorizedPaymentDetails,
   loadConfig,
   saveConfig,
   loadChats,
@@ -28,6 +30,7 @@ import {
   getAnalytics,
   flushChatsSync,
   evaluateSchedule,
+  evaluateAgentControlDecision,
   evaluateKeywordRules,
   normalizeKeywordRule
 } from './storage.js';
@@ -56,8 +59,15 @@ import {
   MAPAS_SAMPLE_MEDIA_ID,
   YAPE_QR_MEDIA_FILE,
   YAPE_QR_MEDIA_ID,
+  VIDEO_DEMO_MEDIA_FILE,
+  VIDEO_DEMO_MEDIA_ID,
+  LIBRO_5_SAMPLE_FILES,
+  TARJETAS_SAMPLE_FILES,
+  MAPAS_INITIAL_SAMPLE_FILES,
+  MAPAS_EXTRA_SAMPLE_FILES,
   MAPAS_PROMO_VALIDITY_MS,
   PRIVATE_MEDIA_IDS,
+  BLOCKED_INTERNAL_MEDIA_IDS,
   FIXED_RECEIPT_MESSAGES,
   FIXED_MAPAS_MESSAGES,
   buildMapasOfferMessage,
@@ -65,6 +75,7 @@ import {
   loadOrdersStore,
   getOrderById,
   getOrdersByJid,
+  getProductStageProjectionByJid,
   canAccessMapasOffer,
   createOrReuseOpenOrder,
   registerOfficialMovement,
@@ -75,7 +86,39 @@ import {
   getSalesDashboardMetrics,
   exportOrdersSafeCsv
 } from './orders.js';
-import { WhatsAppManager, detectAutomatedOrServiceSender } from './whatsapp.js';
+import {
+  WhatsAppManager,
+  detectAutomatedOrServiceSender,
+  detectSupportOrAccessHelp,
+  detectThirdPartyAssetRequest,
+  detectVideoRequest,
+  detectTarjetasSampleRequest,
+  detectMapasConfusionQuestion,
+  detectYapeHolderQuestion,
+  detectUnverifiedClaimsQuestion,
+  detectPostponementWithoutTime,
+  detectSpecificTopicSample,
+  detectBareGreeting,
+  selectNextMapasSamples
+} from './whatsapp.js';
+import { initDatabase, getDbStatus, listControlAudit, closeDatabase } from './db.js';
+import {
+  getKnowledgeStats,
+  searchProductKnowledge,
+  syncKnowledgeIndexToNeon,
+  loadLearningMemory,
+  reviewLearningCase,
+  resolveUnresolvedQuestion,
+  listUnresolvedQuestionsSorted,
+  addLearningCaseCandidate
+} from './knowledge.js';
+import {
+  loadPracticeState,
+  updatePracticeConfig,
+  getTodayBudgetStatus,
+  runEconomicalPracticeSession,
+  getVideoAbMetrics
+} from './practice.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -95,6 +138,8 @@ const io = new SocketIOServer(server);
 const wa = new WhatsAppManager();
 
 const recentLogs = [];
+let lastActualAiUsage = { providerUsed: '', modelUsed: '', failoverUsed: false, at: 0 };
+
 function pushLog(entry) {
   const item = {
     id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -107,10 +152,20 @@ function pushLog(entry) {
   io.emit('bot:log', item);
 }
 
+function getReconciledAnalytics(range = 'all') {
+  const salesMetrics = getSalesDashboardMetrics(range);
+  return getAnalytics(salesMetrics, getProductStageProjectionByJid);
+}
+
+function getReconciledChatSummaries() {
+  return getChatSummaries(getProductStageProjectionByJid);
+}
+
 function buildConfigSummary(config) {
   const aiSettings = resolveAiSettings(config);
   return {
     botEnabled: config.botEnabled,
+    revision: config.revision || 1,
     autoFailover: config.autoFailover !== false,
     aiProvider: aiSettings.provider,
     hasApiKey: Boolean(aiSettings.apiKey),
@@ -119,6 +174,7 @@ function buildConfigSummary(config) {
     assistantName: config.assistantName,
     openaiModel: config.openaiModel || aiSettings.model,
     fallbackModel: config.fallbackModel || aiSettings.fallbackModel,
+    lastActualAiUsage,
     currencySymbol: config.currencySymbol || 'S/',
     catalogCount: Array.isArray(config.catalog) ? config.catalog.length : 0,
     offers: Array.isArray(config.offers) ? config.offers : [],
@@ -129,8 +185,8 @@ function buildConfigSummary(config) {
 }
 
 function broadcastChatsAndMetrics() {
-  io.emit('wa:chats', getChatSummaries());
-  io.emit('crm:analytics', getAnalytics());
+  io.emit('wa:chats', getReconciledChatSummaries());
+  io.emit('crm:analytics', getReconciledAnalytics('all'));
 }
 
 wa.on('status', (state) => {
@@ -153,8 +209,15 @@ wa.on('log', (entry) => {
   pushLog(entry);
 });
 
+wa.on('ai-usage', (usage) => {
+  lastActualAiUsage = usage || lastActualAiUsage;
+  io.emit('ai:usage', lastActualAiUsage);
+});
+
 wa.on('orders-updated', () => {
   io.emit('orders:updated', getSalesDashboardMetrics('today'));
+  io.emit('crm:analytics', getReconciledAnalytics('all'));
+  io.emit('wa:chats', getReconciledChatSummaries());
 });
 
 // Live schedule status heartbeat every 30s so UI reflects sleep window changes in real time
@@ -175,28 +238,48 @@ app.get('/api/status', (_req, res) => {
   res.json({
     whatsapp: wa.getState(),
     botEnabled: config.botEnabled,
+    revision: config.revision || 1,
     autoFailover: config.autoFailover !== false,
     aiProvider: aiSettings.provider,
     hasApiKey: Boolean(aiSettings.apiKey),
     businessName: config.businessName,
     model: config.openaiModel || aiSettings.model,
     fallbackModel: config.fallbackModel || aiSettings.fallbackModel,
+    lastActualAiUsage,
     schedule: config.schedule,
     scheduleStatus: evaluateSchedule(config),
     antiBan: config.antiBan || DEFAULT_ANTIBAN,
     antiBanStats: wa.getAntiBanStats(),
-    analytics: getAnalytics()
+    db: getDbStatus(),
+    knowledge: getKnowledgeStats(),
+    analytics: getReconciledAnalytics('all')
   });
 });
 
-app.get('/api/analytics', (_req, res) => {
-  res.json(getAnalytics());
+app.get('/api/analytics', (req, res) => {
+  const range = String(req.query?.range || 'all');
+  res.json(getReconciledAnalytics(range));
+});
+
+app.get('/api/db/status', (_req, res) => {
+  res.json({ ok: true, db: getDbStatus(), knowledge: getKnowledgeStats() });
+});
+
+app.get('/api/control/audit', (req, res) => {
+  const limit = Math.max(1, Math.min(200, Number(req.query?.limit) || 60));
+  res.json({ ok: true, items: listControlAudit(limit) });
 });
 
 app.get('/api/config', (_req, res) => {
   const cfg = loadConfig();
+  const authPay = resolveAuthorizedPaymentDetails(cfg);
   res.json({
     ...cfg,
+    lastActualAiUsage,
+    authorizedPaymentMeta: {
+      yapeHolderConfigured: authPay.yapeHolderConfigured,
+      backupTransferConfigured: authPay.backupTransferConfigured
+    },
     envKeys: {
       gemini: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
       groq: Boolean(String(process.env.GROQ_API_KEY || '').trim()),
@@ -207,11 +290,17 @@ app.get('/api/config', (_req, res) => {
 
 app.put('/api/config', (req, res) => {
   try {
-    const updated = saveConfig(req.body || {});
+    const body = { ...(req.body || {}) };
+    const reason = String(body._auditReason || 'Actualización desde panel').slice(0, 120);
+    const actor = String(body._auditActor || 'operador_panel').slice(0, 60);
+    delete body._auditReason;
+    delete body._auditActor;
+
+    const updated = saveConfig(body, { actor, reason });
     const aiSettings = resolveAiSettings(updated);
     io.emit('config:updated', buildConfigSummary(updated));
-    io.emit('crm:analytics', getAnalytics());
-    pushLog({ level: 'success', text: 'Configuración guardada correctamente.' });
+    io.emit('crm:analytics', getReconciledAnalytics('all'));
+    pushLog({ level: 'success', text: `Configuración guardada (${reason}).` });
     res.json({ ok: true, config: updated, aiSettings, scheduleStatus: evaluateSchedule(updated) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -532,6 +621,88 @@ app.post('/api/sandbox/chat', async (req, res) => {
       .replace(/[¡!¿?.,;:"'()\[\]{}«»]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+
+    // Hard block third-party / competitor internal assets in sandbox too (Scenario #41)
+    if (detectThirdPartyAssetRequest(normUserMsg)) {
+      const replyText = 'Ese material interno no corresponde al catálogo público de Aula Prime 😊 Con gusto te muestro páginas reales de los *Apuntes de Inglés del Profesor Capi* o nuestro video demo corto de 20 segundos.';
+      return res.json({
+        ok: true,
+        source: 'keyword_rule',
+        matchedRuleName: 'Bloqueo referencia externa (seguridad)',
+        reply: replyText,
+        replies: [replyText],
+        mediaUrl: '',
+        mediaUrls: [],
+        mediaId: '',
+        nextPendingMenuRuleId: '',
+        nextSentRuleIds: sentRuleIds,
+        crmMeta: { stage: 'interested', intentScore: 40, intentStatus: 'consulta', needsHuman: false },
+        modelUsed: 'Bloqueo seguridad (0 tokens)',
+        latencyMs: 2
+      });
+    }
+
+    // Explicit video demo request in sandbox -> verified 20s demo ONLY (Scenario #40)
+    if (detectVideoRequest(normUserMsg)) {
+      const replyText = '¡Claro! 😊 Aquí tienes el recorrido rápido de 20 segundos por dentro de los *Apuntes de Inglés del Profesor Capi* (explicado en español y súper visual). ¿Te gustaría ver unas páginas con más calma o te paso el QR de Yape (*S/10*)?';
+      return res.json({
+        ok: true,
+        source: 'keyword_rule',
+        matchedRuleName: `Video demo verificado 20s (${VIDEO_DEMO_MEDIA_FILE})`,
+        reply: replyText,
+        replies: [replyText],
+        mediaUrl: `/media/${encodeURIComponent(VIDEO_DEMO_MEDIA_FILE)}`,
+        mediaUrls: [`/media/${encodeURIComponent(VIDEO_DEMO_MEDIA_FILE)}`],
+        mediaId: VIDEO_DEMO_MEDIA_ID,
+        nextPendingMenuRuleId: '',
+        nextSentRuleIds: sentRuleIds,
+        crmMeta: { stage: 'interested', intentScore: 70, intentStatus: 'interesado', needsHuman: false },
+        modelUsed: 'Video verificado 20s (0 tokens)',
+        latencyMs: 2
+      });
+    }
+
+    // Explicit Tarjetas / Bono preview request in sandbox (Scenario #12)
+    if (detectTarjetasSampleRequest(normUserMsg)) {
+      const replyText = '¡Claro! 😊 Aquí tienes dos páginas reales del bono de *200 tarjetas («No lo traduzcas, dilo»)* incluido gratis con el libro de S/10.';
+      const urls = TARJETAS_SAMPLE_FILES.map((f) => `/media/${encodeURIComponent(f)}`);
+      return res.json({
+        ok: true,
+        source: 'keyword_rule',
+        matchedRuleName: 'Muestras bono 200 tarjetas (tarjetas_p002, tarjetas_p004)',
+        reply: replyText,
+        replies: [replyText],
+        mediaUrl: urls[0],
+        mediaUrls: urls,
+        mediaId: 'tarjetas_p002',
+        nextPendingMenuRuleId: '',
+        nextSentRuleIds: sentRuleIds,
+        crmMeta: { stage: 'interested', intentScore: 70, intentStatus: 'interesado', needsHuman: false },
+        modelUsed: 'Muestras tarjetas (0 tokens)',
+        latencyMs: 2
+      });
+    }
+
+    // Specific topic sample in sandbox (Scenario #7: e.g. comida en viaje -> solo p296!)
+    const simSpecific = detectSpecificTopicSample(normUserMsg);
+    if (simSpecific) {
+      const u = `/media/${encodeURIComponent(simSpecific.mediaFile)}`;
+      return res.json({
+        ok: true,
+        source: 'keyword_rule',
+        matchedRuleName: `Muestra puntual (${simSpecific.ref})`,
+        reply: simSpecific.replyText,
+        replies: [simSpecific.replyText],
+        mediaUrl: u,
+        mediaUrls: [u],
+        mediaId: simSpecific.mediaId,
+        nextPendingMenuRuleId: '',
+        nextSentRuleIds: sentRuleIds,
+        crmMeta: { stage: 'interested', intentScore: 70, intentStatus: 'interesado', needsHuman: false },
+        modelUsed: 'Página verificada (0 tokens)',
+        latencyMs: 2
+      });
+    }
 
     // Server-side hard gate in Sandbox too: Mapas Mentales S/6 reserved for verified delivered buyers!
     const mentionsMapasSim = /\b(mapas|mapa mental|mapas mentales|ingles visual)\b/.test(normUserMsg);
@@ -917,7 +1088,184 @@ app.post('/api/sandbox/chat', async (req, res) => {
   }
 });
 
-// ==================== AI CHAT ANALYZER (SINGLE + GLOBAL) ====================
+// ==================== KNOWLEDGE ENGINE (863 PAGES), LEARNING MEMORY, ECONOMICAL PRACTICE & VIDEO A/B ====================
+
+app.get('/api/knowledge/status', (_req, res) => {
+  res.json({
+    ok: true,
+    db: getDbStatus(),
+    knowledge: getKnowledgeStats()
+  });
+});
+
+app.post('/api/knowledge/search', async (req, res) => {
+  try {
+    const query = String(req.body?.query || '').trim();
+    const mapasEligible = Boolean(req.body?.mapasEligible);
+    const limit = Math.max(1, Math.min(12, Number(req.body?.limit) || 6));
+    const result = await searchProductKnowledge({ query, mapasEligible, limit });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/knowledge/sync-neon', async (_req, res) => {
+  try {
+    const result = await syncKnowledgeIndexToNeon();
+    if (result.synced) {
+      pushLog({ level: 'success', text: `Índice de conocimiento sincronizado en Neon (${result.pagesUpserted} páginas).` });
+    }
+    res.json({ ok: true, ...result, db: getDbStatus() });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/learning/memory', (_req, res) => {
+  const mem = loadLearningMemory();
+  res.json({
+    ok: true,
+    cases: mem.cases || [],
+    unresolvedQuestions: listUnresolvedQuestionsSorted(),
+    approvedWebSources: mem.approvedWebSources || []
+  });
+});
+
+app.post('/api/learning/cases', (req, res) => {
+  try {
+    const item = addLearningCaseCandidate(req.body || {});
+    res.json({ ok: true, item });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/learning/cases/:id/review', (req, res) => {
+  const decision = req.body?.decision === 'rejected' ? 'rejected' : 'approved';
+  const item = reviewLearningCase(req.params.id, {
+    decision,
+    reviewer: String(req.body?.reviewer || 'Operador Aula Prime'),
+    editedAnswer: String(req.body?.editedAnswer || '')
+  });
+  if (!item) return res.status(404).json({ ok: false, error: 'Caso de aprendizaje no encontrado.' });
+  pushLog({
+    level: decision === 'approved' ? 'success' : 'info',
+    text: `Caso de aprendizaje "${item.question.slice(0, 45)}" marcado como ${decision === 'approved' ? 'APROBADO' : 'RECHAZADO'}.`
+  });
+  res.json({ ok: true, item });
+});
+
+app.post('/api/learning/unresolved/:id/resolve', (req, res) => {
+  const answer = String(req.body?.answer || '').trim();
+  if (!answer) return res.status(400).json({ ok: false, error: 'Ingresa una respuesta verificada.' });
+  const item = resolveUnresolvedQuestion(req.params.id, {
+    answer,
+    reviewer: String(req.body?.reviewer || 'Operador Aula Prime'),
+    promoteToMemory: req.body?.promoteToMemory !== false
+  });
+  if (!item) return res.status(404).json({ ok: false, error: 'Pregunta no encontrada.' });
+  pushLog({ level: 'success', text: `Pregunta sin respuesta resuelta y promovida a memoria aprobada.` });
+  res.json({ ok: true, item });
+});
+
+app.get('/api/practice/status', (_req, res) => {
+  const st = loadPracticeState();
+  const budget = getTodayBudgetStatus();
+  const ordersStore = loadOrdersStore();
+  res.json({
+    ok: true,
+    config: {
+      enabled: Boolean(st.enabled),
+      model: st.model,
+      dailyCasesLimit: st.maxCasesPerDay,
+      dailyCallsLimit: st.maxCallsPerDay,
+      dailyUsdLimit: st.maxUsdPerDay
+    },
+    budget,
+    runs: (st.recentRuns || []).slice(0, 20),
+    videoAb: getVideoAbMetrics(ordersStore.orders || [])
+  });
+});
+
+app.put('/api/practice/config', (req, res) => {
+  try {
+    const updated = updatePracticeConfig(req.body || {});
+    pushLog({
+      level: 'info',
+      text: `Práctica económica 24/7 ${updated.enabled ? 'ACTIVADA' : 'PAUSADA'} (tope $${Number(updated.maxUsdPerDay || 0.1).toFixed(2)}/día · ${updated.maxCallsPerDay} llamadas).`
+    });
+    res.json({
+      ok: true,
+      config: {
+        enabled: Boolean(updated.enabled),
+        model: updated.model,
+        dailyCasesLimit: updated.maxCasesPerDay,
+        dailyCallsLimit: updated.maxCallsPerDay,
+        dailyUsdLimit: updated.maxUsdPerDay
+      },
+      budget: getTodayBudgetStatus(),
+      videoAb: getVideoAbMetrics(loadOrdersStore().orders || [])
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/practice/run', async (req, res) => {
+  try {
+    const config = loadConfig();
+    const maxCases = Math.max(1, Math.min(4, Number(req.body?.maxCases) || 2));
+    const forceEnabled = Boolean(req.body?.forceRunNow);
+    if (forceEnabled) {
+      updatePracticeConfig({ enabled: true });
+    }
+    const result = await runEconomicalPracticeSession({
+      config,
+      maxCases,
+      liveQueueSize: wa.queuedGlobalSends || 0
+    });
+    if (result.ran && result.casesRun > 0) {
+      pushLog({
+        level: 'success',
+        text: `Práctica económica completada en simulación: ${result.casesRun} caso(s), ${result.suggestionsCreated} sugerencia(s) pendientes de aprobación (0 envíos WhatsApp).`
+      });
+    }
+    res.json({ ok: true, ...result, budget: getTodayBudgetStatus() });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.get('/api/experiments/video', (_req, res) => {
+  const st = loadPracticeState();
+  res.json({
+    ok: true,
+    videoExperiment: st.videoExperiment,
+    metrics: getVideoAbMetrics(loadOrdersStore().orders || [])
+  });
+});
+
+app.put('/api/experiments/video', (req, res) => {
+  try {
+    const updated = updatePracticeConfig({
+      videoExperiment: req.body || {}
+    });
+    pushLog({
+      level: 'info',
+      text: `Experimento A/B Video 20s ${updated.videoExperiment.enabled ? 'ACTIVADO' : 'DESACTIVADO'}.`
+    });
+    res.json({
+      ok: true,
+      videoExperiment: updated.videoExperiment,
+      metrics: getVideoAbMetrics(loadOrdersStore().orders || [])
+    });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+// ==================== AI CHAT ANALYZER (SINGLE + GLOBAL, CACHED & EVIDENCE-BASED) ====================
 
 app.post('/api/ai/analyze-chat/:jid', async (req, res) => {
   try {
@@ -926,11 +1274,21 @@ app.post('/api/ai/analyze-chat/:jid', async (req, res) => {
     if (!chat) return res.status(404).json({ ok: false, error: 'Conversación no encontrada.' });
 
     const config = loadConfig();
-    const analysis = await analyzeChatConversation({ config, chat });
+    const paidOrdersCount = getOrdersByJid(jid).filter((o) => o.paymentStatus === 'CONFIRMADO').length;
+    const analysis = await analyzeChatConversation({
+      config,
+      chat,
+      paidOrdersCount,
+      force: Boolean(req.body?.force)
+    });
+    // Rule #28: Analyzing a chat NEVER modifies global or thread pause/control state!
     const updated = updateChatCrm(jid, {
       stage: analysis.stage,
+      intentStatus: analysis.intentStatus,
       intentScore: analysis.intentScore,
+      probability: analysis.probability,
       intentLabel: analysis.intentLabel,
+      intentEvidence: analysis.intentEvidence,
       isSuspectBuyer: analysis.isSuspectBuyer,
       interest: analysis.interest,
       estimatedValue: analysis.estimatedValue || chat.crm?.estimatedValue || 0,
@@ -941,13 +1299,14 @@ app.post('/api/ai/analyze-chat/:jid', async (req, res) => {
       suggestedReply: analysis.suggestedReply,
       tags: analysis.tags?.length ? analysis.tags : chat.crm?.tags || [],
       needsHuman: analysis.needsHuman,
-      lastAnalyzedAt: Date.now()
+      lastAnalyzedAt: analysis.lastAnalyzedAt || Date.now(),
+      lastAnalyzedMsgAt: analysis.lastAnalyzedMsgAt || 0
     });
 
     broadcastChatsAndMetrics();
     pushLog({
       level: 'info',
-      text: `Chat "${chat.name}" analizado: ${analysis.intentLabel} (${analysis.intentScore}%).`
+      text: `Chat "${chat.name}" analizado: ${analysis.intentLabel}${analysis.cached ? ' (caché)' : ''}.`
     });
     res.json({ ok: true, analysis, chat: updated });
   } catch (err) {
@@ -955,9 +1314,10 @@ app.post('/api/ai/analyze-chat/:jid', async (req, res) => {
   }
 });
 
-app.post('/api/ai/analyze-all', async (_req, res) => {
+app.post('/api/ai/analyze-all', async (req, res) => {
   try {
     const config = loadConfig();
+    const force = Boolean(req.body?.force);
     const allChats = Object.values(loadChats())
       .filter((c) => !c.isGroup && Array.isArray(c.messages) && c.messages.length > 0)
       .sort((a, b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0))
@@ -968,6 +1328,7 @@ app.post('/api/ai/analyze-all', async (_req, res) => {
         ok: true,
         analyzedCount: 0,
         report: loadGlobalAnalysis(),
+        analytics: getReconciledAnalytics('all'),
         message: 'No hay chats con mensajes disponibles para analizar.'
       });
     }
@@ -979,11 +1340,15 @@ app.post('/api/ai/analyze-all', async (_req, res) => {
       const batch = allChats.slice(i, i + 2);
       const settled = await Promise.allSettled(
         batch.map(async (chat) => {
-          const analysis = await analyzeChatConversation({ config, chat });
+          const paidOrdersCount = getOrdersByJid(chat.jid).filter((o) => o.paymentStatus === 'CONFIRMADO').length;
+          const analysis = await analyzeChatConversation({ config, chat, paidOrdersCount, force });
           const updated = updateChatCrm(chat.jid, {
             stage: analysis.stage,
+            intentStatus: analysis.intentStatus,
             intentScore: analysis.intentScore,
+            probability: analysis.probability,
             intentLabel: analysis.intentLabel,
+            intentEvidence: analysis.intentEvidence,
             isSuspectBuyer: analysis.isSuspectBuyer,
             interest: analysis.interest,
             estimatedValue: analysis.estimatedValue || chat.crm?.estimatedValue || 0,
@@ -994,7 +1359,8 @@ app.post('/api/ai/analyze-all', async (_req, res) => {
             suggestedReply: analysis.suggestedReply,
             tags: analysis.tags?.length ? analysis.tags : chat.crm?.tags || [],
             needsHuman: analysis.needsHuman,
-            lastAnalyzedAt: Date.now()
+            lastAnalyzedAt: analysis.lastAnalyzedAt || Date.now(),
+            lastAnalyzedMsgAt: analysis.lastAnalyzedMsgAt || 0
           });
           return updated;
         })
@@ -1027,7 +1393,7 @@ app.post('/api/ai/analyze-all', async (_req, res) => {
       analyzedCount: updatedChats.length,
       failedCount: errors.length,
       report,
-      analytics: getAnalytics()
+      analytics: getReconciledAnalytics('all')
     });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
@@ -1150,18 +1516,27 @@ app.post('/api/tools/apply', (req, res) => {
 // ==================== CHATS & CRM ====================
 
 app.get('/api/chats', (_req, res) => {
-  res.json({ chats: getChatSummaries() });
+  res.json({ chats: getReconciledChatSummaries() });
 });
 
+// Rule #28: Opening a chat is STRICTLY READ-ONLY — never alters control state or triggers disruptive broadcasts!
 app.get('/api/chats/:jid', (req, res) => {
   const jid = decodeURIComponent(req.params.jid);
   const chat = getChatByJid(jid);
   if (!chat) {
     return res.status(404).json({ error: 'Chat no encontrado' });
   }
-  markChatRead(jid);
-  broadcastChatsAndMetrics();
-  res.json({ chat });
+  const orders = getOrdersByJid(jid);
+  const skuProjection = getProductStageProjectionByJid(jid);
+  res.json({ chat, orders, skuProjection });
+});
+
+app.post('/api/chats/:jid/read', (req, res) => {
+  const jid = decodeURIComponent(req.params.jid);
+  const chat = markChatRead(jid);
+  if (!chat) return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
+  io.emit('wa:chats', getReconciledChatSummaries());
+  res.json({ ok: true, unreadCount: 0 });
 });
 
 app.post('/api/chats/send', async (req, res) => {
@@ -1468,7 +1843,14 @@ app.post('/api/chats/:jid/ai-followup', async (req, res) => {
 app.post('/api/chats/:jid/ai-pause', (req, res) => {
   const jid = decodeURIComponent(req.params.jid);
   const paused = Boolean(req.body?.paused);
-  let chat = setChatAiPaused(jid, paused);
+  const reason = String(
+    req.body?.reason || (paused ? 'Pausado manualmente desde el panel' : 'Reactivado manualmente desde el panel')
+  ).slice(0, 120);
+  let chat = setChatAiPaused(jid, paused, {
+    actor: 'operador_panel',
+    reason,
+    isManualOperator: paused
+  });
   if (!chat) {
     return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
   }
@@ -1476,9 +1858,9 @@ app.post('/api/chats/:jid/ai-pause', (req, res) => {
   // "No comercial / personal" shield so the bot immediately responds on this chat.
   if (!paused && chat.crm) {
     const cleanTags = (chat.crm.tags || []).filter(
-      (t) => !['personal', 'familiar', 'no-comercial', 'no comercial', 'interno', 'equivocado', 'spam'].includes(String(t).toLowerCase())
+      (t) => !['personal', 'familiar', 'no-comercial', 'no comercial', 'interno', 'equivocado', 'spam', 'bot externo', 'bot_externo'].includes(String(t).toLowerCase())
     );
-    const crmFix = { needsHuman: false };
+    const crmFix = { needsHuman: false, manualExclusion: false };
     if (String(chat.crm.intentLabel || '').toLowerCase() === 'no comercial') crmFix.intentLabel = '';
     if (chat.crm.stage === 'lost') crmFix.stage = 'new';
     if (cleanTags.length !== (chat.crm.tags || []).length) crmFix.tags = cleanTags;
@@ -1488,7 +1870,7 @@ app.post('/api/chats/:jid/ai-pause', (req, res) => {
   pushLog({
     level: 'info',
     text: paused
-      ? `Agente pausado en "${chat.name}" (control manual).`
+      ? `Agente pausado en "${chat.name}" (${reason}).`
       : `Agente IA reactivado en "${chat.name}" (listo para responder automáticamente).`
   });
   res.json({ ok: true, chat });
@@ -1532,30 +1914,49 @@ app.get('/api/logs', (_req, res) => {
 io.on('connection', (socket) => {
   const config = loadConfig();
   socket.emit('wa:status', wa.getState());
-  socket.emit('wa:chats', getChatSummaries());
-  socket.emit('crm:analytics', getAnalytics());
+  socket.emit('wa:chats', getReconciledChatSummaries());
+  socket.emit('crm:analytics', getReconciledAnalytics('all'));
   socket.emit('config:updated', buildConfigSummary(config));
   socket.emit('bot:logs-init', recentLogs);
 });
 
-process.on('SIGINT', () => {
+process.on('SIGINT', async () => {
   flushChatsSync();
+  await closeDatabase().catch(() => {});
   process.exit(0);
 });
 
-process.on('SIGTERM', () => {
+process.on('SIGTERM', async () => {
   flushChatsSync();
+  await closeDatabase().catch(() => {});
   process.exit(0);
 });
+
+// Initialize optional Neon Postgres + migrations + knowledge sync without blocking local startup
+initDatabase()
+  .then(async (dbRes) => {
+    if (dbRes.connected) {
+      pushLog({ level: 'success', text: `Neon Postgres conectado y migraciones aplicadas (${dbRes.migrations.join(', ')}).` });
+      const syncRes = await syncKnowledgeIndexToNeon().catch(() => ({ synced: false }));
+      if (syncRes.synced) {
+        pushLog({ level: 'info', text: `Índice de conocimiento sincronizado en Neon (${syncRes.pagesUpserted} páginas).` });
+      }
+    }
+  })
+  .catch((err) => {
+    console.warn('Neon DB init warning:', err.message);
+  });
 
 server.listen(PORT, HOST, () => {
   const url = `http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`;
   const aiInfo = resolveAiSettings(loadConfig());
+  const kStats = getKnowledgeStats();
   console.log('');
   console.log('======================================================');
   console.log('   WhatsApp Business Agent & CRM Suite · Aula Prime');
   console.log(`   Disponible en: ${url}`);
-  console.log(`   Modelo activo: ${aiInfo.model} (respaldo: ${aiInfo.fallbackModel})`);
+  console.log(`   Modelo activo: ${aiInfo.provider}/${aiInfo.model} (respaldo: ${aiInfo.fallbackModel})`);
+  console.log(`   Memoria producto: ${kStats.totalPages} páginas (${kStats.catalogVersion})`);
   console.log('======================================================');
   console.log('');
   wa.start();

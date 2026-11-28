@@ -58,6 +58,9 @@ const state = {
   chats: [],
   activeJid: null,
   activeChatData: null,
+  activeChatOrders: [],
+  activePhoneRevealed: false,
+  openChatSeq: 0,
   filter: 'all',
   dashLeadFilter: 'all',
   search: '',
@@ -164,6 +167,10 @@ function switchView(viewName) {
     renderSchedulePanel();
     renderTrainingHub();
     renderKeywordRulesGrid();
+    fetchKnowledgeAndPractice();
+  }
+  if (viewName === 'settings') {
+    fetchControlAuditAndDbStatus();
   }
   if (viewName === 'offers') {
     renderOffersGrid();
@@ -322,14 +329,19 @@ function renderSetupStrip() {
 // ==================== DASHBOARD & GLOBAL ANALYZER ====================
 function renderDashboard() {
   const a = state.analytics || {};
+  const vs = a.verifiedSales || null;
   $('kpiTotalLeads').textContent = String(a.totalLeads || 0);
-  $('kpiUnreadText').textContent = `${a.unreadTotal || 0} sin leer`;
+  $('kpiUnreadText').textContent = `${a.unreadTotal || 0} sin leer${a.supportOpenCount ? ` · ${a.supportOpenCount} soporte` : ''}`;
   $('kpiSuspects').textContent = String(a.suspectBuyersCount || 0);
-  $('kpiHotText').textContent = `${a.hotLeadsCount || 0} con alta intención (70%+)`;
+  $('kpiHotText').textContent = `${a.hotLeadsCount || 0} con intención de pago / alto interés`;
   $('kpiPipelineValue').textContent = formatMoney(a.pipelineRevenue || 0);
-  $('kpiActiveDeals').textContent = `${(a.stages?.interested || 0) + (a.stages?.quoted || 0)} en negociación`;
-  $('kpiWonRevenue').textContent = formatMoney(a.closedRevenue || 0);
-  $('kpiWonDeals').textContent = `${a.stages?.won || 0} cerradas · ${a.totalAiReplies || 0} resp. agente`;
+  $('kpiActiveDeals').textContent = `${(a.stages?.interested || 0) + (a.stages?.quoted || 0)} oportunidades abiertas`;
+  $('kpiWonRevenue').textContent = vs
+    ? formatSolesFromCents(vs.netRevenueCents)
+    : formatMoney(a.closedRevenue || 0);
+  $('kpiWonDeals').textContent = vs
+    ? `${vs.paidOrdersCount || 0} ped. · ${vs.uniqueBuyersCount || 0} compradora(s) · ${vs.rangeLabel || 'Histórico'}`
+    : `${a.stages?.won || 0} cerradas · ${a.totalAiReplies || 0} resp. agente`;
 
   // Global Executive Report
   const rep = a.globalAnalysis;
@@ -375,6 +387,25 @@ function renderDashboard() {
   renderScheduleIndicators();
 }
 
+function formatIntentBadgeText(crm = {}) {
+  if (!crm) return 'Sin evaluar';
+  if (crm.probability !== null && crm.probability !== undefined && Number.isFinite(Number(crm.probability))) {
+    return `${Math.round(Number(crm.probability))}% · ${crm.intentLabel || 'Evaluado'}`;
+  }
+  const map = {
+    sin_evaluar: 'Sin evaluar',
+    consulta: 'Consulta',
+    interesado: 'Interesado',
+    espera: 'A la espera',
+    intencion_pago: 'Intención de pago',
+    soporte: 'Soporte',
+    no_comercial: 'No comercial',
+    baja: 'Baja',
+    cerrado: 'Cerrado'
+  };
+  return crm.intentLabel || map[crm.intentStatus] || 'Sin evaluar';
+}
+
 function renderPriorityLeadsTable() {
   const tbody = $('priorityLeadsBody');
   const all = Array.isArray(state.analytics?.priorityLeads) ? state.analytics.priorityLeads : [];
@@ -384,7 +415,7 @@ function renderPriorityLeadsTable() {
       return lead.isSuspectBuyer || lead.intentScore >= 40 || lead.stage === 'interested' || lead.stage === 'quoted';
     }
     if (state.dashLeadFilter === 'human') {
-      return lead.needsHuman;
+      return lead.needsHuman || lead.supportOpen;
     }
     return true;
   });
@@ -400,20 +431,17 @@ function renderPriorityLeadsTable() {
 
   tbody.innerHTML = filtered
     .map((lead) => {
-      const tier = scoreTier(lead.intentScore);
+      const intentText = formatIntentBadgeText(lead);
       const detail = lead.interest || lead.objection || lead.aiSummary || 'Pendiente de análisis';
       const subDetail = lead.objection && lead.interest ? `Objeción: ${lead.objection}` : (lead.nextAction || '');
       return `
         <tr>
           <td>
-            <span class="lead-cell-name">${escapeHtml(lead.name || lead.phone)}</span>
-            <span class="lead-cell-sub">${escapeHtml(lead.phone)}</span>
+            <span class="lead-cell-name">${escapeHtml(lead.name || lead.phoneMasked || lead.phone)}</span>
+            <span class="lead-cell-sub">${escapeHtml(lead.phoneMasked || lead.phone)}</span>
           </td>
           <td>
-            <div class="mini-score">
-              <div class="mini-score-track"><div class="mini-score-fill ${tier}" style="width:${lead.intentScore}%"></div></div>
-              <span>${lead.intentScore}%</span>
-            </div>
+            <span class="tag-pill ${lead.supportOpen ? 'accent' : ''}">${escapeHtml(intentText)}</span>
           </td>
           <td><span class="stage-pill ${lead.stage}">${STAGE_LABELS[lead.stage] || 'Nuevo'}</span></td>
           <td>
@@ -2427,13 +2455,12 @@ function collectFullConfigPayload() {
   };
 }
 
-async function saveAllConfig() {
-  const payload = collectFullConfigPayload();
+async function saveScopedConfig(payload, auditReason = 'Actualización desde panel', okMsg = 'Cambios guardados correctamente.') {
   try {
     const res = await fetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ ...payload, _auditReason: auditReason })
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'No se pudo guardar');
@@ -2441,15 +2468,81 @@ async function saveAllConfig() {
     renderQuickRepliesPopover(data.config.salesPlaybook?.quickReplies || []);
     renderOffersPopover();
     renderDashboard();
-    showToast('Cambios guardados correctamente.');
+    showToast(okMsg);
   } catch (err) {
     showToast(err.message, 'error');
   }
 }
 
-$('saveAiBtn').addEventListener('click', saveAllConfig);
-$('saveCatalogPageBtn').addEventListener('click', saveAllConfig);
-$('savePlaybookBtn').addEventListener('click', saveAllConfig);
+// Scoped save handlers: NEVER overwrite unrelated schedule/mode state when saving AI, Catalog, or Strategy!
+$('saveAiBtn').addEventListener('click', () => {
+  const full = collectFullConfigPayload();
+  saveScopedConfig(
+    {
+      aiProvider: full.aiProvider,
+      openaiApiKey: full.openaiApiKey,
+      geminiApiKey: full.geminiApiKey,
+      groqApiKey: full.groqApiKey,
+      openaiModel: full.openaiModel,
+      openaiBaseUrl: full.openaiBaseUrl,
+      autoFailover: full.autoFailover,
+      detectedModels: full.detectedModels,
+      temperature: full.temperature,
+      maxHistoryMessages: full.maxHistoryMessages,
+      replyDelayMs: full.replyDelayMs,
+      replyDelayMinMs: full.replyDelayMinMs,
+      replyDelayMaxMs: full.replyDelayMaxMs,
+      mediaSequenceIntervalMs: full.mediaSequenceIntervalMs,
+      antiBan: full.antiBan,
+      botEnabled: full.botEnabled,
+      pauseOnHumanReply: full.pauseOnHumanReply,
+      replyInGroups: full.replyInGroups
+    },
+    'Guardado desde Configuración → Motor IA y control',
+    'Configuración de IA y control guardada.'
+  );
+});
+
+$('saveCatalogPageBtn').addEventListener('click', () => {
+  const full = collectFullConfigPayload();
+  saveScopedConfig(
+    {
+      businessName: full.businessName,
+      assistantName: full.assistantName,
+      currencySymbol: full.currencySymbol,
+      businessInfo: full.businessInfo,
+      catalog: full.catalog,
+      salesPlaybook: {
+        ...(state.config?.salesPlaybook || {}),
+        schedule: full.salesPlaybook.schedule,
+        location: full.salesPlaybook.location,
+        paymentMethods: full.salesPlaybook.paymentMethods
+      }
+    },
+    'Guardado desde Ofertas y Catálogo',
+    'Catálogo y datos del negocio guardados.'
+  );
+});
+
+$('savePlaybookBtn').addEventListener('click', () => {
+  const full = collectFullConfigPayload();
+  saveScopedConfig(
+    {
+      systemRules: full.systemRules,
+      salesPlaybook: {
+        ...(state.config?.salesPlaybook || {}),
+        salesStyle: full.salesPlaybook.salesStyle,
+        ctaClosing: full.salesPlaybook.ctaClosing,
+        qualificationQuestions: full.salesPlaybook.qualificationQuestions,
+        objections: full.salesPlaybook.objections,
+        quickReplies: full.salesPlaybook.quickReplies,
+        autoFollowUp: full.salesPlaybook.autoFollowUp
+      }
+    },
+    'Guardado desde Agente Comercial → Estrategia',
+    'Estrategia comercial guardada.'
+  );
+});
 
 $('globalBotToggle').addEventListener('change', async (e) => {
   const botEnabled = e.target.checked;
@@ -2458,7 +2551,10 @@ $('globalBotToggle').addEventListener('change', async (e) => {
     const res = await fetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ botEnabled })
+      body: JSON.stringify({
+        botEnabled,
+        _auditReason: botEnabled ? 'Activación global desde barra superior' : 'Pausa global autorizada desde barra superior'
+      })
     });
     const data = await res.json();
     if (data.ok) {
@@ -2695,15 +2791,23 @@ document.querySelectorAll('.filter-tab').forEach((tab) => {
 });
 
 async function openChat(jid) {
+  const reqSeq = ++state.openChatSeq;
   state.activeJid = jid;
+  state.activePhoneRevealed = false;
   closeAllComposerPopovers();
   renderChatList();
   try {
+    // Strictly read-only fetch (never changes global or thread control mode!)
     const res = await fetch(`/api/chats/${encodeURIComponent(jid)}`);
-    if (!res.ok) return;
+    if (!res.ok || reqSeq !== state.openChatSeq) return;
     const data = await res.json();
+    if (reqSeq !== state.openChatSeq) return;
     state.activeChatData = data.chat;
+    state.activeChatOrders = Array.isArray(data.orders) ? data.orders : [];
     renderActiveChat();
+    if (data.chat?.unreadCount > 0) {
+      fetch(`/api/chats/${encodeURIComponent(jid)}/read`, { method: 'POST' }).catch(() => {});
+    }
   } catch (err) {
     console.error('Error abriendo chat:', err);
   }
@@ -2724,12 +2828,22 @@ function renderActiveChat() {
 
   const crm = chat.crm || { stage: 'new', intentScore: 0, tags: [] };
   const stage = crm.stage || 'new';
-  const score = crm.intentScore || 0;
+  const intentBadgeText = formatIntentBadgeText(crm);
 
   $('activeChatAvatar').textContent = getInitials(chat.name);
   $('activeChatAvatar').className = `avatar ${chat.isGroup ? 'group' : ''}`;
-  $('activeChatName').textContent = chat.name || chat.phone;
-  $('activeChatSub').textContent = chat.isGroup ? 'Grupo de WhatsApp' : (chat.phone || chat.jid);
+  $('activeChatName').textContent = chat.name || chat.phoneMasked || chat.phone;
+
+  const maskedPhone = chat.phoneMasked || (chat.phone ? `••••${String(chat.phone).slice(-4)}` : chat.jid);
+  const subParts = [chat.isGroup ? 'Grupo de WhatsApp' : (state.activePhoneRevealed ? (chat.phone || maskedPhone) : maskedPhone)];
+  if (crm.lastModelUsed) subParts.push(`Modelo: ${crm.lastProviderUsed ? `${crm.lastProviderUsed}/` : ''}${crm.lastModelUsed}`);
+  $('activeChatSub').textContent = subParts.join(' · ');
+
+  const revealBtn = $('btnRevealChatPhone');
+  if (revealBtn) {
+    revealBtn.classList.toggle('hidden', Boolean(chat.isGroup || !chat.phone));
+    revealBtn.textContent = state.activePhoneRevealed ? 'Ocultar número' : 'Ver número';
+  }
 
   const stBadge = $('activeChatStageBadge');
   stBadge.className = `stage-pill ${stage}`;
@@ -2737,12 +2851,25 @@ function renderActiveChat() {
   stBadge.classList.toggle('hidden', Boolean(chat.isGroup));
 
   const scBadge = $('activeChatScoreBadge');
-  if (!chat.isGroup && score > 0) {
-    scBadge.className = `score-pill ${scoreTier(score)}`;
-    scBadge.textContent = `${score}%`;
+  if (!chat.isGroup && intentBadgeText) {
+    scBadge.className = `score-pill ${crm.supportOpen ? 'mid' : scoreTier(crm.intentScore || 0)}`;
+    scBadge.textContent = intentBadgeText;
     scBadge.classList.remove('hidden');
   } else {
     scBadge.classList.add('hidden');
+  }
+
+  const pauseBadge = $('activeChatPauseBadge');
+  if (pauseBadge) {
+    if (chat.aiPaused && crm.pauseReason) {
+      pauseBadge.textContent = `⏸ ${crm.pauseReason}`;
+      pauseBadge.classList.remove('hidden');
+    } else if (crm.supportOpen) {
+      pauseBadge.textContent = '🛟 Soporte abierto';
+      pauseBadge.classList.remove('hidden');
+    } else {
+      pauseBadge.classList.add('hidden');
+    }
   }
 
   const aiActive = !chat.aiPaused;
@@ -2752,10 +2879,10 @@ function renderActiveChat() {
 
   // Insight bar at top of thread
   const insightBar = $('threadInsightBar');
-  if (!chat.isGroup && (crm.aiSummary || crm.nextAction)) {
+  if (!chat.isGroup && (crm.aiSummary || crm.nextAction || crm.intentEvidence)) {
     insightBar.classList.remove('hidden');
-    $('threadInsightTag').textContent = crm.intentLabel || `Intención ${score}%`;
-    $('threadInsightText').textContent = crm.aiSummary || crm.nextAction;
+    $('threadInsightTag').textContent = intentBadgeText;
+    $('threadInsightText').textContent = crm.aiSummary || crm.intentEvidence || crm.nextAction;
     $('btnUseSuggestedReply').classList.toggle('hidden', !crm.suggestedReply);
   } else {
     insightBar.classList.add('hidden');
@@ -2764,6 +2891,13 @@ function renderActiveChat() {
   renderMessages($('messagesList'), $('messagesCanvas'), chat.messages || []);
   populateCrmPanel(chat);
   updateTypingIndicator();
+}
+
+if ($('btnRevealChatPhone')) {
+  $('btnRevealChatPhone').addEventListener('click', () => {
+    state.activePhoneRevealed = !state.activePhoneRevealed;
+    renderActiveChat();
+  });
 }
 
 $('btnUseSuggestedReply').addEventListener('click', () => {
@@ -2779,13 +2913,32 @@ function populateCrmPanel(chat) {
   const crm = chat.crm || { stage: 'new', intentScore: 0, tags: [] };
   const score = crm.intentScore || 0;
 
-  $('crmScoreText').textContent = crm.lastAnalyzedAt || score > 0
-    ? `${score}% · ${crm.intentLabel || 'Evaluado'}`
-    : 'Sin evaluar';
-  $('crmScoreBar').style.width = `${score}%`;
+  $('crmScoreText').textContent = formatIntentBadgeText(crm);
+  $('crmScoreBar').style.width = `${crm.intentStatus === 'sin_evaluar' ? 0 : score}%`;
   $('crmScoreBar').style.background =
     score >= 70 ? 'var(--accent)' : score >= 40 ? '#d97706' : '#9ca3af';
-  $('crmNextActionText').textContent = crm.nextAction || 'Pulsa "Analizar chat" para detectar interés, objeciones y próximo paso.';
+  $('crmNextActionText').textContent = crm.intentEvidence || crm.nextAction || 'Pulsa "Analizar chat" para evaluar con evidencia.';
+
+  const ordersBox = $('crmOrdersBox');
+  const ordersList = $('crmOrdersList');
+  if (ordersBox && ordersList) {
+    const orders = Array.isArray(state.activeChatOrders) ? state.activeChatOrders : [];
+    if (orders.length > 0) {
+      ordersBox.classList.remove('hidden');
+      ordersList.innerHTML = orders
+        .map((o) => {
+          const isSuccess = o.paymentStatus === 'CONFIRMADO' && (o.deliveryStatus === 'ENVIADO' || o.deliveryStatus === 'ENTREGADO');
+          const statusTxt = isSuccess ? 'Venta exitosa' : `${o.paymentStatus} · ${o.deliveryStatus}`;
+          return `<div class="tag-pill ${isSuccess ? 'accent' : ''}" style="justify-content:space-between;width:100%;">
+            <span>${escapeHtml(o.sku === 'MAPAS_CAPI' ? 'Mapas' : 'Libro + Tarj.')} · ${formatSolesFromCents(o.amountCents)}</span>
+            <strong>${escapeHtml(statusTxt)}</strong>
+          </div>`;
+        })
+        .join('');
+    } else {
+      ordersBox.classList.add('hidden');
+    }
+  }
 
   $('crmStageSelect').value = crm.stage || 'new';
   $('crmInterestInput').value = crm.interest || '';
@@ -2935,8 +3088,11 @@ function buildMessageBubbleHtml(m) {
     author = `<div class="msg-author">${escapeHtml(m.senderName)}</div>`;
   }
   const checks = m.fromMe ? '<span class="msg-checks">✓✓</span>' : '';
+  const isVideo = typeof m.mediaUrl === 'string' && /\.mp4($|\?)/i.test(m.mediaUrl);
   const mediaHtml = m.mediaUrl
-    ? `<div class="msg-media-wrap"><img class="msg-media-img" src="${escapeHtml(m.mediaUrl)}" alt="${escapeHtml(m.mediaId || 'Imagen')}" /></div>`
+    ? isVideo
+      ? `<div class="msg-media-wrap"><video class="msg-media-img" src="${escapeHtml(m.mediaUrl)}" controls playsinline preload="metadata" style="max-width:260px;border-radius:8px;"></video></div>`
+      : `<div class="msg-media-wrap"><img class="msg-media-img" src="${escapeHtml(m.mediaUrl)}" alt="${escapeHtml(m.mediaId || 'Imagen')}" /></div>`
     : '';
   return `
     <div class="msg-row ${side}">
@@ -3036,56 +3192,73 @@ $('chatComposerForm').addEventListener('submit', async (e) => {
   }
 });
 
-// ==================== KANBAN PIPELINE ====================
+// ==================== KANBAN PIPELINE (PER CONTACT AND PRODUCT SKU) ====================
 function renderKanban() {
   const board = $('kanbanBoard');
   const stages = [
     { key: 'new', title: 'Nuevo' },
     { key: 'interested', title: 'Interesado' },
     { key: 'quoted', title: 'Cotizado' },
-    { key: 'won', title: 'Cerrado' },
-    { key: 'lost', title: 'No comercial' }
+    { key: 'won', title: 'Cerrado (Verificado)' },
+    { key: 'lost', title: 'No comercial / Baja' }
   ];
 
-  const leads = state.chats.filter((c) => !c.isGroup);
+  // Use reconciled productPipelineCards (per contact + SKU!) so paid CAPI_LIBRO stays in Cerrado S/10 while quoted CAPI_MAPAS appears in Cotizado S/6!
+  const cards =
+    Array.isArray(state.analytics?.productPipelineCards) && state.analytics.productPipelineCards.length > 0
+      ? state.analytics.productPipelineCards
+      : state.chats
+          .filter((c) => !c.isGroup)
+          .map((c) => ({
+            cardId: c.jid,
+            jid: c.jid,
+            name: c.name || c.phoneMasked || c.phone,
+            sku: 'CAPI_LIBRO',
+            skuLabel: c.crm?.interest || 'General',
+            stage: c.crm?.stage || 'new',
+            amountSoles: Number(c.crm?.estimatedValue) || 0,
+            statusLabel: formatIntentBadgeText(c.crm),
+            snippet: c.crm?.aiSummary || c.lastMessageText || 'Sin mensajes',
+            lockedByVerifiedOrder: false
+          }));
 
   board.innerHTML = stages
     .map((st) => {
-      const items = leads
-        .filter((c) => (c.crm?.stage || 'new') === st.key)
-        .sort((a, b) => (b.crm?.intentScore || 0) - (a.crm?.intentScore || 0));
-      const colSum = items.reduce((acc, c) => acc + (Number(c.crm?.estimatedValue) || 0), 0);
+      const items = cards.filter((c) => (c.stage || 'new') === st.key);
+      const colSum = items.reduce((acc, c) => acc + (Number(c.amountSoles) || 0), 0);
 
       const cardsHtml = items.length
         ? items
             .map((c) => {
-              const crm = c.crm || {};
-              const score = crm.intentScore || 0;
-              const val = crm.estimatedValue > 0 ? `<span class="kanban-val">${formatMoney(crm.estimatedValue)}</span>` : '';
+              const val = c.amountSoles > 0 ? `<span class="kanban-val">${formatMoney(c.amountSoles)}</span>` : '';
               return `
                 <div class="kanban-card">
                   <div class="kanban-card-head">
-                    <strong>${escapeHtml(c.name || c.phone)}</strong>
+                    <strong>${escapeHtml(c.name)}</strong>
                     ${val}
                   </div>
                   <div class="kanban-meta-row">
-                    ${score > 0 ? `<span class="score-pill ${scoreTier(score)}">${score}%</span>` : ''}
-                    ${crm.interest ? `<span class="kanban-interest">${escapeHtml(crm.interest)}</span>` : ''}
+                    <span class="tag-pill ${(c.lockedByPayment || c.lockedByVerifiedOrder) ? 'accent' : ''}">${escapeHtml(c.productLabel || c.skuLabel || c.sku)}</span>
+                    ${c.statusLabel ? `<span class="kanban-interest">${escapeHtml(c.statusLabel)}</span>` : ''}
                   </div>
-                  <div class="kanban-snippet">${escapeHtml(crm.aiSummary || c.lastMessageText || 'Sin mensajes')}</div>
+                  <div class="kanban-snippet">${escapeHtml(c.snippet || c.lastMessageText || 'Sin mensajes')}</div>
                   <div class="kanban-foot">
-                    <select data-move-jid="${escapeHtml(c.jid)}">
-                      ${stages
-                        .map((opt) => `<option value="${opt.key}" ${opt.key === st.key ? 'selected' : ''}>${opt.title}</option>`)
-                        .join('')}
-                    </select>
+                    ${
+                      (c.lockedByPayment || c.lockedByVerifiedOrder)
+                        ? '<span style="font-size:11px;color:var(--accent);font-weight:600;">🔒 Pago verificado</span>'
+                        : `<select data-move-jid="${escapeHtml(c.jid)}">
+                            ${stages
+                              .map((opt) => `<option value="${opt.key}" ${opt.key === st.key ? 'selected' : ''}>${opt.title}</option>`)
+                              .join('')}
+                          </select>`
+                    }
                     <button type="button" class="btn btn-secondary btn-xs" data-open-jid="${escapeHtml(c.jid)}">Abrir</button>
                   </div>
                 </div>
               `;
             })
             .join('')
-        : '<div class="empty-note">Sin prospectos</div>';
+        : '<div class="empty-note">Sin oportunidades</div>';
 
       return `
         <div class="kanban-col">
@@ -3429,18 +3602,44 @@ function renderSalesDashboard(data) {
     badge.classList.toggle('hidden', rev === 0);
   }
 
-  if ($('salesKpiRevenue')) $('salesKpiRevenue').textContent = formatSolesFromCents(data.confirmedRevenueCents);
-  if ($('salesKpiPeriod')) $('salesKpiPeriod').textContent = data.rangeLabel || 'Hoy';
+  if ($('salesKpiRevenue')) $('salesKpiRevenue').textContent = formatSolesFromCents(data.netRevenueCents ?? data.confirmedRevenueCents);
+  if ($('salesKpiPeriod')) $('salesKpiPeriod').textContent = `${data.rangeLabel || 'Hoy'} · ${data.uniqueBuyersCount || 0} compradora(s)`;
   if ($('salesKpiPaid')) $('salesKpiPaid').textContent = String(data.paidOrdersCount || 0);
-  if ($('salesKpiReverted')) $('salesKpiReverted').textContent = `Reversos: ${data.revertedCount || 0} (${formatSolesFromCents(data.revertedAmountCents)})`;
+  if ($('salesKpiReverted')) $('salesKpiReverted').textContent = `Exitosas: ${data.successfulSalesCount || 0} · Reversos: ${data.revertedCount || 0}`;
   if ($('salesKpiReview')) $('salesKpiReview').textContent = String(data.reviewOrdersCount || 0);
   if ($('salesKpiPendingDel')) $('salesKpiPendingDel').textContent = String(data.pendingDeliveryCount || 0);
   if ($('salesKpiMapas')) $('salesKpiMapas').textContent = String(data.mapasSalesCount || 0);
   if ($('salesKpiMapasConv')) {
-    $('salesKpiMapasConv').textContent = `Conversión oferta: ${data.mapasConversionPct || 0}% (${data.mapasConvertedBuyers || 0}/${data.mapasOfferSentBuyers || 0})`;
+    $('salesKpiMapasConv').textContent = data.mapasDenominatorLabel
+      ? `Compradoras: ${data.mapasDenominatorLabel} (${data.mapasConversionPct || 0}%)`
+      : `Conversión oferta: ${data.mapasConversionPct || 0}% (${data.mapasConvertedBuyers || 0}/${data.mapasOfferSentBuyers || 0})`;
   }
   if ($('salesCountedUntil')) {
-    $('salesCountedUntil').textContent = `${data.rangeLabel} · Contado hasta ${data.countedUntilLima || '—'} (America/Lima). Excluye pendientes; reversos separados.`;
+    $('salesCountedUntil').textContent = `${data.rangeLabel} · Contado hasta ${data.countedUntilLima || '—'} (America/Lima). Neto verificado: ${formatSolesFromCents(data.netRevenueCents ?? data.confirmedRevenueCents)}.`;
+  }
+
+  // Customers consolidated table (Clientes y compras)
+  const custBody = $('salesCustomersTbody');
+  if (custBody) {
+    const custs = Array.isArray(data.customersSummary) ? data.customersSummary : [];
+    if (!custs.length) {
+      custBody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--ink-muted);padding:20px;">Aún no hay compradoras confirmadas en este periodo.</td></tr>';
+    } else {
+      custBody.innerHTML = custs
+        .map(
+          (c) => `
+          <tr>
+            <td><strong>${escapeHtml(c.chatName)}</strong><div style="font-size:11px;color:var(--ink-muted)">${escapeHtml(c.phoneMasked || '')}</div></td>
+            <td><strong>${c.paidOrdersCount}</strong></td>
+            <td>${c.deliveredCount} / ${c.paidOrdersCount}</td>
+            <td>${(c.skus || []).map((s) => `<span class="tag-pill accent">${escapeHtml(s)}</span>`).join(' ')}</td>
+            <td><strong>${formatSolesFromCents(c.netRevenueCents)}</strong></td>
+            <td>${formatLimaTimestamp(c.lastConfirmedAt)}</td>
+          </tr>
+        `
+        )
+        .join('');
+    }
   }
 
   // Daily bar chart
@@ -3496,6 +3695,7 @@ function renderSalesDashboard(data) {
 
   const pd = state.config?.privateDelivery || {};
   if ($('privYapeNum')) $('privYapeNum').value = pd.yapeNumber || '934 468 688';
+  if ($('privYapeHolder')) $('privYapeHolder').value = pd.yapeHolder || '';
   if ($('privLibroLink')) $('privLibroLink').value = pd.libroLink || pd.deliveryLink || '';
   if ($('privMapasLink')) $('privMapasLink').value = pd.mapasLink || '';
   if ($('privBankName')) $('privBankName').value = pd.backupTransferBank || '';
@@ -3709,6 +3909,7 @@ if ($('btnSavePrivateDelivery')) {
     const privateDelivery = {
       enabled: Boolean(libroLink),
       yapeNumber: $('privYapeNum').value.trim() || '934 468 688',
+      yapeHolder: $('privYapeHolder')?.value.trim() || '',
       libroLink,
       deliveryLink: libroLink,
       mapasLink: $('privMapasLink').value.trim(),
@@ -3721,7 +3922,7 @@ if ($('btnSavePrivateDelivery')) {
     const res = await fetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ privateDelivery })
+      body: JSON.stringify({ privateDelivery, _auditReason: 'Actualización de datos privados de pago/entrega' })
     });
     const d = await res.json();
     if (!d.ok) return showToast(d.error || 'Error guardando datos privados', 'error');
@@ -3731,7 +3932,291 @@ if ($('btnSavePrivateDelivery')) {
   });
 }
 
+// ==================== MEMORIA 863 PÁGS, APRENDIZAJE, PRÁCTICA 24/7, VIDEO A/B & AUDITORÍA ====================
+
+async function fetchKnowledgeAndPractice() {
+  try {
+    const [knRes, memRes, prRes] = await Promise.all([
+      fetch('/api/knowledge/status').then((r) => r.json()).catch(() => null),
+      fetch('/api/learning/memory').then((r) => r.json()).catch(() => null),
+      fetch('/api/practice/status').then((r) => r.json()).catch(() => null)
+    ]);
+
+    if (knRes?.ok && $('knStatusSubtitle')) {
+      const k = knRes.knowledge || {};
+      const db = knRes.db || {};
+      $('knStatusSubtitle').textContent =
+        `${k.totalPages || 0} páginas indexadas (Libro ${k.bySku?.CAPI_LIBRO || 0}p · Tarjetas ${k.bySku?.CAPI_TARJETAS || 0}p · Mapas ${k.bySku?.CAPI_MAPAS || 0}p) · BD: ${db.connected ? 'Neon Postgres conectado' : 'Modo local JSON'}`;
+    }
+
+    if (memRes?.ok) {
+      renderLearningMemory(memRes.cases || [], memRes.unresolvedQuestions || []);
+    }
+
+    if (prRes?.ok) {
+      renderPracticeAndVideoAb(prRes);
+    }
+  } catch (err) {
+    console.error('Error cargando memoria/práctica:', err);
+  }
+}
+
+function renderLearningMemory(cases = [], unresolved = []) {
+  const casesBox = $('learningCasesList');
+  if (casesBox) {
+    if (!cases.length) {
+      casesBox.innerHTML = '<div class="empty-note">Sin casos de aprendizaje en cola todavía. Ejecuta una sesión de práctica económica o guarda criterios aprobados.</div>';
+    } else {
+      casesBox.innerHTML = cases
+        .slice(0, 12)
+        .map(
+          (c) => `
+          <div class="source-card">
+            <div class="source-card-top">
+              <strong>${escapeHtml(c.question)}</strong>
+              <span class="status-badge ${c.status === 'approved' ? 'ok' : c.status === 'rejected' ? 'err' : 'warn'}">${escapeHtml(c.status)}</span>
+            </div>
+            <div class="panel-sub" style="margin-top:4px;color:var(--ink-primary);">${escapeHtml(c.approvedAnswer || c.proposedAnswer || '')}</div>
+            ${
+              c.status === 'pending'
+                ? `<div class="btn-row" style="margin-top:8px;">
+                    <button type="button" class="btn btn-primary btn-xs" data-review-case="${escapeHtml(c.id)}" data-decision="approved">Aprobar</button>
+                    <button type="button" class="btn btn-ghost btn-xs" data-review-case="${escapeHtml(c.id)}" data-decision="rejected">Rechazar</button>
+                  </div>`
+                : ''
+            }
+          </div>
+        `
+        )
+        .join('');
+
+      casesBox.querySelectorAll('[data-review-case]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const res = await fetch(`/api/learning/cases/${encodeURIComponent(btn.dataset.reviewCase)}/review`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ decision: btn.dataset.decision })
+          });
+          const d = await res.json();
+          if (d.ok) {
+            showToast(btn.dataset.decision === 'approved' ? 'Caso aprobado en memoria.' : 'Caso rechazado.');
+            fetchKnowledgeAndPractice();
+          }
+        });
+      });
+    }
+  }
+
+  const unresBox = $('unresolvedQuestionsList');
+  if (unresBox) {
+    const openOnly = unresolved.filter((u) => u.status !== 'resolved');
+    if (!openOnly.length) {
+      unresBox.innerHTML = '<div class="empty-note">Sin preguntas pendientes sin fuente verificada.</div>';
+    } else {
+      unresBox.innerHTML = openOnly
+        .slice(0, 10)
+        .map(
+          (u) => `
+          <div class="source-card">
+            <div class="source-card-top">
+              <strong>${escapeHtml(u.question)}</strong>
+              <span class="tag-pill">${escapeHtml(u.riskLevel)} · ${u.frequency || 1}x</span>
+            </div>
+            <div class="btn-row" style="margin-top:6px;">
+              <button type="button" class="btn btn-secondary btn-xs" data-resolve-unres="${escapeHtml(u.id)}">Responder y aprobar</button>
+            </div>
+          </div>
+        `
+        )
+        .join('');
+
+      unresBox.querySelectorAll('[data-resolve-unres]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const answer = prompt('Escribe la respuesta oficial verificada para esta pregunta:');
+          if (!answer || !answer.trim()) return;
+          const res = await fetch(`/api/learning/unresolved/${encodeURIComponent(btn.dataset.resolveUnres)}/resolve`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ answer: answer.trim(), promoteToMemory: true })
+          });
+          const d = await res.json();
+          if (d.ok) {
+            showToast('Pregunta resuelta y promovida a memoria aprobada.');
+            fetchKnowledgeAndPractice();
+          }
+        });
+      });
+    }
+  }
+}
+
+function renderPracticeAndVideoAb(prData) {
+  const cfg = prData.config || {};
+  const b = prData.budget || {};
+  const ab = prData.videoAb || {};
+  if ($('practiceEnabledToggle')) $('practiceEnabledToggle').checked = Boolean(cfg.enabled);
+  if ($('prSpentToday')) $('prSpentToday').textContent = `$${Number(b.spentUsd || 0).toFixed(4)} / $${Number(b.dailyUsdLimit || 0.1).toFixed(2)}`;
+  if ($('prCountsToday')) $('prCountsToday').textContent = `${b.casesRun || 0}/${b.dailyCasesLimit || 10} · ${b.callsMade || 0}/${b.dailyCallsLimit || 12}`;
+  if ($('prModelName')) $('prModelName').textContent = cfg.model || 'gemini-flash-lite-latest';
+  if ($('practiceLastRunNote')) {
+    const last = Array.isArray(prData.runs) && prData.runs[0] ? prData.runs[0] : null;
+    $('practiceLastRunNote').textContent = last
+      ? `Última práctica: ${last.casesRun} caso(s), ${last.suggestionsCreated} sugerencia(s) pendientes · modelo ${last.model} (0 envíos WhatsApp).`
+      : (cfg.enabled ? 'Práctica económica habilitada y respetando topes diarios.' : 'Práctica pausada por defecto hasta que decidas activarla.');
+  }
+  if ($('videoAbEnabledToggle')) $('videoAbEnabledToggle').checked = Boolean(ab.enabled);
+  if ($('abArmAStats')) $('abArmAStats').textContent = `${ab.armA?.paid || 0} de ${ab.armA?.assigned || 0} pagados`;
+  if ($('abArmBStats')) $('abArmBStats').textContent = `${ab.armB?.paid || 0} de ${ab.armB?.assigned || 0} pagados`;
+}
+
+async function fetchControlAuditAndDbStatus() {
+  try {
+    const [dbRes, audRes, stRes] = await Promise.all([
+      fetch('/api/db/status').then((r) => r.json()).catch(() => null),
+      fetch('/api/control/audit?limit=30').then((r) => r.json()).catch(() => null),
+      fetch('/api/status').then((r) => r.json()).catch(() => null)
+    ]);
+
+    if ($('cfgNeonDbStatus') && dbRes?.db) {
+      $('cfgNeonDbStatus').textContent = dbRes.db.connected
+        ? `Conectado (${(dbRes.db.migrationsApplied || []).length} migr.)`
+        : (dbRes.db.configured ? 'Error conexión (respaldo local)' : 'Local JSON (sin DATABASE_URL)');
+    }
+    if ($('cfgLastActualModel') && stRes?.lastActualAiUsage) {
+      const u = stRes.lastActualAiUsage;
+      $('cfgLastActualModel').textContent = u.modelUsed
+        ? `${u.providerUsed || 'ai'}/${u.modelUsed}${u.failoverUsed ? ' (respaldo)' : ''}`
+        : 'Sin ejecuciones en esta sesión';
+    }
+    const list = $('controlAuditList');
+    if (list && audRes?.ok) {
+      const items = audRes.items || [];
+      list.innerHTML = items.length
+        ? items
+            .map(
+              (a) => `
+              <div class="log-row info" style="font-size:12px;">
+                <span class="log-time">${formatTime(a.at)}</span>
+                <span><strong>${escapeHtml(a.scope)}</strong> (${escapeHtml(a.actor)}): ${escapeHtml(a.previousValue)} → <strong>${escapeHtml(a.newValue)}</strong> · ${escapeHtml(a.reason || '')}</span>
+              </div>
+            `
+            )
+            .join('')
+        : '<div class="empty-note">Sin cambios de control registrados aún.</div>';
+    }
+  } catch (err) {
+    console.error('Error cargando auditoría/DB:', err);
+  }
+}
+
+if ($('btnSearchKnowledge')) {
+  $('btnSearchKnowledge').addEventListener('click', async () => {
+    const query = $('knSearchInput')?.value.trim() || '';
+    const box = $('knSearchResults');
+    if (!query || !box) return;
+    box.innerHTML = '<div class="empty-note">Buscando en las 863 páginas verificadas...</div>';
+    const res = await fetch('/api/knowledge/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ query, mapasEligible: true, limit: 5 })
+    });
+    const d = await res.json();
+    if (!d.ok || !d.hits?.length) {
+      box.innerHTML = '<div class="empty-note">Sin coincidencias exactas para esa búsqueda.</div>';
+      return;
+    }
+    box.innerHTML = d.hits
+      .map(
+        (h) => `
+        <div class="source-card">
+          <div class="source-card-top">
+            <strong>${escapeHtml(h.sku)} · pág. ${h.pageNumber} ${h.title ? `— ${escapeHtml(h.title)}` : ''}</strong>
+            <span class="tag-pill">${escapeHtml(h.source === 'neon_fts' ? 'Neon FTS' : 'Índice local')}</span>
+          </div>
+          <div class="panel-sub" style="margin-top:4px;">${escapeHtml(h.excerpt || '')}</div>
+        </div>
+      `
+      )
+      .join('');
+  });
+}
+
+if ($('btnSyncKnowledgeNeon')) {
+  $('btnSyncKnowledgeNeon').addEventListener('click', async () => {
+    const res = await fetch('/api/knowledge/sync-neon', { method: 'POST' });
+    const d = await res.json();
+    if (d.synced) showToast(`Sincronizado en Neon: ${d.pagesUpserted} páginas.`);
+    else showToast('DATABASE_URL no configurado: funcionando en modo local JSON.', 'warn');
+    fetchKnowledgeAndPractice();
+  });
+}
+
+if ($('btnRefreshLearning')) $('btnRefreshLearning').addEventListener('click', fetchKnowledgeAndPractice);
+if ($('btnRefreshControlAudit')) $('btnRefreshControlAudit').addEventListener('click', fetchControlAuditAndDbStatus);
+
+if ($('practiceEnabledToggle')) {
+  $('practiceEnabledToggle').addEventListener('change', async (e) => {
+    const res = await fetch('/api/practice/config', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: e.target.checked })
+    });
+    const d = await res.json();
+    if (d.ok) {
+      showToast(e.target.checked ? 'Práctica económica 24/7 activada (tope $0.10/día).' : 'Práctica económica pausada.');
+      fetchKnowledgeAndPractice();
+    }
+  });
+}
+
+if ($('btnRunPracticeNow')) {
+  $('btnRunPracticeNow').addEventListener('click', async () => {
+    const btn = $('btnRunPracticeNow');
+    btn.disabled = true;
+    btn.textContent = 'Practicando en simulación...';
+    try {
+      const res = await fetch('/api/practice/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ maxCases: 2, forceRunNow: true })
+      });
+      const d = await res.json();
+      if (!d.ok) throw new Error(d.error || 'No se pudo ejecutar práctica');
+      showToast(d.ran ? `Práctica completada: ${d.casesRun} caso(s), ${d.suggestionsCreated} sugerencia(s) pendientes.` : `Práctica omitida (${d.reason}).`);
+      fetchKnowledgeAndPractice();
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Ejecutar sesión de práctica (2 casos)';
+    }
+  });
+}
+
+if ($('videoAbEnabledToggle')) {
+  $('videoAbEnabledToggle').addEventListener('change', async (e) => {
+    const res = await fetch('/api/experiments/video', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: e.target.checked })
+    });
+    const d = await res.json();
+    if (d.ok) {
+      showToast(e.target.checked ? 'Experimento A/B Video 20s activado.' : 'Experimento A/B Video 20s desactivado.');
+      fetchKnowledgeAndPractice();
+    }
+  });
+}
+
+socket.on('ai:usage', (usage) => {
+  if ($('cfgLastActualModel') && usage?.modelUsed) {
+    $('cfgLastActualModel').textContent = `${usage.providerUsed || 'ai'}/${usage.modelUsed}${usage.failoverUsed ? ' (respaldo)' : ''}`;
+  }
+});
+
 // Bootstrap
 fetchConfig();
 fetchSalesDashboard();
+fetchKnowledgeAndPractice();
+fetchControlAuditAndDbStatus();
 renderSandbox();

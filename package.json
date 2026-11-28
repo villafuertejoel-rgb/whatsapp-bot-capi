@@ -17,9 +17,13 @@
     "@whiskeysockets/baileys": "^7.0.0-rc14",
     "express": "^4.21.2",
     "openai": "^4.85.0",
+    "pg": "^8.23.1",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4",
     "sharp": "^0.35.5",
     "socket.io": "^4.8.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1"
   }
 }

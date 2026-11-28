@@ -309,9 +309,13 @@
                       <div class="thread-name-line">
                         <strong id="activeChatName">Contacto</strong>
                         <span class="stage-pill new" id="activeChatStageBadge">Nuevo</span>
-                        <span class="score-pill hidden" id="activeChatScoreBadge">0%</span>
+                        <span class="score-pill hidden" id="activeChatScoreBadge">Sin evaluar</span>
+                        <span class="tag-pill hidden" id="activeChatPauseBadge"></span>
                       </div>
-                      <span class="thread-subtext" id="activeChatSub">—</span>
+                      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                        <span class="thread-subtext" id="activeChatSub">—</span>
+                        <button type="button" class="link-btn hidden" id="btnRevealChatPhone" style="font-size:11px;">Ver número</button>
+                      </div>
                     </div>
                   </div>
 
@@ -465,6 +469,11 @@
 
                 <div class="inspector-summary hidden" id="crmAiSummaryBox"></div>
 
+                <div class="prop-field hidden" id="crmOrdersBox">
+                  <label>Compras verificadas de este contacto</label>
+                  <div id="crmOrdersList" style="display:flex;flex-direction:column;gap:6px;"></div>
+                </div>
+
                 <div class="inspector-actions">
                   <button type="button" class="btn btn-delivery btn-full hidden" id="btnConfirmDelivery">✅ Confirmar pago y entregar material</button>
                   <button type="button" class="btn btn-primary btn-full" id="saveCrmBtn">Guardar ficha</button>
@@ -499,6 +508,7 @@
               <div class="subtabs" id="salesSubtabs">
                 <button class="subtab active" data-subtab="sales-overview">Resumen</button>
                 <button class="subtab" data-subtab="sales-orders">Ventas</button>
+                <button class="subtab" data-subtab="sales-customers">Clientes y compras</button>
                 <button class="subtab" data-subtab="sales-reconcile">Conciliación OCR</button>
                 <button class="subtab" data-subtab="sales-products">Productos y Entregas</button>
               </div>
@@ -586,6 +596,33 @@
               </div>
             </div>
 
+            <!-- Subtab: Clientes y compras (vista consolidada por compradora) -->
+            <div class="subtab-panel" id="subtab-sales-customers">
+              <div class="panel-card">
+                <div class="panel-head compact" style="margin-bottom:12px;">
+                  <div>
+                    <h3>Compradoras verificadas y resumen neto</h3>
+                    <p class="panel-sub">Separa compradoras únicas de pedidos pagados (ej. 1 compradora con Libro S/10 + Mapas S/6 = 2 pedidos, S/16.00 neto).</p>
+                  </div>
+                </div>
+                <div class="sales-table-wrap">
+                  <table class="sales-table">
+                    <thead>
+                      <tr>
+                        <th>Compradora</th>
+                        <th>Pedidos pagados</th>
+                        <th>Entregados</th>
+                        <th>Productos</th>
+                        <th>Total neto</th>
+                        <th>Último pago</th>
+                      </tr>
+                    </thead>
+                    <tbody id="salesCustomersTbody"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
             <!-- Subtab: Conciliación OCR -->
             <div class="subtab-panel" id="subtab-sales-reconcile">
               <div class="panel-card">
@@ -613,9 +650,15 @@
                   <div class="panel-card">
                     <h3>Configuración privada del operador (invisible para la IA)</h3>
                     <p class="panel-sub">Estos enlaces y cuentas bancarias nunca se envían al modelo Gemini.</p>
-                    <div class="field" style="margin-top:10px;">
-                      <label for="privYapeNum">Número oficial de Yape (YAPE_NUMERO)</label>
-                      <input type="text" id="privYapeNum" placeholder="934 468 688" />
+                    <div class="form-grid-2" style="margin-top:10px;">
+                      <div class="field">
+                        <label for="privYapeNum">Número oficial de Yape (YAPE_NUMERO)</label>
+                        <input type="text" id="privYapeNum" placeholder="934 468 688" />
+                      </div>
+                      <div class="field">
+                        <label for="privYapeHolder">Titular autorizado Yape (solo si preguntan)</label>
+                        <input type="text" id="privYapeHolder" placeholder="Se lee de YAPE_TITULAR_AUTORIZADO o aquí" />
+                      </div>
                     </div>
                     <div class="field">
                       <label for="privLibroLink">Enlace privado de entrega — Libro + 200 tarjetas (ACCESO_LIBRO)</label>
@@ -1079,6 +1122,82 @@
                   </div>
                 </div>
               </div>
+
+              <!-- Memoria del Producto (863 págs), Práctica Económica 24/7 y Experimento Video A/B -->
+              <div class="two-col-layout" style="margin-top:16px;">
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Memoria del Producto (863 páginas) y Neon Postgres</h3>
+                        <p class="panel-sub" id="knStatusSubtitle">Cargando índice verificado de páginas...</p>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btnSyncKnowledgeNeon">Sincronizar Neon</button>
+                    </div>
+                    <div class="input-action-row" style="margin-top:10px;">
+                      <input type="text" id="knSearchInput" placeholder="Buscar en las 863 páginas (ej. pedir comida, 12 tiempos, artículos)..." />
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnSearchKnowledge">Buscar</button>
+                    </div>
+                    <div id="knSearchResults" class="editor-stack" style="margin-top:10px;"></div>
+                  </div>
+
+                  <div class="panel-card">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Memoria de aprendizaje y preguntas sin respuesta</h3>
+                        <p class="panel-sub">Nada se publica en producción sin aprobación explícita del operador.</p>
+                      </div>
+                      <button type="button" class="btn btn-ghost btn-xs" id="btnRefreshLearning">Actualizar</button>
+                    </div>
+                    <div id="learningCasesList" class="editor-stack" style="margin-top:10px;"></div>
+                    <div class="prop-divider" style="margin:12px 0;"></div>
+                    <div class="insight-eyebrow" style="margin-bottom:6px;">Preguntas sin respuesta verificada (por riesgo y frecuencia)</div>
+                    <div id="unresolvedQuestionsList" class="editor-stack"></div>
+                  </div>
+                </div>
+
+                <div class="stack-col">
+                  <div class="panel-card">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Práctica económica 24/7 (Gemini · Aislada)</h3>
+                        <p class="panel-sub">Tope diario estricto: USD 0.10/día · máx. 10 casos · 12 llamadas · 0 envíos WhatsApp.</p>
+                      </div>
+                      <label class="toggle-control small" title="Activar o pausar práctica económica 24/7">
+                        <input type="checkbox" id="practiceEnabledToggle" />
+                        <span class="toggle-track"></span>
+                      </label>
+                    </div>
+                    <div class="kv-strip" style="margin-top:10px;">
+                      <div><span>Consumo hoy (Lima)</span><strong id="prSpentToday">$0.0000 / $0.10</strong></div>
+                      <div><span>Casos / Llamadas</span><strong id="prCountsToday">0/10 · 0/12</strong></div>
+                      <div><span>Modelo práctica</span><strong id="prModelName">gemini-flash-lite-latest</strong></div>
+                    </div>
+                    <div class="btn-row" style="margin-top:12px;">
+                      <button type="button" class="btn btn-primary btn-sm" id="btnRunPracticeNow">Ejecutar sesión de práctica (2 casos)</button>
+                    </div>
+                    <div id="practiceLastRunNote" class="panel-sub" style="margin-top:8px;">Práctica pausada por defecto hasta que decidas activarla.</div>
+                  </div>
+
+                  <div class="panel-card">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Experimento A/B: 5 Imágenes vs Video Demo 20s</h3>
+                        <p class="panel-sub">Desactivado por defecto en producción. Nunca duplica video a leads que vienen del mismo video.</p>
+                      </div>
+                      <label class="toggle-control small" title="Activar experimento A/B de video 20s">
+                        <input type="checkbox" id="videoAbEnabledToggle" />
+                        <span class="toggle-track"></span>
+                      </label>
+                    </div>
+                    <div class="kv-strip" style="margin-top:10px;">
+                      <div><span>Rama A (5 páginas)</span><strong id="abArmAStats">0 de 0</strong></div>
+                      <div><span>Rama B (Video 20s)</span><strong id="abArmBStats">0 de 0</strong></div>
+                      <div><span>Video activo</span><strong>Profesor_Capi_Demo_WhatsApp_20s.mp4</strong></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <!-- Subtab 5.3: Sendy Pro / ManyChat Keyword Automation & Interactive Menus -->
@@ -1142,10 +1261,11 @@
                   </div>
 
                   <div class="sim-scenarios">
-                    <button type="button" class="scenario-pill" data-sandbox-prompt="Hola, quiero información sobre los Apuntes de Inglés del Profesor Capi.">Anuncio Meta (CAPI_VENTAS)</button>
-                    <button type="button" class="scenario-pill" data-sandbox-prompt="MUESTRA">Ver muestras (3 fotos)</button>
+                    <button type="button" class="scenario-pill" data-sandbox-prompt="Hola, quiero información sobre los Apuntes de Inglés del Profesor Capi.">Anuncio Meta (5 páginas)</button>
+                    <button type="button" class="scenario-pill" data-sandbox-prompt="¿Sirve para pedir comida cuando viaje?">Pregunta puntual (pág. 296)</button>
+                    <button type="button" class="scenario-pill" data-sandbox-prompt="Muestre unas tarjetitas del bono">Ver tarjetas bono</button>
+                    <button type="button" class="scenario-pill" data-sandbox-prompt="Manda el video">Video demo 20s</button>
                     <button type="button" class="scenario-pill" data-sandbox-prompt="¿Cuánto cuestan los Mapas Mentales?">Probar bloqueo Mapas</button>
-                    <button type="button" class="scenario-pill" data-sandbox-prompt="¿Puedo pagar por transferencia o CCI?">Transferencia respaldo</button>
                   </div>
                   <div style="padding: 6px 14px 0; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; color:var(--ink-secondary);">
                     <label class="prop-checkbox" style="margin:0;">
@@ -1360,6 +1480,22 @@
                     </div>
 
                     <div class="inline-alert hidden" id="testModelFeedback"></div>
+
+                    <div class="kv-strip" style="margin-top:12px;">
+                      <div><span>Último modelo ejecutado</span><strong id="cfgLastActualModel">Sin ejecuciones aún</strong></div>
+                      <div><span>Base de datos Neon</span><strong id="cfgNeonDbStatus">Verificando...</strong></div>
+                    </div>
+                  </div>
+
+                  <div class="panel-card">
+                    <div class="panel-head compact">
+                      <div>
+                        <h3>Auditoría de cambios de control</h3>
+                        <p class="panel-sub">Quién cambió el estado global o de un chat, cuándo y por qué.</p>
+                      </div>
+                      <button type="button" class="btn btn-ghost btn-xs" id="btnRefreshControlAudit">Actualizar</button>
+                    </div>
+                    <div id="controlAuditList" class="editor-stack" style="margin-top:10px;max-height:220px;overflow-y:auto;"></div>
                   </div>
                 </div>
 

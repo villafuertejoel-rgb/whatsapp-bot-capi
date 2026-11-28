@@ -12,6 +12,8 @@ import {
   deleteChat,
   appendMessage,
   updateChatCrm,
+  setChatAiPaused,
+  isExplicitCustomerInquiry,
   flushChatsSync
 } from '../src/storage.js';
 import {
@@ -25,6 +27,11 @@ import {
   MAPAS_SAMPLE_MEDIA_FILE,
   YAPE_QR_MEDIA_FILE,
   YAPE_QR_MEDIA_ID,
+  VIDEO_DEMO_MEDIA_FILE,
+  LIBRO_5_SAMPLE_FILES,
+  TARJETAS_SAMPLE_FILES,
+  MAPAS_INITIAL_SAMPLE_FILES,
+  MAPAS_EXTRA_SAMPLE_FILES,
   MAPAS_PROMO_VALIDITY_MS,
   MAPAS_OFFER_DELAY_MIN_MS,
   MAPAS_OFFER_DELAY_MAX_MS,
@@ -149,14 +156,12 @@ try {
   const expectedMedia = [
     WELCOME_CONTENT_MEDIA_FILE,
     SALES_PRICE_MEDIA_FILE,
-    'Aula_Prime_QR_Yape.png',
-    'Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg',
-    'Muestra_Capi_p028_Pronombres.jpg',
-    'Muestra_Capi_p041_Sustantivos_Contables.jpg',
-    'Muestra_Capi_p048_Articulos.jpg',
-    'Muestra_Capi_p059_Adjetivos.jpg',
+    YAPE_QR_MEDIA_FILE,
+    ...LIBRO_5_SAMPLE_FILES,
+    ...TARJETAS_SAMPLE_FILES,
     MAPAS_PROMO_MEDIA_FILE,
-    MAPAS_SAMPLE_MEDIA_FILE
+    ...MAPAS_INITIAL_SAMPLE_FILES,
+    ...MAPAS_EXTRA_SAMPLE_FILES
   ];
   let maxMediaKb = 0;
   for (const fname of expectedMedia) {
@@ -166,12 +171,18 @@ try {
     if (kb > maxMediaKb) maxMediaKb = kb;
     assert.ok(kb <= 160, `Imagen ${fname} demasiado pesada (${kb} KB > 160 KB)`);
   }
-  assert.equal(resolveMediaByIdOrFile('Profesor_Capi_Que_Incluye.png')?.file, WELCOME_CONTENT_MEDIA_FILE, 'Alias .png antiguo debe resolver al .jpg comprimido');
-  assert.equal(resolveMediaByIdOrFile('Profesor_Capi_Ventas_WhatsApp.png')?.file, SALES_PRICE_MEDIA_FILE, 'Alias .png antiguo de ventas debe resolver al .jpg comprimido');
+  const demoVid = resolveMediaByIdOrFile(VIDEO_DEMO_MEDIA_FILE);
+  assert.ok(demoVid?.absPath, 'Falta video demo verificado de 20s');
+  assert.equal(resolveMediaByIdOrFile('Profesor_Capi_Que_Incluye.png')?.file, WELCOME_CONTENT_MEDIA_FILE, 'Alias .png antiguo debe resolver al .jpg verificado');
+  assert.equal(resolveMediaByIdOrFile('Profesor_Capi_Ventas_WhatsApp.png')?.file, SALES_PRICE_MEDIA_FILE, 'Alias .png antiguo de ventas debe resolver al .jpg verificado');
   assert.equal(resolveMediaByIdOrFile('CAPI_CONTENIDO')?.file, WELCOME_CONTENT_MEDIA_FILE);
   assert.equal(resolveMediaByIdOrFile('CAPI_VENTAS')?.file, SALES_PRICE_MEDIA_FILE);
   assert.equal(resolveMediaByIdOrFile('Aula_Prime_QR_Yape')?.file, YAPE_QR_MEDIA_FILE);
   assert.equal(resolveMediaByIdOrFile('CAPI_MAPAS_OFERTA')?.file, MAPAS_PROMO_MEDIA_FILE);
+  assert.equal(resolveMediaByIdOrFile('video_capi_original'), null, 'video_capi_original (34s) debe estar bloqueado');
+  assert.equal(resolveMediaByIdOrFile('ref_arturo_vera'), null, 'ref_arturo_vera debe estar bloqueado');
+  assert.equal(resolveMediaByIdOrFile('ref_majo'), null, 'ref_majo debe estar bloqueado');
+  assert.equal(resolveMediaByIdOrFile('ref_patitas'), null, 'ref_patitas debe estar bloqueado');
   pass('0. Privacidad, modelo IA, reglas ai_guide y compresión multimedia', `activo=${aiSettings.model} (${aiSettings.provider}), maxImg=${maxMediaKb}KB (<160KB), 0 secretos`);
 
   // 1. 8–10s Human Pacing, Global Send Queue Serialization, and Warm-up Limits
@@ -391,7 +402,7 @@ try {
     assert.equal(offerJob.mapasSent, 1);
     assert.equal(sent[0].hasImage, true);
     assert.ok(sent[0].imageBytes <= 160 * 1024, 'Imagen promo Mapas debe ser liviana (<160 KB)');
-    assert.ok(sent[0].caption.includes('🎉 ¡Por tu compra del libro tienes acceso a una promoción del Profesor Capi!'));
+    assert.ok(sent[0].caption.includes('Mapas Mentales de Inglés Visual') && sent[0].caption.includes('S/6'));
 
     sent.length = 0;
     wa.processBufferedCustomerTurn(jid, jid, 'Pásame los datos para comprar', 'Compradora Completa');
@@ -493,6 +504,64 @@ try {
     });
     assert.equal(groqConn.ok, true);
     pass('7. Verificador en vivo Groq (openai/gpt-oss-120b)', `${groqDiscovery.verifiedCount} operativos · ${groqConn.latencyMs}ms`);
+  }
+
+  // 8. TEST DE REACTIVACIÓN AUTOMÁTICA Y NO-BLOQUEO ANTE "INF" / PREGUNTAS DE PRODUCTO
+  {
+    // 8A: isExplicitCustomerInquiry returns true for product questions and false for pure links/bank OTPs
+    assert.equal(isExplicitCustomerInquiry('INF DEL PRODUCTO'), true);
+    assert.equal(isExplicitCustomerInquiry('QUIERO INF'), true);
+    assert.equal(isExplicitCustomerInquiry('inf'), true);
+    assert.equal(isExplicitCustomerInquiry('HOLA INF'), true);
+    assert.equal(isExplicitCustomerInquiry('cuanto cuesta el libro del profesor capi'), true);
+    assert.equal(isExplicitCustomerInquiry('https://forms.gle/o6zCKVuebk4gpipK8'), false);
+    assert.equal(isExplicitCustomerInquiry('Tu codigo de seguridad es 492019'), false);
+
+    // 8B: detectAutomatedOrServiceSender must NEVER classify as bot if message asks for info, even with business header
+    const businessLeadCheck = detectAutomatedOrServiceSender({
+      senderName: 'Teacher Joel Villafuerte',
+      chatName: 'GIPTE - Formación Continua',
+      text: 'GIPTE - Formación Continua\nINF DEL PRODUCTO'
+    });
+    assert.equal(businessLeadCheck.isBot, false, 'No debe silenciar a un remitente con nombre docente/empresa que pide INF');
+
+    // 8C: Auto-reactivation: a chat previously paused as "Bot externo" + stage lost unpauses when sending "INF DEL PRODUCTO"
+    const { wa, sent } = createMockWhatsApp();
+    const testJid = '51900000088@s.whatsapp.net';
+    const pausedChat = getOrCreateChat(testJid, { name: 'Teacher Joel Villafuerte' });
+    updateChatCrm(testJid, {
+      stage: 'lost',
+      intentLabel: 'No comercial',
+      tags: ['Bot externo', 'no_comercial', 'archivar']
+    });
+    setChatAiPaused(testJid, true, { actor: 'escudo_antibot', reason: 'Escudo Anti-Bot', isManualOperator: false });
+    assert.equal(pausedChat.aiPaused, true);
+
+    // Simulated incoming message with "INF DEL PRODUCTO" arrives
+    await wa.handleIncomingUpsert(
+      {
+        key: { remoteJid: testJid, fromMe: false, id: `test_msg_${Date.now()}` },
+        messageTimestamp: Math.floor(Date.now() / 1000),
+        pushName: 'Teacher Joel Villafuerte',
+        message: {
+          conversation: 'GIPTE - Formación Continua\nINF DEL PRODUCTO'
+        }
+      },
+      'notify'
+    );
+
+    const reactivatedChat = getOrCreateChat(testJid);
+    assert.equal(reactivatedChat.aiPaused, false, 'El chat debe despausarse automáticamente ante consulta de INF');
+    assert.ok(
+      !reactivatedChat.crm?.tags?.includes('Bot externo'),
+      'La etiqueta "Bot externo" debe removerse automáticamente'
+    );
+    assert.equal(reactivatedChat.crm?.stage, 'interested', 'La etapa debe pasar a interested');
+
+    pass(
+      '8. Reactivación automática y protección ante consultas de información',
+      'INF/precio nunca bloqueados como bot externo · despausado automático OK'
+    );
   }
 
   console.log(`\n🎉 TODAS LAS PRUEBAS PASARON (${results.length}/${results.length})`);

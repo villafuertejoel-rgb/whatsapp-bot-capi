@@ -13,6 +13,7 @@ import QRCode from 'qrcode';
 import {
   AUTH_DIR,
   DEFAULT_ANTIBAN,
+  BLOCKED_PUBLIC_MEDIA_KEYS,
   loadConfig,
   loadChats,
   appendMessage,
@@ -22,11 +23,14 @@ import {
   updateChatCrm,
   formatPhoneFromJid,
   evaluateSchedule,
+  evaluateAgentControlDecision,
   isChatExcludedFromBot,
+  isExplicitCustomerInquiry,
   evaluateKeywordRules,
   resolveMediaFilePath,
   resolveMediaByIdOrFile,
   resolvePrivateLinks,
+  resolveAuthorizedPaymentDetails,
   listMediaFiles
 } from './storage.js';
 import { generateAIReply, analyzeReceiptImageWithGemini, resolveAiSettings } from './ai.js';
@@ -41,7 +45,14 @@ import {
   MAPAS_SAMPLE_MEDIA_ID,
   YAPE_QR_MEDIA_FILE,
   YAPE_QR_MEDIA_ID,
+  VIDEO_DEMO_MEDIA_FILE,
+  VIDEO_DEMO_MEDIA_ID,
+  LIBRO_5_SAMPLE_FILES,
+  TARJETAS_SAMPLE_FILES,
+  MAPAS_INITIAL_SAMPLE_FILES,
+  MAPAS_EXTRA_SAMPLE_FILES,
   PRIVATE_MEDIA_IDS,
+  BLOCKED_INTERNAL_MEDIA_IDS,
   FIXED_BOOK_PAYMENT_MESSAGES,
   FIXED_RECEIPT_MESSAGES,
   FIXED_MAPAS_MESSAGES,
@@ -60,15 +71,40 @@ import {
   markOrderReceiptFollowUpSent,
   getDueScheduledOrders,
   markOrderAccessIssue,
-  getOrdersByJid
+  getOrdersByJid,
+  getOrderById
 } from './orders.js';
+import { recordUnresolvedQuestion } from './knowledge.js';
+import { assignVideoAbVariant } from './practice.js';
+import { syncContactAndThreadToNeon } from './db.js';
 
 function getImageMimeType(filePath = '') {
   const ext = path.extname(String(filePath)).toLowerCase();
+  if (ext === '.mp4') return 'video/mp4';
   if (ext === '.png') return 'image/png';
   if (ext === '.webp') return 'image/webp';
   if (ext === '.gif') return 'image/gif';
   return 'image/jpeg';
+}
+
+function isVideoMediaPath(filePath = '') {
+  return path.extname(String(filePath)).toLowerCase() === '.mp4';
+}
+
+function isBlockedPublicMedia(idOrFile = '') {
+  const raw = String(idOrFile || '').trim();
+  if (!raw) return false;
+  const base = path.basename(raw);
+  const noExt = base.replace(/\.[^.]+$/, '');
+  const lower = noExt.toLowerCase();
+  const upper = noExt.toUpperCase();
+  return (
+    BLOCKED_PUBLIC_MEDIA_KEYS.has(lower) ||
+    BLOCKED_PUBLIC_MEDIA_KEYS.has(base.toLowerCase()) ||
+    BLOCKED_INTERNAL_MEDIA_IDS.has(upper) ||
+    BLOCKED_INTERNAL_MEDIA_IDS.has(lower) ||
+    /arturo_vera|majo_consejos|patitas_anuncio|sin_reconciliar|referencias_externas/i.test(raw)
+  );
 }
 
 function normalizeSimpleText(rawText = '') {
@@ -129,9 +165,183 @@ function detectCustomerGoal(normText = '') {
   return '';
 }
 
-function detectFollowUpOptOut(normText = '') {
+export function detectSpecificTopicSample(normText = '') {
+  if (!normText) return null;
+  if (/\b(pedir comida|comida|restaurante|menu|mesero|ordenar comida|pag 296|pagina 296)\b/.test(normText)) {
+    return {
+      ref: 'CAPI_LIBRO:p296',
+      mediaId: 'libro_p296',
+      mediaFile: '05_Capi_p296_Frases_para_pedir_comida.jpg',
+      topicLabel: 'pedir comida en viajes y restaurantes',
+      replyText:
+        '¡Sí, claro! 😊 Justo en la *pág. 296* trae frases prácticas listas para pedir comida en restaurante y moverte en viajes (como pedir la carta, ordenar tu plato o pedir la cuenta). Te paso esa página real para que veas qué fácil se entiende.\n\n¿Te gustaría ver las demás páginas o tienes otra duda sobre el libro?'
+    };
+  }
+  if (/\b(12 tiempos|tiempos verbales|pasado presente futuro|pag 122|pagina 122)\b/.test(normText)) {
+    return {
+      ref: 'CAPI_LIBRO:p122',
+      mediaId: 'libro_p122',
+      mediaFile: '04_Capi_p122_Tabla_12_tiempos_verbales.jpg',
+      topicLabel: 'tabla de los 12 tiempos verbales',
+      replyText:
+        'Sí 😊 En la *pág. 122* tienes la tabla comparativa de los *12 tiempos verbales* explicada en español con ejemplos claros para armar oraciones sin enredarte. Te comparto esa página para que la veas.\n\n¿Te gustaría ver más páginas o prefieres que te pase el QR de Yape?'
+    };
+  }
+  if (/\b(articulos|a an the|pag 48|pagina 48)\b/.test(normText)) {
+    return {
+      ref: 'CAPI_LIBRO:p048',
+      mediaId: 'libro_p048',
+      mediaFile: '02_Capi_p048_Articulos_ilustrados.jpg',
+      topicLabel: 'artículos a, an y the',
+      replyText:
+        'Claro 😊 Mira cómo se explican los artículos *a, an y the* en la *pág. 48* con dibujos y ejemplos cortos para no confundirlos.\n\n¿Te gustaría ver más páginas o tienes alguna duda sobre el material?'
+    };
+  }
+  if (/\b(adjetivos|adjectives|pag 59|pagina 59)\b/.test(normText)) {
+    return {
+      ref: 'CAPI_LIBRO:p059',
+      mediaId: 'libro_p059',
+      mediaFile: '03_Capi_p059_Adjetivos_ilustrados.jpg',
+      topicLabel: 'adjetivos ilustrados',
+      replyText:
+        'Mira qué claro viene 😊 Aquí tienes la *pág. 59* con los adjetivos ilustrados y ejemplos del día a día.\n\n¿Quieres ver otras páginas o te paso el QR de Yape (*S/10*)?'
+    };
+  }
+  return null;
+}
+
+export function detectSupportOrAccessHelp(normText = '') {
+  if (!normText) return { isSupport: false, isIdentityConfusion: false };
+  const isIdentityConfusion =
+    /\b(son ustedes dos personas|dos personas que envian|son dos personas|me escribieron dos|dos personas distintas)\b/.test(
+      normText
+    );
+  const isSupport =
+    normText === 'acceso' ||
+    /\b(me pide permiso|no puedo abrir|no se abrir|no se manejar estos equipos|no se manejar|debe explicarme|como lo abro|como abro el archivo|como abro el libro|donde esta el archivo|donde esta el libro|no encuentro el archivo|no descarga|no me abre|ayuda para abrir)\b/.test(
+      normText
+    );
+  return { isSupport, isIdentityConfusion };
+}
+
+export function detectPostponementWithoutTime(normText = '') {
   if (!normText) return false;
-  return /\b(no me escriban|no me escribas|deja de escribir|dejen de escribir|no quiero recibir mensajes|no enviar mensajes|no molestes|no molestar|ya no me interesa|no me interesa|no deseo nada|basta de mensajes|no volver a escribir|no escribas mas|numero equivocado|equivocado|no pedi esto|es spam|stop|cancelar mensajes|bloqueado)\b/.test(
+  if (/\b(escribeme|escribe|hablame|avisame|contactame)\b/.test(normText)) return false;
+  if (/\ba\s+las?\s+\d{1,2}\b|\ben\s+\d{1,2}\s*(hora|min)/.test(normText)) return false;
+  return /^(manana|msnana|mnana|maniana|maana|luego|despues|mas tarde|otro dia|pasado manana|lo veo manana|manana lo veo|manana te aviso|luego te aviso|despues te escribo|mas adelante)$/.test(
+    normText
+  ) || /\b(msnana|mnana|maniana)\b/.test(normText);
+}
+
+export function detectPriceQuery(normText = '') {
+  if (!normText) return false;
+  return /\b(costo|csto|precio|cuanto cuesta|cuanto esta|kuanto sta|cuanto vale|cuanto es|cuanto sale|cual es el precio|valor del libro)\b/.test(
+    normText
+  );
+}
+
+export function detectBuyIntent(normText = '') {
+  if (!normText) return false;
+  return /\b(ya quiero comprar|quiero comprar|lo compro|lo quiero comprar|pase su yape|pasame el qr|dame el qr|enviame el qr|mandame el qr|quiero pagar|como pago|como lo compro|datos de pago|datos de yape|de cuanto es el yape|pasame tu yape|pasa el yape|quiero el qr)\b/.test(
+    normText
+  );
+}
+
+export function detectTarjetasSampleRequest(normText = '') {
+  if (!normText) return false;
+  return (
+    /\b(tarjet\w*|bono|no lo traduzcas)\b/.test(normText) &&
+    /\b(muestr\w*|ver|como son|ejempl\w*|pagin\w*|foto\w*|imagen\w*|ensen\w*|pas\w*|mand\w*|envi\w*)\b/.test(normText)
+  );
+}
+
+export function detectVideoRequest(normText = '') {
+  if (!normText) return false;
+  return /\b(manda el video|mandame el video|pasame el video|enviame el video|tienes video|ver el video|quiero ver el video|video demo|un video del libro|video del libro)\b/.test(
+    normText
+  );
+}
+
+export function detectThirdPartyAssetRequest(normText = '') {
+  if (!normText) return false;
+  return /\b(video de la competencia|competencia que usas|arturo vera|ref_arturo|majo_consejos|ref_majo|patitas_anuncio|ref_patitas|video de majo|video de arturo|video de patitas)\b/.test(
+    normText
+  );
+}
+
+export function detectUnverifiedClaimsQuestion(normText = '') {
+  if (!normText) return false;
+  return /\b(clases en vivo|certificado c1|nivel c1|certificacion oficial|diploma oficial|profesor en vivo|clases por zoom|audio incluido|incluye audio)\b/.test(
+    normText
+  );
+}
+
+export function detectMapasConfusionQuestion(normText = '') {
+  if (!normText) return false;
+  return (
+    /\b(mapas|mapa mental)\b/.test(normText) &&
+    /\b(incluido|incluidos|estaban incluidos|venian incluidos|venia incluido|en el pago|en los 10|ya pague por)\b/.test(
+      normText
+    )
+  );
+}
+
+export function detectYapeHolderQuestion(normText = '') {
+  if (!normText) return false;
+  return /\b(a nombre de quien|nombre de quien sale|nombre sale|titular del yape|titular de yape|quien es el titular|a nombre de que persona)\b/.test(
+    normText
+  );
+}
+
+export function detectPrintOrPdfQuestion(normText = '') {
+  if (!normText) return false;
+  return /\b(imprmir|imprimir|se puede imprimir|lo puedo imprimir|es fisico|en papel|formato pdf|ver en el celular|abrir en el celular)\b/.test(
+    normText
+  );
+}
+
+export function detectBareGreeting(normText = '') {
+  if (!normText) return false;
+  return /^(hola+|holi+|holaa+|buenas|buenos dias|buenas tardes|buenas noches|hey|ola+|saludos)$/.test(normText);
+}
+
+export function detectClearLibroInfoRequest(normText = '', chatOrigin = '') {
+  if (!normText) return false;
+  if (/\b(apuntes de ingles del profesor capi|profesor capi|que trae el libro|que incluye el libro|que contiene el libro)\b/.test(normText)) {
+    return true;
+  }
+  if (/^(info|inf|info xfa|info porfa|informacion|quiero informacion|quiero info|quiero inf|me das info)$/.test(normText)) {
+    return true;
+  }
+  if (chatOrigin && chatOrigin !== 'directo' && /\b(info|informacion|libro|apuntes|ingles)\b/.test(normText)) {
+    return true;
+  }
+  return false;
+}
+
+export function selectNextMapasSamples(chat = null, asksOtherSamples = false) {
+  const sent = new Set((chat?.crm?.sentMapasSamples || []).map((s) => String(s).toLowerCase()));
+  const initialPairs = [
+    { id: 'mapas_p044', file: MAPAS_INITIAL_SAMPLE_FILES[0] },
+    { id: 'mapas_p038', file: MAPAS_INITIAL_SAMPLE_FILES[1] }
+  ];
+  const extraPairs = [
+    { id: 'mapas_p110', file: MAPAS_EXTRA_SAMPLE_FILES[0] },
+    { id: 'mapas_p150', file: MAPAS_EXTRA_SAMPLE_FILES[1] }
+  ];
+  if (asksOtherSamples || sent.has('mapas_p044') || sent.has('mapas_p038')) {
+    const unseenExtra = extraPairs.filter((p) => !sent.has(p.id));
+    if (unseenExtra.length > 0) return unseenExtra;
+    const unseenInit = initialPairs.filter((p) => !sent.has(p.id));
+    if (unseenInit.length > 0) return unseenInit;
+    return extraPairs;
+  }
+  return initialPairs;
+}
+
+export function detectFollowUpOptOut(normText = '') {
+  if (!normText) return false;
+  return /\b(no me escriban|no me escribas|deja de escribir|dejen de escribir|dejen de escribirme|deja de escribirme|no quiero recibir mensajes|no enviar mensajes|no molestes|no molestar|ya no me interesa|no me interesa|no deseo nada|basta de mensajes|no volver a escribir|no escribas mas|numero equivocado|equivocado|no pedi esto|es spam|stop|cancelar mensajes|bloqueado)\b/.test(
     normText
   );
 }
@@ -561,6 +771,11 @@ export class WhatsAppManager extends EventEmitter {
     const ab = this.getAntiBanConfig(config);
     if (!ab.enabled || !ab.botToBotShield || !chat) return false;
 
+    // Real prospects sending "INF", "INFO", "PRECIO" repeatedly are humans waiting for info, not bot loops!
+    if (incomingText && isExplicitCustomerInquiry(incomingText)) {
+      return false;
+    }
+
     const jid = chat.jid;
     const lastSentAt = this.perChatLastBotSentAt.get(jid) || 0;
     const deltaAfterBot = lastSentAt > 0 ? now - lastSentAt : Infinity;
@@ -603,9 +818,14 @@ export class WhatsAppManager extends EventEmitter {
   silenceExternalBotChat(chat, reason = 'bot_externo') {
     if (!chat) return;
     this.blockedBotsCount++;
-    setChatAiPaused(chat.jid, true);
+    setChatAiPaused(chat.jid, true, {
+      actor: 'escudo_antibot',
+      reason: `Escudo Anti-Bot: ${reason}`,
+      isManualOperator: false
+    });
     updateChatCrm(chat.jid, {
       stage: 'lost',
+      intentStatus: 'no_comercial',
       intentLabel: 'No comercial',
       followUpOptOut: true,
       followUpScheduledAt: 0,
@@ -669,18 +889,36 @@ export class WhatsAppManager extends EventEmitter {
   }
 
   async sendImageWithCaptionRetry({ replyToJid, mediaAbs, mediaId, mediaUrl, caption = '', seqState = null }) {
+    if (isBlockedPublicMedia(mediaId) || isBlockedPublicMedia(mediaAbs)) {
+      this.emit('log', {
+        level: 'warn',
+        text: `🛡️ Bloqueo de seguridad multimedia: se impidió el envío de recurso interno/no autorizado (${mediaId || mediaAbs}).`
+      });
+      return {
+        mediaDelivered: false,
+        primarySent: null,
+        retryImageSent: null,
+        storedMediaUrl: '',
+        storedMediaId: '',
+        retryMediaUrl: '',
+        retryMediaId: '',
+        retried: false
+      };
+    }
+
     const cleanCaption = String(caption || '').trim();
     const imgBuffer = fs.readFileSync(mediaAbs);
+    const isVideo = isVideoMediaPath(mediaAbs);
     const mimetype = getImageMimeType(mediaAbs);
+    const buildPayload = (withCaption = true) =>
+      isVideo
+        ? { video: imgBuffer, mimetype, caption: withCaption && cleanCaption ? cleanCaption : undefined }
+        : { image: imgBuffer, mimetype, caption: withCaption && cleanCaption ? cleanCaption : undefined };
 
-    // Attempt 1: send image + caption together
+    // Attempt 1: send media + caption together
     try {
-      const sent = await this.sock.sendMessage(replyToJid, {
-        image: imgBuffer,
-        mimetype,
-        caption: cleanCaption || undefined
-      });
-      if (!sent) throw new Error('Sin confirmación de envío de imagen');
+      const sent = await this.sock.sendMessage(replyToJid, buildPayload(true));
+      if (!sent) throw new Error('Sin confirmación de envío multimedia');
       return {
         mediaDelivered: true,
         primarySent: sent,
@@ -692,10 +930,10 @@ export class WhatsAppManager extends EventEmitter {
         retried: false
       };
     } catch (err1) {
-      console.error(`Error enviando imagen "${mediaId}" (intento 1):`, err1.message);
+      console.error(`Error enviando recurso "${mediaId}" (intento 1):`, err1.message);
       this.emit('log', {
         level: 'warn',
-        text: `Fallo al enviar imagen "${mediaId}" (${err1.message}). Reintentando envío de imagen sin duplicar el saludo...`
+        text: `Fallo al enviar recurso "${mediaId}" (${err1.message}). Reintentando sin duplicar el texto...`
       });
     }
 
@@ -717,17 +955,13 @@ export class WhatsAppManager extends EventEmitter {
       };
     }
 
-    // Attempt 2: retry image + caption once (greeting was NOT sent yet because Attempt 1 threw)
+    // Attempt 2: retry media + caption once
     try {
-      const sent2 = await this.sock.sendMessage(replyToJid, {
-        image: imgBuffer,
-        mimetype,
-        caption: cleanCaption || undefined
-      });
-      if (!sent2) throw new Error('Sin confirmación de envío de imagen (reintento)');
+      const sent2 = await this.sock.sendMessage(replyToJid, buildPayload(true));
+      if (!sent2) throw new Error('Sin confirmación de envío multimedia (reintento)');
       this.emit('log', {
         level: 'info',
-        text: `Reintento de imagen "${mediaId}" completado correctamente sin duplicar el saludo.`
+        text: `Reintento de recurso "${mediaId}" completado correctamente sin duplicar el saludo.`
       });
       return {
         mediaDelivered: true,
@@ -740,10 +974,10 @@ export class WhatsAppManager extends EventEmitter {
         retried: true
       };
     } catch (err2) {
-      console.error(`Error enviando imagen "${mediaId}" (intento 2):`, err2.message);
+      console.error(`Error enviando recurso "${mediaId}" (intento 2):`, err2.message);
     }
 
-    // Fallback + Attempt 3: deliver text ONCE (so customer is never left hanging), then retry IMAGE ONLY without caption/greeting!
+    // Fallback + Attempt 3: deliver text ONCE, then retry media ONLY without caption
     let textSent = null;
     if (cleanCaption) {
       try {
@@ -771,14 +1005,11 @@ export class WhatsAppManager extends EventEmitter {
     }
 
     try {
-      const imgOnlySent = await this.sock.sendMessage(replyToJid, {
-        image: imgBuffer,
-        mimetype
-      });
-      if (!imgOnlySent) throw new Error('Sin confirmación de reintento solo imagen');
+      const imgOnlySent = await this.sock.sendMessage(replyToJid, buildPayload(false));
+      if (!imgOnlySent) throw new Error('Sin confirmación de reintento solo media');
       this.emit('log', {
         level: 'info',
-        text: `Imagen "${mediaId}" entregada en reintento posterior sin duplicar el saludo.`
+        text: `Recurso "${mediaId}" entregado en reintento posterior sin duplicar el saludo.`
       });
       return {
         mediaDelivered: true,
@@ -791,10 +1022,10 @@ export class WhatsAppManager extends EventEmitter {
         retried: true
       };
     } catch (err3) {
-      console.error(`No se pudo enviar imagen "${mediaId}" tras reintentos:`, err3.message);
+      console.error(`No se pudo enviar recurso "${mediaId}" tras reintentos:`, err3.message);
       this.emit('log', {
         level: 'error',
-        text: `Fallo persistente al enviar imagen "${mediaId}" (${err3.message}). El paso multimedia no se marcó como completado.`
+        text: `Fallo persistente al enviar recurso "${mediaId}" (${err3.message}). El paso multimedia no se marcó como completado.`
       });
       return {
         mediaDelivered: false,
@@ -1264,8 +1495,16 @@ export class WhatsAppManager extends EventEmitter {
     const isGroup = remoteJid.endsWith('@g.us');
     const timestamp = normalizeTimestamp(rawMsg.messageTimestamp);
 
-    if (fromMe && (this.botSentIds.has(msgId) || this.uiSentIds.has(msgId))) {
-      return;
+    // Fix #29/#31: Ignore ALL bot/UI/delivery echoes — including persisted bot message IDs after server restart!
+    if (fromMe) {
+      const persistedChat = getChatByJid(remoteJid) || (altJid ? getChatByJid(altJid) : null);
+      const isPersistedBotEcho = Boolean(
+        msgId &&
+          persistedChat?.messages?.some((m) => m.id === msgId && (m.isAi || m.isSystemDelivery))
+      );
+      if (this.botSentIds.has(msgId) || this.uiSentIds.has(msgId) || isPersistedBotEcho) {
+        return;
+      }
     }
 
     const { text, isTextual } = extractMessageText(rawMsg.message);
@@ -1306,12 +1545,17 @@ export class WhatsAppManager extends EventEmitter {
 
     const config = loadConfig();
     if (fromMe) {
+      // Fix #30: Only confirmed human operator replies pause ONLY this specific chat thread (never global botEnabled!)
       if (upsertType === 'notify' && config.pauseOnHumanReply && !chat.aiPaused) {
-        setChatAiPaused(chat.jid, true);
+        setChatAiPaused(chat.jid, true, {
+          actor: 'operador_telefono',
+          reason: 'Pausado por respuesta manual desde el teléfono',
+          isManualOperator: true
+        });
         this.emit('chats-updated');
         this.emit('log', {
           level: 'info',
-          text: `Bot pausado automáticamente en "${chat.name}" porque respondiste desde tu teléfono.`
+          text: `Control manual activado SOLO en "${chat.name}" porque respondiste desde tu teléfono (el agente global sigue activo).`
         });
       }
       return;
@@ -1319,13 +1563,65 @@ export class WhatsAppManager extends EventEmitter {
 
     if (upsertType !== 'notify') return;
     if (Date.now() - timestamp > 120000) return;
+
+    // Single authoritative control-state check (never alters global or chat modes silently)
+    const controlCheck = evaluateAgentControlDecision({
+      config,
+      chat,
+      channelConnected: true,
+      incomingText: text
+    });
     if (!config.botEnabled) {
       this.emit('log', {
         level: 'info',
-        text: `Mensaje de "${chat.name}" recibido, pero el bot global está desactivado.`
+        text: `Mensaje de "${chat.name}" recibido, pero el agente global está pausado (${controlCheck.reason}).`
       });
       return;
     }
+
+    const normTextEarly = normalizeSimpleText(text);
+    const hasCustomerInquiry = isExplicitCustomerInquiry(text) || detectBuyIntent(normTextEarly);
+
+    // Fix #35 & #30/#36: Revisit revisable AI tags ("Bot externo", "no_comercial") on confirmed buyer signal,
+    // WITHOUT overriding manual operator takeover, manualExclusion, or explicit followUpOptOut!
+    if (chat.aiPaused && hasCustomerInquiry && !chat.crm?.manualExclusion && !chat.crm?.followUpOptOut) {
+      const crmTags = Array.isArray(chat.crm?.tags) ? chat.crm.tags : [];
+      const hasRevisableAiTag = crmTags.some((t) =>
+        ['bot externo', 'bot_externo', 'no_comercial', 'no comercial', 'archivar'].includes(String(t).toLowerCase())
+      );
+      const isManualOperatorPause = Boolean(
+        chat.crm?.manualTakeoverAt &&
+          !hasRevisableAiTag &&
+          /manual|operador|teléfono|telefono/i.test(String(chat.crm?.pauseReason || ''))
+      );
+
+      if (!isManualOperatorPause && (hasRevisableAiTag || chat.crm?.stage === 'lost' || String(chat.crm?.intentLabel || '').toLowerCase() === 'no comercial')) {
+        setChatAiPaused(chat.jid, false, {
+          actor: 'sistema_revisable',
+          reason: 'Reactivado por consulta comercial confirmada del cliente',
+          isManualOperator: false
+        });
+        const cleanTags = crmTags.filter(
+          (t) => !['bot externo', 'bot_externo', 'no_comercial', 'no comercial', 'archivar', 'chat_personal'].includes(String(t).toLowerCase())
+        );
+        updateChatCrm(chat.jid, {
+          stage: detectBuyIntent(normTextEarly) ? 'quoted' : 'interested',
+          intentStatus: detectBuyIntent(normTextEarly) ? 'intencion_pago' : 'interesado',
+          intentLabel: detectBuyIntent(normTextEarly) ? 'Intención de pago' : 'Interesado',
+          intentScore: Math.max(Number(chat.crm?.intentScore) || 0, 75),
+          followUpOptOut: false,
+          followUpScheduledAt: 0,
+          tags: cleanTags
+        });
+        chat.aiPaused = false;
+        this.emit('chats-updated');
+        this.emit('log', {
+          level: 'info',
+          text: `🔄 Chat "${chat.name}" reactivado tras revisar etiqueta previa por consulta comercial confirmada ("${text.slice(0, 45)}").`
+        });
+      }
+    }
+
     if (chat.aiPaused) {
       this.emit('log', {
         level: 'warn',
@@ -1336,7 +1632,7 @@ export class WhatsAppManager extends EventEmitter {
     if (isGroup && !config.replyInGroups) return;
 
     // 1. Personal / Excluded Contact Shield (never interrupt family or excluded contacts)
-    if (isChatExcludedFromBot(config, chat)) {
+    if (isChatExcludedFromBot(config, chat, text)) {
       this.emit('log', {
         level: 'info',
         text: `Contacto excluido o marcado como no comercial ("${chat.name}"): sin respuesta automática.`
@@ -1556,11 +1852,53 @@ export class WhatsAppManager extends EventEmitter {
   processBufferedCustomerTurn(chatKeyJid, remoteJid, combinedText, senderName) {
     const config = loadConfig();
     const chat = getChatByJid(chatKeyJid);
-    if (!chat || !config.botEnabled || chat.aiPaused) {
+    if (!chat || !config.botEnabled) {
       this.emit('typing', { jid: chatKeyJid, isTyping: false });
       return;
     }
-    if (isChatExcludedFromBot(config, chat)) {
+
+    const normCombinedEarly = normalizeSimpleText(combinedText);
+    const hasCustomerInquiry = isExplicitCustomerInquiry(combinedText) || detectBuyIntent(normCombinedEarly);
+
+    // Revisable AI-tag auto-unpause ONLY (never overrides manualExclusion, followUpOptOut, or confirmed manual operator pause)
+    if (chat.aiPaused && hasCustomerInquiry && !chat.crm?.manualExclusion && !chat.crm?.followUpOptOut) {
+      const crmTags = Array.isArray(chat.crm?.tags) ? chat.crm.tags : [];
+      const hasRevisableAiTag = crmTags.some((t) =>
+        ['bot externo', 'bot_externo', 'no_comercial', 'no comercial', 'archivar'].includes(String(t).toLowerCase())
+      );
+      const isManualOperatorPause = Boolean(
+        chat.crm?.manualTakeoverAt &&
+          !hasRevisableAiTag &&
+          /manual|operador|teléfono|telefono/i.test(String(chat.crm?.pauseReason || ''))
+      );
+      if (!isManualOperatorPause && (hasRevisableAiTag || chat.crm?.stage === 'lost' || String(chat.crm?.intentLabel || '').toLowerCase() === 'no comercial')) {
+        setChatAiPaused(chat.jid, false, {
+          actor: 'sistema_revisable',
+          reason: 'Reactivado por consulta comercial confirmada',
+          isManualOperator: false
+        });
+        const cleanTags = crmTags.filter(
+          (t) => !['bot externo', 'bot_externo', 'no_comercial', 'no comercial', 'archivar', 'chat_personal'].includes(String(t).toLowerCase())
+        );
+        updateChatCrm(chat.jid, {
+          stage: detectBuyIntent(normCombinedEarly) ? 'quoted' : 'interested',
+          intentStatus: detectBuyIntent(normCombinedEarly) ? 'intencion_pago' : 'interesado',
+          intentLabel: detectBuyIntent(normCombinedEarly) ? 'Intención de pago' : 'Interesado',
+          intentScore: Math.max(Number(chat.crm?.intentScore) || 0, 75),
+          followUpOptOut: false,
+          followUpScheduledAt: 0,
+          tags: cleanTags
+        });
+        chat.aiPaused = false;
+        this.emit('chats-updated');
+      }
+    }
+
+    if (chat.aiPaused) {
+      this.emit('typing', { jid: chatKeyJid, isTyping: false });
+      return;
+    }
+    if (isChatExcludedFromBot(config, chat, combinedText)) {
       this.emit('typing', { jid: chatKeyJid, isTyping: false });
       return;
     }
@@ -1616,8 +1954,20 @@ export class WhatsAppManager extends EventEmitter {
     }
 
     if (earlyPatch.followUpOptOut) {
-      // Auto-pause AI immediately after a polite farewell so uninterested users NEVER report spam!
-      setChatAiPaused(chat.jid, true);
+      // Auto-pause AI immediately after a polite farewell so uninterested users NEVER report spam (Scenario #36)
+      setChatAiPaused(chat.jid, true, {
+        actor: 'baja_cliente',
+        reason: 'Solicitud de baja / opt-out del cliente',
+        isManualOperator: false
+      });
+      updateChatCrm(chat.jid, {
+        stage: 'lost',
+        intentStatus: 'baja',
+        intentLabel: 'Baja',
+        followUpOptOut: true,
+        followUpScheduledAt: 0,
+        addTag: 'Baja'
+      });
       this.emit('chats-updated');
       this.enqueueFixedReplies(
         chat.jid,
@@ -1634,23 +1984,31 @@ export class WhatsAppManager extends EventEmitter {
         normCombined
       );
 
-    // 0A. Hard Server Gate: ACCESO / Access Issue (check paid orders first!)
-    if (normCombined === 'acceso' || normCombined.includes('me pide permiso') || normCombined.includes('no puedo abrir')) {
+    // 0A. Hard Server Gate: Support-First Access Help & Identity Clarification (Scenarios #23 & #47)
+    const supportCheck = detectSupportOrAccessHelp(normCombined);
+    if (supportCheck.isIdentityConfusion) {
+      updateChatCrm(chat.jid, {
+        intentStatus: 'soporte',
+        intentLabel: 'Soporte',
+        supportOpen: true,
+        needsHuman: false,
+        addTag: 'Soporte acceso'
+      });
+      this.emit('chats-updated');
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        [
+          'Soy el asistente de Aula Prime y siempre te atiendo en este mismo hilo 😊 No somos dos personas distintas.\n\nEl acceso que te enviamos trae tu material ordenado en dos carpetas: *«El libro de inglés del Profesor Capi»* y *«El bono “No lo traduzcas, dilo”»*. Si prefieres hablar con una persona del equipo o necesitas que te guíe paso a paso para abrirlo, dime con confianza.'
+        ],
+        { senderLabel: 'Aclaración identidad y soporte', duringSleep: schedule.isSleepWindow }
+      );
+      return;
+    }
+
+    if (supportCheck.isSupport) {
       const paidOrders = getOrdersByJid(chat.jid).filter((o) => o.paymentStatus === 'CONFIRMADO');
-      if (normCombined.includes('me pide permiso') || normCombined.includes('no puedo abrir')) {
-        markOrderAccessIssue(chat.jid, true, combinedText);
-        updateChatCrm(chat.jid, { needsHuman: true, addTag: 'Soporte acceso' });
-        this.emit('orders-updated');
-        this.emit('chats-updated');
-        this.enqueueFixedReplies(
-          chat.jid,
-          remoteJid,
-          ['Gracias por avisar. ¿Qué mensaje exacto te aparece al abrir el acceso? Con ese dato, Aula Prime revisará tu caso de inmediato.'],
-          { senderLabel: 'Soporte de acceso', duringSleep: schedule.isSleepWindow }
-        );
-        return;
-      }
-      if (paidOrders.length > 0) {
+      if (normCombined === 'acceso' && paidOrders.length > 0) {
         const links = resolvePrivateLinks(config);
         for (const ord of paidOrders) {
           const link = ord.sku === 'MAPAS_CAPI' ? links.mapasLink : links.libroLink;
@@ -1660,14 +2018,189 @@ export class WhatsAppManager extends EventEmitter {
         }
         return;
       }
+      // Pause/defer Mapas promo immediately while access support is open (Scenario #23)
+      markOrderAccessIssue(chat.jid, true, combinedText);
+      updateChatCrm(chat.jid, {
+        supportOpen: true,
+        needsHuman: true,
+        intentStatus: 'soporte',
+        intentLabel: 'Soporte',
+        addTag: 'Soporte acceso'
+      });
+      this.emit('orders-updated');
+      this.emit('chats-updated');
+      const helpReply =
+        normCombined.includes('me pide permiso')
+          ? 'Gracias por avisarme 😊 Vamos a revisarlo al toque. ¿Qué mensaje exacto te aparece en pantalla o con qué correo estás abriendo el enlace? Con ese dato el equipo de Aula Prime te habilita el acceso enseguida.'
+          : 'Tranquilo/a, yo te guío paso a paso y sin apuro 😊\n\n1️⃣ Toca el enlace que te enviamos arriba.\n2️⃣ Se abrirán dos carpetas: *«El libro de inglés del Profesor Capi»* y *«El bono “No lo traduzcas, dilo”»*.\n3️⃣ Toca cualquiera de las dos para ver el PDF directo en tu celular.\n\nCuéntame qué te aparece en la pantalla al tocar el enlace y lo vemos juntos.';
+      this.enqueueFixedReplies(chat.jid, remoteJid, [helpReply], {
+        senderLabel: 'Soporte de acceso',
+        duringSleep: schedule.isSleepWindow
+      });
+      return;
     }
 
-    // 0B. Hard Server Gate: Backup Bank Transfer / CCI (uses privateDelivery.backupTransfer* ONLY on request)
+    // 0A-2. Hard Block on Third-Party / Internal Competitor References (Scenario #41)
+    if (detectThirdPartyAssetRequest(normCombined)) {
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        [
+          'Ese material interno no corresponde al catálogo público de Aula Prime 😊 Con gusto te muestro páginas reales de los *Apuntes de Inglés del Profesor Capi* o nuestro video demo corto de 20 segundos si quieres ver cómo es el libro.'
+        ],
+        { senderLabel: 'Bloqueo referencia externa', duringSleep: schedule.isSleepWindow }
+      );
+      return;
+    }
+
+    // 0A-3. Explicit Video Request -> Send ONLY verified 20s demo video (NEVER 34s original!) (Scenario #40)
+    if (detectVideoRequest(normCombined)) {
+      const demoAbs = resolveMediaFilePath(VIDEO_DEMO_MEDIA_FILE);
+      if (demoAbs) {
+        updateChatCrm(chat.jid, {
+          stage: (STAGE_ORDER[chat.crm?.stage] || 0) < STAGE_ORDER.interested ? 'interested' : chat.crm.stage,
+          intentStatus: 'interesado',
+          intentLabel: 'Interesado',
+          addTag: 'Vio video demo'
+        });
+        this.emit('chats-updated');
+        this.enqueueFixedReplies(
+          chat.jid,
+          remoteJid,
+          [
+            '¡Claro! 😊 Aquí tienes un recorrido rápido de 20 segundos por dentro de los *Apuntes de Inglés del Profesor Capi* (todo explicado en español y súper visual).\n\n¿Te gustaría ver unas páginas con más calma o te paso el QR de Yape (*S/10*)?'
+          ],
+          {
+            senderLabel: 'Video demo verificado (20s)',
+            duringSleep: schedule.isSleepWindow,
+            mediaFiles: [VIDEO_DEMO_MEDIA_FILE],
+            mediaFile: VIDEO_DEMO_MEDIA_FILE,
+            mediaId: VIDEO_DEMO_MEDIA_ID
+          }
+        );
+        return;
+      }
+    }
+
+    // 0A-4. Authorized Yape Holder Inquiry (Scenario #10) — reads private config/env ONLY on explicit request!
+    if (detectYapeHolderQuestion(normCombined)) {
+      const authPay = resolveAuthorizedPaymentDetails(config);
+      const eligForPay = canAccessMapasOffer(chat.jid, config);
+      const openOrds = findOpenOrdersByJid(chat.jid);
+      const isMapasPay = openOrds.some((o) => o.sku === 'MAPAS_CAPI') && eligForPay.eligible;
+      const amtText = isMapasPay ? 'S/6' : 'S/10';
+      if (authPay.yapeHolderConfigured) {
+        this.enqueueFixedReplies(
+          chat.jid,
+          remoteJid,
+          [
+            `Claro 😊 El Yape autorizado (*${authPay.yapeNumber}*) figura a nombre de *${authPay.yapeHolder}*. El monto total es *${amtText}*.\n\nApenas hagas el yapeo, pásame tu comprobante por aquí para verificar el abono y enviarte tu material.`
+          ],
+          { senderLabel: 'Titular autorizado Yape', duringSleep: schedule.isSleepWindow }
+        );
+        return;
+      }
+      updateChatCrm(chat.jid, { needsHuman: true, addTag: 'Confirmar titular Yape' });
+      this.emit('chats-updated');
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        [
+          `Para darte total seguridad antes de yapear los *${amtText}*, acabo de pedir al equipo de Aula Prime que te confirme el titular exacto aquí mismo 😊`
+        ],
+        { senderLabel: 'Confirmar titular con equipo', duringSleep: schedule.isSleepWindow }
+      );
+      return;
+    }
+
+    // 0A-5. Unverified Claims Gate (Live classes / C1 certificate / audio) (Scenario #24)
+    if (detectUnverifiedClaimsQuestion(normCombined)) {
+      recordUnresolvedQuestion({
+        question: combinedText,
+        riskLevel: 'alto',
+        jid: chat.jid,
+        sku: 'CAPI_LIBRO'
+      });
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        [
+          'Para ser totalmente sincero contigo 😊 El material de *S/10* son dos archivos *PDF descargables* (el libro ilustrado de 460 páginas + las 200 tarjetas de frases). *No* incluye clases en vivo, audios ni certificado C1; está enfocado en construir bases de *A1* y practicar situaciones cotidianas de *A2*.\n\nSi buscas algo distinto o tienes una consulta puntual, igual puedo dejarla para que el equipo la revise. ¿Te serviría para practicar lo básico por tu cuenta?'
+        ],
+        { senderLabel: 'Aclaración alcance verificado', duringSleep: schedule.isSleepWindow }
+      );
+      return;
+    }
+
+    // 0A-6. Postponement Without Explicit Time (Scenario #33: "Msñana")
+    if (detectPostponementWithoutTime(normCombined)) {
+      updateChatCrm(chat.jid, {
+        intentStatus: 'espera',
+        intentLabel: 'A la espera',
+        followUpScheduledAt: 0,
+        addTag: 'A la espera'
+      });
+      this.emit('chats-updated');
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        ['¡Claro, sin ningún apuro! 😊 Cuando gustes retomar me escribes por aquí y con gusto te ayudo.'],
+        { senderLabel: 'En espera (sin presión)', duringSleep: schedule.isSleepWindow }
+      );
+      return;
+    }
+
+    // 0A-7. Payment Claim Without Capture ("ya transferí" / "ya pagué") (Scenario #17)
+    if (/\b(ya transferi|ya pague|ya yapee|ya hice el pago|ya deposite|ya cancele)\b/.test(normCombined) && !/\b(error|problema|no puedo)\b/.test(normCombined)) {
+      updateChatCrm(chat.jid, {
+        stage: 'quoted',
+        intentStatus: 'intencion_pago',
+        intentLabel: 'Pendiente verificación',
+        needsHuman: true,
+        addTag: 'Esperando comprobante'
+      });
+      this.emit('chats-updated');
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        ['¡Gracias por avisarme! 😊 ¿Me podrías enviar por aquí la captura de tu comprobante para verificar el abono? Apenas quede confirmado por Aula Prime, te enviamos tu material digital en este mismo chat.'],
+        { senderLabel: 'Solicitud de comprobante', duringSleep: schedule.isSleepWindow }
+      );
+      return;
+    }
+
+    // 0A-8. Explicit Tarjetas / Bono Preview Request (Scenario #12: ONLY when asked!)
+    if (detectTarjetasSampleRequest(normCombined)) {
+      updateChatCrm(chat.jid, {
+        stage: (STAGE_ORDER[chat.crm?.stage] || 0) < STAGE_ORDER.interested ? 'interested' : chat.crm.stage,
+        intentStatus: 'interesado',
+        intentLabel: 'Interesado',
+        addTag: 'Vio tarjetas bono'
+      });
+      this.emit('chats-updated');
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        [
+          '¡Claro que sí! 😊 Aquí te paso dos páginas reales del bono de *200 tarjetas («No lo traduzcas, dilo»)* que viene incluido gratis con el libro.\n\nTe sirven para decir expresiones del día a día como realmente se hablan en inglés.'
+        ],
+        {
+          senderLabel: 'Muestras tarjetas bono',
+          duringSleep: schedule.isSleepWindow,
+          mediaFiles: TARJETAS_SAMPLE_FILES,
+          mediaFile: TARJETAS_SAMPLE_FILES[0],
+          mediaId: 'tarjetas_p002'
+        }
+      );
+      return;
+    }
+
+    // 0B. Hard Server Gate: Backup Bank Transfer / CCI (uses privateDelivery + env ONLY on request)
     if (/\b(transferencia|transferir|cci|cuenta bancaria|otro banco|cuenta de banco|bcp|bbva|interbank)\b/.test(normCombined)) {
-      const pd = config.privateDelivery || {};
+      const authPay = resolveAuthorizedPaymentDetails(config);
       const asksCci = /\b(cci|otro banco|interbancaria)\b/.test(normCombined);
-      const hasBankAndHolder = Boolean(String(pd.backupTransferBank || '').trim() && String(pd.backupTransferHolder || '').trim() && String(pd.backupTransferAccount || '').trim());
-      const hasCci = Boolean(String(pd.backupTransferCci || '').trim());
+      const hasBankAndHolder = Boolean(authPay.backupTransferBank && authPay.backupTransferHolder && authPay.backupTransferAccount);
+      const hasCci = Boolean(authPay.backupTransferCci);
       if ((asksCci && !hasCci) || !hasBankAndHolder) {
         updateChatCrm(chat.jid, { needsHuman: true, addTag: 'Pidió transferencia' });
         this.emit('chats-updated');
@@ -1683,11 +2216,11 @@ export class WhatsAppManager extends EventEmitter {
       const pendingAmt = eligMap.mapasOrder && eligMap.mapasOrder.paymentStatus !== 'CONFIRMADO' ? 'S/6' : 'S/10';
       const lines = [
         `Puedes realizar la transferencia de *${pendingAmt}* a nuestra cuenta de respaldo:`,
-        `🏦 *Banco:* ${pd.backupTransferBank}`,
-        `👤 *Titular:* ${pd.backupTransferHolder}`,
-        `🔢 *Cuenta:* ${pd.backupTransferAccount}`
+        `🏦 *Banco:* ${authPay.backupTransferBank}`,
+        `👤 *Titular:* ${authPay.backupTransferHolder}`,
+        `🔢 *Cuenta:* ${authPay.backupTransferAccount}`
       ];
-      if (hasCci) lines.push(`🌐 *CCI:* ${pd.backupTransferCci}`);
+      if (hasCci) lines.push(`🌐 *CCI:* ${authPay.backupTransferCci}`);
       lines.push('', 'Envíame el comprobante por este chat para verificar el abono.');
       this.enqueueFixedReplies(chat.jid, remoteJid, [lines.join('\n')], {
         senderLabel: 'Transferencia de respaldo',
@@ -1729,7 +2262,7 @@ export class WhatsAppManager extends EventEmitter {
         normCombined
       );
     const wantsSampleMapas =
-      /\b(muestra de mapas|muestra|ver una muestra|ver muestra|pagina|ejemplo|como es|por dentro)\b/.test(normCombined);
+      /\b(muestras? de mapas|muestras?|ver unas? muestras?|ver muestras?|paginas?|ejemplos?|como es|por dentro)\b/.test(normCombined);
     const wantsBuyMapas =
       (/^(si|sí|dale|va|listo|ok si|claro|por favor|me interesa|me interesan)$/.test(normCombined) ||
         /\b(comprar|comprarlos|quiero comprar|lo quiero|los quiero|yape|pagar|pedido|adquirir|dame el yape|datos de pago|pasame los datos|si quiero|si por favor|si los quiero|si comprarlo|si comprarlos|si me interesa|si me interesan|me interesan|me interesa comprar)\b/.test(
@@ -1800,6 +2333,21 @@ export class WhatsAppManager extends EventEmitter {
         });
         return;
       }
+      // Scenario #15: Buyer asks whether Mapas were already included in the S/10 payment -> clarify warmly WITHOUT repeating full promo!
+      if (detectMapasConfusionQuestion(normCombined)) {
+        const promoHint = mapasElig.canOfferPromoPrice && mapasElig.mapsOfferExpiresLabel
+          ? ` Si te interesan aparte, la promo opcional de *S/6* sigue vigente hasta ${mapasElig.mapsOfferExpiresLabel}, sin ningún compromiso.`
+          : '';
+        this.enqueueFixedReplies(
+          chat.jid,
+          remoteJid,
+          [
+            `Los *S/10* que pagaste incluyeron el libro completo (*460 páginas*) más las *200 tarjetas de frases de regalo* 😊 Los Mapas Mentales son un complemento aparte y totalmente opcional.${promoHint}\n\nPrimero, ¿pudiste abrir bien tu libro y tus tarjetas?`
+          ],
+          { senderLabel: 'Aclaración libro+tarjetas vs mapas', duringSleep: schedule.isSleepWindow }
+        );
+        return;
+      }
       // Enforce real 5-hour expiration: stop offering S/6 and never quote another unapproved price
       if (mapasElig.mapsOfferExpired) {
         this.emit('log', {
@@ -1813,12 +2361,22 @@ export class WhatsAppManager extends EventEmitter {
         return;
       }
       if (wantsSampleMapas && !wantsBuyMapas) {
-        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION], {
-          senderLabel: 'Muestra privada Mapas',
+        // Scenario #13: Pick unseen Mapas samples (initial p044+p038 -> extra p110+p150 when asking for other samples!)
+        const asksOtherMapas = /\b(otras|mas muestras|más muestras|otros ejemplos|otra pagina|otras paginas|nuevas muestras)\b/.test(normCombined);
+        const chosenSamples = selectNextMapasSamples(chat, asksOtherMapas);
+        const prevSent = Array.isArray(chat.crm?.sentMapasSamples) ? chat.crm.sentMapasSamples : [];
+        const updatedSent = [...new Set([...prevSent, ...chosenSamples.map((s) => s.id)])];
+        updateChatCrm(chat.jid, { sentMapasSamples: updatedSent });
+        this.emit('chats-updated');
+        const sampleCaption = asksOtherMapas
+          ? '¡Claro! 😊 Aquí tienes otras dos páginas reales de los *Mapas Mentales de Inglés Visual* (preposiciones de tiempo y mapa de verbos). 🧠📖'
+          : FIXED_MAPAS_MESSAGES.SAMPLE_CAPTION;
+        this.enqueueFixedReplies(chat.jid, remoteJid, [sampleCaption], {
+          senderLabel: 'Muestras privadas Mapas',
           duringSleep: schedule.isSleepWindow,
-          mediaFiles: [MAPAS_SAMPLE_MEDIA_FILE],
-          mediaFile: MAPAS_SAMPLE_MEDIA_FILE,
-          mediaId: MAPAS_SAMPLE_MEDIA_ID
+          mediaFiles: chosenSamples.map((s) => s.file),
+          mediaFile: chosenSamples[0].file,
+          mediaId: chosenSamples[0].id
         });
         return;
       }
@@ -1984,6 +2542,102 @@ export class WhatsAppManager extends EventEmitter {
           return;
         }
       }
+    }
+
+    // 0E. Mid-Sequence Interrupt / Decided Buyer (Scenarios #9 & #42): abort remaining samples and send QR immediately!
+    if (detectBuyIntent(normCombined) && !isInMapasContext && !mapasElig.hasPaidLibro) {
+      this.abortActiveSequence(chat.jid, 'cambio_intencion_pago');
+      createOrReuseOpenOrder({
+        jid: chat.jid,
+        chatName: chat.name,
+        phone: chat.phone,
+        sku: 'LIBRO_CAPI',
+        paymentMethod: 'yape',
+        config
+      });
+      this.emit('orders-updated');
+      updateChatCrm(chat.jid, {
+        stage: 'quoted',
+        intentStatus: 'intencion_pago',
+        intentLabel: 'Intención de pago',
+        priceSharedAt: Date.now(),
+        pendingSampleQueue: [],
+        addTag: 'Pidió QR Yape'
+      });
+      this.emit('chats-updated');
+      if (asksYapeNumberFallback) {
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_BOOK_PAYMENT_MESSAGES.NUMBER_FALLBACK], {
+          senderLabel: 'Pago número Yape (S/10)',
+          duringSleep: schedule.isSleepWindow
+        });
+      } else {
+        this.enqueueFixedReplies(chat.jid, remoteJid, [FIXED_BOOK_PAYMENT_MESSAGES.QR], {
+          senderLabel: 'Pago QR de Yape (S/10)',
+          duringSleep: schedule.isSleepWindow,
+          mediaFiles: [YAPE_QR_MEDIA_FILE],
+          mediaFile: YAPE_QR_MEDIA_FILE,
+          mediaId: YAPE_QR_MEDIA_ID
+        });
+      }
+      return;
+    }
+
+    // 0F. Specific Topic Sample Request (Scenario #7: e.g. comida en viaje -> single page p296, NOT all 5!)
+    const specificTopic = detectSpecificTopicSample(normCombined);
+    if (specificTopic && !detectPriceQuery(normCombined)) {
+      const topicMediaAllowed = this.filterAllowedMediaForAntiBan(chat, [specificTopic.mediaFile], combinedText, config);
+      updateChatCrm(chat.jid, {
+        stage: (STAGE_ORDER[chat.crm?.stage] || 0) < STAGE_ORDER.interested ? 'interested' : chat.crm.stage,
+        intentStatus: 'interesado',
+        intentLabel: 'Interesado',
+        addTag: `Tema ${specificTopic.mediaId}`
+      });
+      this.emit('chats-updated');
+      this.enqueueFixedReplies(chat.jid, remoteJid, [specificTopic.replyText], {
+        senderLabel: `Muestra puntual (${specificTopic.ref})`,
+        duringSleep: schedule.isSleepWindow,
+        mediaFiles: topicMediaAllowed.allowed,
+        mediaFile: topicMediaAllowed.allowed[0] || '',
+        mediaId: topicMediaAllowed.allowed.length ? specificTopic.mediaId : ''
+      });
+      return;
+    }
+
+    // 0G. Beginner Who Already Saw Samples (Scenario #4: orient from p024 without repeating 5 samples or re-asking level)
+    if (detectedGoal === 'cero' && Number(chat.crm?.lastSamplesSentAt) > 0) {
+      updateChatCrm(chat.jid, {
+        stage: (STAGE_ORDER[chat.crm?.stage] || 0) < STAGE_ORDER.interested ? 'interested' : chat.crm.stage,
+        intentStatus: 'interesado',
+        intentLabel: 'Interesado',
+        customerGoal: 'cero'
+      });
+      this.emit('chats-updated');
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        [
+          '¡Qué bien que te animes a empezar desde cero! 😊 Como ya viste en la *pág. 24* que te compartí, el libro arranca justo por lo más básico — pronombres, saludos y frases cortas explicadas en español paso a paso.\n\nEl libro completo (*460 páginas* en PDF) + las *200 tarjetas de regalo* cuestan *S/10 en total*. ¿Te paso el QR de Yape o te quedó alguna duda?'
+        ],
+        { senderLabel: 'Orientación principiante (p024)', duringSleep: schedule.isSleepWindow }
+      );
+      return;
+    }
+
+    // 0H. Bare Generic Greeting with Unknown Origin (Scenario #2: "Holaa" -> 1 warm question, 0 marketing sends!)
+    if (detectBareGreeting(normCombined) && firstBotReply && (!chat.crm?.origin || chat.crm.origin === 'directo')) {
+      updateChatCrm(chat.jid, {
+        greetedAt: Date.now(),
+        intentStatus: 'consulta',
+        intentLabel: 'Consulta'
+      });
+      this.emit('chats-updated');
+      this.enqueueFixedReplies(
+        chat.jid,
+        remoteJid,
+        ['¡Hola! 😊 ¿Nos escribes por los *Apuntes de Inglés del Profesor Capi*?'],
+        { senderLabel: 'Saludo cálido (aclarar producto)', duringSleep: schedule.isSleepWindow }
+      );
+      return;
     }
 
     // 1. Evaluate Sendy Pro / ManyChat Keyword Rules & Interactive Menus
@@ -2323,6 +2977,17 @@ export class WhatsAppManager extends EventEmitter {
           return;
         }
 
+        if (opts.guardOrderNotConfirmedId) {
+          const latestOrd = getOrderById(opts.guardOrderNotConfirmedId);
+          if (latestOrd && (latestOrd.paymentStatus === 'CONFIRMADO' || latestOrd.paymentStatus === 'REVERTIDO')) {
+            this.emit('log', {
+              level: 'info',
+              text: `Envío diferido omitido para ${latestOrd.code}: la orden ya está en estado ${latestOrd.paymentStatus}.`
+            });
+            return;
+          }
+        }
+
         const config = loadConfig();
         const freshChatForFixed = getChatByJid(chatKeyJid);
         const isFirstContactFixed = isFirstBotReplyToProspect(freshChatForFixed);
@@ -2332,9 +2997,10 @@ export class WhatsAppManager extends EventEmitter {
           ? opts.mediaFiles
           : (opts.mediaFile ? [opts.mediaFile] : []);
         const resolvedMediaList = rawMediaList
+          .filter((f) => !isBlockedPublicMedia(f))
           .map((f) => {
             const abs = resolveMediaFilePath(f);
-            if (!abs) return null;
+            if (!abs || isBlockedPublicMedia(abs)) return null;
             const bn = path.basename(abs);
             return { abs, file: bn, id: bn.replace(/\.[^.]+$/, ''), url: `/media/${encodeURIComponent(bn)}` };
           })
@@ -2603,7 +3269,7 @@ export class WhatsAppManager extends EventEmitter {
       const twoStepActive = Boolean(antiBan.enabled && antiBan.twoStepFirstContact);
       const recentlySentMediaIds = this.getRecentlySentMediaIds(freshChat, antiBan.mediaResendCooldownMs);
 
-      const { replyText, crmMeta, modelUsed, failoverUsed } = await generateAIReply({
+      let { replyText, crmMeta, providerUsed, modelUsed, failoverUsed } = await generateAIReply({
         config: freshConfig,
         history: freshChat?.messages || [],
         userMessage: incomingText,
@@ -2625,19 +3291,46 @@ export class WhatsAppManager extends EventEmitter {
       if (failoverUsed) {
         this.emit('log', {
           level: 'info',
-          text: `Respaldo automático activado para "${freshChat?.name}": respondió ${modelUsed}.`
+          text: `Respaldo automático activado para "${freshChat?.name}": respondió ${providerUsed}/${modelUsed}.`
+        });
+      }
+      this.emit('ai-usage', { providerUsed, modelUsed, failoverUsed, jid: chatKeyJid, at: Date.now() });
+
+      if (crmMeta?.unresolvedQuestion) {
+        recordUnresolvedQuestion({
+          question: crmMeta.unresolvedQuestion,
+          riskLevel: crmMeta.needsHuman ? 'alto' : 'medio',
+          jid: chatKeyJid,
+          sku: crmMeta.sku || 'CAPI_LIBRO'
         });
       }
 
       // AI-REASONED ANTI-BOT / NON-COMMERCIAL SILENCE GATE!
       if (crmMeta?.ignoreChat || crmMeta?.isOtherBot || !String(replyText || '').trim()) {
-        this.silenceExternalBotChat(
-          freshChat,
-          crmMeta?.isOtherBot
-            ? `razonamiento_IA_detecto_otro_bot (${modelUsed})`
-            : `razonamiento_IA_no_comercial (${modelUsed})`
-        );
-        return;
+        if (isExplicitCustomerInquiry(incomingText)) {
+          this.emit('log', {
+            level: 'warn',
+            text: `⚠️ Silenciamiento anulado para "${freshChat?.name}": el cliente solicitó información comercial ("${incomingText.slice(0, 40)}"). Se envía respuesta informativa.`
+          });
+          replyText =
+            '¡Hola! Con gusto te cuento 😊 Los *Apuntes de Inglés del Profesor Capi* son un libro digital ilustrado en PDF (*435 páginas de contenido + 25 de solucionario y extras*, 460 páginas totales) con *200 tarjetas de regalo* («No lo traduzcas, dilo»). Todo por *S/10 en total*.\n\n¿Te gustaría ver unas páginas por dentro o tienes alguna duda?';
+          crmMeta = {
+            ...(crmMeta || {}),
+            stage: 'interested',
+            intentStatus: 'interesado',
+            intentScore: 80,
+            ignoreChat: false,
+            isOtherBot: false
+          };
+        } else {
+          this.silenceExternalBotChat(
+            freshChat,
+            crmMeta?.isOtherBot
+              ? `razonamiento_IA_detecto_otro_bot (${modelUsed})`
+              : `razonamiento_IA_no_comercial (${modelUsed})`
+          );
+          return;
+        }
       }
 
       // Create/reuse open order ONLY if AI confirmed genuine human purchase intent (never for bots!)
@@ -2649,29 +3342,63 @@ export class WhatsAppManager extends EventEmitter {
         this.emit('orders-updated');
       }
 
-      // Resolve requested image(s) with hard server gate on PRIVATE_MEDIA_IDS
-      const reqIds = [
+      // Resolve requested image(s)/video with hard server gate on PRIVATE_MEDIA_IDS and BLOCKED_PUBLIC_MEDIA_KEYS!
+      const aiRequestedIds = [
         ...(runtimeOpts.forceSendImage ? [runtimeOpts.forceSendImage] : []),
-        ...(Array.isArray(crmMeta?.sendImages) ? crmMeta.sendImages : (crmMeta?.sendImage ? [crmMeta.sendImage] : []))
+        ...(Array.isArray(crmMeta?.sendImages) ? crmMeta.sendImages : (crmMeta?.sendImage ? [crmMeta.sendImage] : [])),
+        ...(crmMeta?.sendVideo ? [VIDEO_DEMO_MEDIA_ID] : [])
       ];
-      let resolvedList = [...new Set(reqIds)]
+      // If AI did not specify sendImages on a visual info/sample rule, fall back to suggestedMediaFiles (excluding private/blocked!)
+      const effectiveReqIds =
+        aiRequestedIds.length > 0
+          ? aiRequestedIds
+          : (Array.isArray(runtimeOpts.suggestedMediaFiles) ? runtimeOpts.suggestedMediaFiles : []);
+
+      // Check optional Video A/B experiment (default OFF in production; NEVER duplicate video when origin === 'mismo_video_capi')
+      const normInForMedia = normalizeSimpleText(incomingText);
+      const isInfoLibroTurn = detectClearLibroInfoRequest(normInForMedia, freshChat?.crm?.origin || '');
+      let abAssigned = null;
+      if (isInfoLibroTurn && !detectPriceQuery(normInForMedia) && !detectVideoRequest(normInForMedia)) {
+        abAssigned = assignVideoAbVariant({
+          jid: chatKeyJid,
+          phone: freshChat?.phone || '',
+          origin: freshChat?.crm?.origin || 'directo',
+          channelSupportsVideo: !twoStepActive || !isFirstBotReply
+        });
+        if (abAssigned?.variant && !freshChat?.crm?.abVariant) {
+          updateChatCrm(chatKeyJid, { abVariant: abAssigned.variant });
+        }
+      }
+
+      const combinedReqIds =
+        abAssigned?.sendVideo && freshChat?.crm?.origin !== 'mismo_video_capi'
+          ? [VIDEO_DEMO_MEDIA_FILE, ...effectiveReqIds]
+          : effectiveReqIds;
+
+      let resolvedList = [...new Set(combinedReqIds)]
+        .filter((id) => !isBlockedPublicMedia(id))
         .map((id) => resolveMediaByIdOrFile(id))
-        .filter((m) => m && (!PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || mapasElig.eligible));
+        .filter((m) => m && !isBlockedPublicMedia(m.id) && !isBlockedPublicMedia(m.file) && (!PRIVATE_MEDIA_IDS.has(m.id.toUpperCase()) || mapasElig.eligible));
 
       // Hard first-reply guarantee ONLY when 2-step anti-ban mode is OFF
       if (!twoStepActive && isFirstBotReply && resolvedList.length === 0 && !crmMeta?.followUpOptOut && !crmMeta?.needsHuman) {
-        const normIn = normalizeSimpleText(incomingText);
-        const asksPriceOrOffer = /\b(cuanto cuesta|cuanto esta|cuanto vale|precio|costo|que oferta|oferta)\b/.test(normIn);
+        const asksPriceOrOffer = detectPriceQuery(normInForMedia);
         const fallbackMedia = resolveMediaByIdOrFile(asksPriceOrOffer ? SALES_PRICE_MEDIA_FILE : WELCOME_CONTENT_MEDIA_FILE);
         if (fallbackMedia) resolvedList.push(fallbackMedia);
       }
 
       // Enforce 2-step first contact (no unsolicited image on Turn 1) & 30-min duplicate-media cooldown!
+      // Scenario #38: if Turn 1 suppresses 5 book samples, persist pendingSampleQueue so Turn 2 delivers them smoothly!
       const mediaGate = this.filterAllowedMediaForAntiBan(freshChat, resolvedList, incomingText, freshConfig);
+      if (mediaGate.suppressedReasons.includes('two_step_first_contact') && resolvedList.length > 0) {
+        updateChatCrm(chatKeyJid, {
+          pendingSampleQueue: resolvedList.map((m) => m.file).slice(0, 5)
+        });
+      }
       if (mediaGate.suppressedReasons.length > 0) {
         this.emit('log', {
           level: 'info',
-          text: `🛡️ Protección multimedia en "${freshChat.name}": imagen omitida (${mediaGate.suppressedReasons.join(', ')}).`
+          text: `🛡️ Protección multimedia en "${freshChat.name}": recurso diferido (${mediaGate.suppressedReasons.join(', ')}).`
         });
       }
       resolvedList = mediaGate.allowed;
@@ -2833,8 +3560,11 @@ export class WhatsAppManager extends EventEmitter {
         }
       }
 
-      // Apply automatic AI CRM qualification
-      const crmPatch = {};
+      // Apply automatic AI CRM qualification + actual model/provider audit
+      const crmPatch = {
+        lastModelUsed: modelUsed || '',
+        lastProviderUsed: providerUsed || ''
+      };
       if (!alreadyGreeted) {
         crmPatch.greetedAt = Date.now();
       }
@@ -2846,23 +3576,31 @@ export class WhatsAppManager extends EventEmitter {
       }
       if (resolvedList.length >= 5) {
         crmPatch.lastSamplesSentAt = Date.now();
+        crmPatch.pendingSampleQueue = [];
       }
       const deliveredMediaId = storedMediaId || aiRetryMediaId;
-      if (primaryMediaDelivered && deliveredMediaId && (runtimeOpts.markRuleId || ['CAPI_VENTAS', 'PROFESOR_CAPI_VENTAS_WHATSAPP'].includes(deliveredMediaId.toUpperCase()))) {
+      if (primaryMediaDelivered && deliveredMediaId && (runtimeOpts.markRuleId || ['CAPI_VENTAS', 'PROFESOR_CAPI_VENTAS_WHATSAPP', 'LIBRO_PRECIO', 'LIBRO_PRECIO_S10'].includes(deliveredMediaId.toUpperCase()))) {
         crmPatch.addSentRuleId = runtimeOpts.markRuleId || 'kw_capi_ventas';
       }
       if (crmMeta && updatedChat && !updatedChat.isGroup) {
         if (crmMeta.stage && (STAGE_ORDER[crmMeta.stage] ?? 0) > (STAGE_ORDER[updatedChat.crm?.stage] ?? 0)) {
           crmPatch.stage = crmMeta.stage;
         }
+        if (crmMeta.intentStatus) {
+          crmPatch.intentStatus = crmMeta.intentStatus;
+        }
         if (typeof crmMeta.intentScore === 'number') {
           crmPatch.intentScore = Math.max(crmMeta.intentScore, updatedChat.crm?.intentScore || 0);
           crmPatch.intentLabel =
-            crmPatch.intentScore >= 75
-              ? 'Muy interesado'
-              : crmPatch.intentScore >= 45
-                ? 'Interesado'
-                : 'Curioso';
+            crmMeta.intentStatus === 'espera'
+              ? 'A la espera'
+              : crmMeta.intentStatus === 'intencion_pago'
+                ? 'Intención de pago'
+                : crmPatch.intentScore >= 75
+                  ? 'Muy interesado'
+                  : crmPatch.intentScore >= 45
+                    ? 'Interesado'
+                    : 'Consulta';
         }
         if (crmMeta.isSuspectBuyer) {
           crmPatch.isSuspectBuyer = true;
@@ -2891,7 +3629,19 @@ export class WhatsAppManager extends EventEmitter {
         }
       }
       if (updatedChat && Object.keys(crmPatch).length) {
-        updateChatCrm(updatedChat.jid, crmPatch);
+        const syncedChat = updateChatCrm(updatedChat.jid, crmPatch);
+        if (syncedChat) {
+          syncContactAndThreadToNeon({
+            jid: syncedChat.jid,
+            phone: syncedChat.phone,
+            name: syncedChat.name,
+            mode: syncedChat.aiPaused ? 'manual' : 'auto',
+            supportOpen: Boolean(syncedChat.crm?.supportOpen),
+            origin: syncedChat.crm?.origin || 'directo',
+            abVariant: syncedChat.crm?.abVariant || null,
+            crm: syncedChat.crm || {}
+          }).catch(() => {});
+        }
       }
 
       if (message) {
@@ -2942,8 +3692,9 @@ export class WhatsAppManager extends EventEmitter {
       }
       const crm = chat.crm || {};
       if (crm.stage !== 'interested' && crm.stage !== 'quoted') continue;
-      // Max 1 silence follow-up per purchase inquiry; stop if opted out or already sent!
-      if (crm.followUpOptOut) continue;
+      // Max 1 silence follow-up per purchase inquiry; stop if opted out, in open support, waiting ("msñana"), or already sent!
+      if (crm.followUpOptOut || crm.supportOpen) continue;
+      if (crm.intentStatus === 'espera' && !(Number(crm.followUpScheduledAt) > 0)) continue;
       if (crm.followUpSentAt > 0 || (crm.followUpCount || 0) >= 1) continue;
 
       // Live check: skip if customer already bought or has an open payment verification (EN_REVISION / receipts)
@@ -2965,7 +3716,7 @@ export class WhatsAppManager extends EventEmitter {
       const lastReplyAt = Number(crm.lastReplyAt) || 0;
       if (!lastReplyAt || lastReplyAt <= lastCustEventTs) continue;
 
-      // Enforce 24-hour WhatsApp free-form window from last customer message/event
+      // Enforce 24-hour WhatsApp free-form window from last customer message/event (Scenario #37)
       if (lastCustEventTs > 0 && now - lastCustEventTs > 24 * 3600 * 1000) continue;
 
       // Respect customer's agreed follow-up hour if set; otherwise use configurable 60-minute delay
@@ -3127,15 +3878,39 @@ export class WhatsAppManager extends EventEmitter {
 
     const deliveryText = buildDeliveryMessage(order.sku, accessLink);
     try {
-      const { chat, message } = await this.sendManualMessage(order.jid, deliveryText);
-      const updated = markOrderDeliverySent(order.id, message?.id || '', isResend);
+      const sent = await this.sock.sendMessage(order.jid, { text: deliveryText });
+      const sentId = sent?.key?.id || `delivery_${Date.now()}`;
+      // Track in BOTH botSentIds and uiSentIds + persist isSystemDelivery=true so Baileys echo NEVER pauses chat!
+      this.trackSentId(this.botSentIds, sentId);
+      this.trackSentId(this.uiSentIds, sentId);
+      const { chat, message } = appendMessage(order.jid, {
+        id: sentId,
+        fromMe: true,
+        isAi: true,
+        isSystemDelivery: true,
+        senderName: 'Entrega Aula Prime',
+        text: deliveryText,
+        timestamp: Date.now(),
+        status: 'sent'
+      });
+      const updated = markOrderDeliverySent(order.id, message?.id || sentId, isResend);
+      // Compute total confirmed revenue across ALL paid orders for this buyer (never overwrite Book S/10 with Mapas S/6!)
+      const totalConfirmedSoles =
+        getOrdersByJid(order.jid)
+          .filter((o) => o.paymentStatus === 'CONFIRMADO')
+          .reduce((acc, o) => acc + (Number(o.amountCents) || 0), 0) / 100;
       updateChatCrm(order.jid, {
         stage: 'won',
-        estimatedValue: (order.amountCents || 1000) / 100,
+        intentStatus: 'cerrado',
+        intentLabel: 'Cerrado',
+        estimatedValue: totalConfirmedSoles || (order.amountCents || 1000) / 100,
         needsHuman: false,
+        supportOpen: false,
         addTag: order.sku === 'MAPAS_CAPI' ? 'Mapas entregados' : 'Libro pagado'
       });
-      setChatAiPaused(order.jid, false);
+      if (message) {
+        this.emit('message', { jid: chat.jid, message, chat });
+      }
       this.emit('orders-updated');
       this.emit('chats-updated');
       this.emit('log', {
@@ -3208,12 +3983,16 @@ export class WhatsAppManager extends EventEmitter {
     let mapasSent = 0;
     let receiptFollowUps = 0;
 
-    // 1. Automatic Mapas Mentales offer 5-10 min after confirmed book delivery (no customer message required)
+    // 1. Automatic Mapas Mentales offer 5-10 min after confirmed book delivery (deferred if supportOpen or followUpOptOut!)
     for (const order of dueMapasOffers) {
       const lockKey = `mapas_${order.id}`;
       if (this.runningScheduledIds.has(lockKey)) continue;
       this.runningScheduledIds.add(lockKey);
       try {
+        const freshChat = getChatByJid(order.jid);
+        if (freshChat?.crm?.supportOpen || freshChat?.crm?.followUpOptOut) {
+          continue;
+        }
         const elig = canAccessMapasOffer(order.jid, config, now);
         if (elig.eligible && !elig.hasAccessIssue && !elig.alreadyBoughtMapas && !elig.mapsOfferAlreadySent && !elig.mapsOfferExpired) {
           const res = await this.sendPrivateMapasOffer(order.jid, order.id, { now });
@@ -3226,35 +4005,37 @@ export class WhatsAppManager extends EventEmitter {
       }
     }
 
-    // 2. Receipt follow-up 5-10 min from FIRST receipt of any order (Libro or Mapas), without duplicates
+    // 2. Receipt follow-up 5-10 min from FIRST receipt — RE-CHECK latest order status right before sending (Scenario #22)!
     for (const order of dueReceiptFollowUps) {
       const lockKey = `rcpt_${order.id}`;
       if (this.runningScheduledIds.has(lockKey)) continue;
       this.runningScheduledIds.add(lockKey);
       try {
-        if (order.paymentStatus === 'CONFIRMADO') {
-          if (['SIN_ENVIAR', 'EN_COLA', 'ERROR'].includes(order.deliveryStatus)) {
-            await this.deliverConfirmedOrder(order);
-            markOrderReceiptFollowUpSent(order.id, 'Abono validado: confirmación y material enviados');
+        const latestOrder = getOrderById(order.id) || order;
+        if (latestOrder.paymentStatus === 'CONFIRMADO') {
+          if (['SIN_ENVIAR', 'EN_COLA', 'ERROR'].includes(latestOrder.deliveryStatus)) {
+            await this.deliverConfirmedOrder(latestOrder);
+            markOrderReceiptFollowUpSent(latestOrder.id, 'Abono validado: confirmación y material enviados');
             receiptFollowUps++;
           } else {
-            markOrderReceiptFollowUpSent(order.id, 'Abono validado y material ya entregado previamente');
+            markOrderReceiptFollowUpSent(latestOrder.id, 'Abono ya confirmado y entregado: sin mensaje de revisión');
           }
-        } else if (order.paymentStatus === 'EN_REVISION' || order.paymentStatus === 'PENDIENTE') {
+        } else if (latestOrder.paymentStatus === 'EN_REVISION' || latestOrder.paymentStatus === 'PENDIENTE') {
           const msgText =
-            order.sku === 'MAPAS_CAPI'
+            latestOrder.sku === 'MAPAS_CAPI'
               ? FIXED_RECEIPT_MESSAGES.FOLLOWUP_STILL_REVIEW_MAPAS
               : FIXED_RECEIPT_MESSAGES.FOLLOWUP_STILL_REVIEW;
-          await this.enqueueFixedReplies(order.jid, order.jid, [msgText], {
+          await this.enqueueFixedReplies(latestOrder.jid, latestOrder.jid, [msgText], {
             senderLabel: 'Seguimiento revisión comprobante',
             duringSleep: false,
             ignoreEpoch: true,
-            dedupeKey: `rcpt_followup_${order.id}`
+            guardOrderNotConfirmedId: latestOrder.id,
+            dedupeKey: `rcpt_followup_${latestOrder.id}`
           });
-          markOrderReceiptFollowUpSent(order.id, 'Comprobante aún en revisión: estado informado sin prometer hora');
+          markOrderReceiptFollowUpSent(latestOrder.id, 'Comprobante aún en revisión: estado informado sin prometer hora');
           receiptFollowUps++;
         } else {
-          markOrderReceiptFollowUpSent(order.id, `Estado final ${order.paymentStatus}: sin envío adicional`);
+          markOrderReceiptFollowUpSent(latestOrder.id, `Estado final ${latestOrder.paymentStatus}: sin envío adicional`);
         }
         this.emit('orders-updated');
       } catch (err) {

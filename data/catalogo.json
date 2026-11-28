@@ -1,0 +1,81 @@
+{
+  "version": "2026-11-27.1",
+  "marca": "Aula Prime",
+  "zona_horaria": "America/Lima",
+  "moneda": "PEN",
+  "productos": {
+    "CAPI_LIBRO": {
+      "titulo": "Apuntes de Inglés del Profesor Capi",
+      "formato": "libro digital ilustrado",
+      "edicion": "460-vigente",
+      "precio_centimos": 1000,
+      "paginas_contenido": 435,
+      "paginas_solucionario_y_extras": 25,
+      "paginas_totales": 460,
+      "incluye": [
+        "CAPI_TARJETAS"
+      ],
+      "alcance": "Bases de inglés y práctica de situaciones cotidianas con explicaciones en español, ejemplos y ejercicios. Orientación A1 y práctica de situaciones de A2, sin certificar nivel.",
+      "entrega_env": "ACCESO_LIBRO_Y_TARJETAS",
+      "muestra_default": "libro_5",
+      "ayuda_acceso": "Abra la carpeta «El libro de inglés del Profesor Capi» desde el enlace de entrega y toque el PDF."
+    },
+    "CAPI_TARJETAS": {
+      "titulo": "No lo traduzcas, dilo · 200 tarjetas de frases",
+      "edicion": "200-vigente",
+      "tarjetas": 200,
+      "paginas_archivo": 102,
+      "venta_separada": false,
+      "entrega_env": "ACCESO_LIBRO_Y_TARJETAS",
+      "muestra_a_solicitud": "tarjetas_pedidas",
+      "ayuda_acceso": "Abra la carpeta «El bono “No lo traduzcas, dilo”» y toque el archivo de esa carpeta."
+    },
+    "CAPI_MAPAS": {
+      "titulo": "Mapas Mentales de Inglés Visual",
+      "formato": "complemento digital de repaso",
+      "edicion": "301-vigente",
+      "paginas_totales": 301,
+      "oferta_centimos": 600,
+      "precio_anterior_centimos": 1200,
+      "mostrar_precio_anterior_si": "vigente_y_verificado_en_catalogo",
+      "oferta_solo_para": "comprador con el libro pagado y entrega confirmada, promoción válida y sin compra previa de mapas",
+      "minutos_post_entrega_rango": [
+        5,
+        10
+      ],
+      "vigencia_horas_desde_primer_envio": 5,
+      "entrega_env": "ACCESO_MAPAS",
+      "muestra_a_solicitud": "mapas_inicial_pedido"
+    }
+  },
+  "pago": {
+    "yape_numero": "934468688",
+    "qr_asset_id": "pago_qr_yape",
+    "titular_env": "YAPE_TITULAR_AUTORIZADO",
+    "transferencia_solo_si_solicitan_y_esta_verificada": true,
+    "transferencia_cuenta_env": "TRANSFERENCIA_CUENTA_AUTORIZADA",
+    "verificar_abono_en": "registro_receptor_u_operador_autorizado"
+  },
+  "comunicacion": {
+    "medios_iniciales": [
+      "libro_5"
+    ],
+    "video_de_prueba": "video_capi_demo",
+    "video_original_para_revision": "video_capi_original",
+    "video_primero_en_produccion": false,
+    "pausa_comercial_seg_rango": [
+      5,
+      10
+    ],
+    "separacion_imagenes_seg": 5
+  },
+  "practica_sugerida": {
+    "activacion": "validar_config_y_presupuesto_en_pruebas",
+    "modelo": "Gemini económico verificado con la API",
+    "max_casos_por_dia": 10,
+    "max_llamadas_por_dia": 12,
+    "max_usd_por_dia": 0.1,
+    "permitir_envios_reales": false,
+    "aprobacion_para_publicar": true
+  }
+}

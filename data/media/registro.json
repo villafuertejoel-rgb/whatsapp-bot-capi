@@ -1,0 +1,210 @@
+{
+  "version": "2026-11-27.1",
+  "regla": "Validar intención, SKU, autorización, tamaño y modalidad en el backend.",
+  "secuencias": {
+    "libro_5": [
+      "libro_p024",
+      "libro_p048",
+      "libro_p059",
+      "libro_p122",
+      "libro_p296"
+    ],
+    "tarjetas_pedidas": [
+      "tarjetas_p002",
+      "tarjetas_p004"
+    ],
+    "mapas_inicial_pedido": [
+      "mapas_p044",
+      "mapas_p038"
+    ],
+    "mapas_otros_temas": [
+      "mapas_p110",
+      "mapas_p150"
+    ]
+  },
+  "archivos": {
+    "libro_p024": {
+      "ruta": "multimedia/clientes/libro/01_Capi_p024_Pronombres_personales.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "primer interés explícito de libro o muestra solicitada",
+      "sku": "CAPI_LIBRO",
+      "pagina": 24,
+      "titulo": "Pronombres personales",
+      "pie": "Quién realiza la acción.",
+      "bytes": 117801,
+      "sha256": "7877a3aa0904222d5e6f5c1fa966704fce51f098a3598d882b9ee3e77d0f001a"
+    },
+    "libro_p048": {
+      "ruta": "multimedia/clientes/libro/02_Capi_p048_Articulos_ilustrados.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "primer interés explícito de libro o muestra solicitada",
+      "sku": "CAPI_LIBRO",
+      "pagina": 48,
+      "titulo": "Artículos ilustrados",
+      "pie": "Ejemplos con a, an y the.",
+      "bytes": 141827,
+      "sha256": "e9cbc7618929ead9e941a17c9ca868baca3b1c668fc41339545288a0f7b946c7"
+    },
+    "libro_p059": {
+      "ruta": "multimedia/clientes/libro/03_Capi_p059_Adjetivos_ilustrados.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "primer interés explícito de libro o muestra solicitada",
+      "sku": "CAPI_LIBRO",
+      "pagina": 59,
+      "titulo": "Adjetivos ilustrados",
+      "pie": "Cómo describir personas y cosas.",
+      "bytes": 133936,
+      "sha256": "3bdc8995fcfeb634c0b29b1670d16b81ae5c9ef6c46a1bb48ba8ad970ba572a4"
+    },
+    "libro_p122": {
+      "ruta": "multimedia/clientes/libro/04_Capi_p122_Tabla_12_tiempos_verbales.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "primer interés explícito de libro o muestra solicitada",
+      "sku": "CAPI_LIBRO",
+      "pagina": 122,
+      "titulo": "Tabla de los 12 tiempos",
+      "pie": "Comparar los tiempos de un vistazo.",
+      "bytes": 127193,
+      "sha256": "67a22a087b0cecf1514bde96ecc45367c2b7e7253cf0ea23df9052b14c33d440"
+    },
+    "libro_p296": {
+      "ruta": "multimedia/clientes/libro/05_Capi_p296_Frases_para_pedir_comida.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "primer interés explícito de libro o muestra solicitada",
+      "sku": "CAPI_LIBRO",
+      "pagina": 296,
+      "titulo": "Pedir comida en inglés",
+      "pie": "Frases para un restaurante o café.",
+      "bytes": 120748,
+      "sha256": "604ae354c3b7a008e972d3591b80566669d4b14ef3ec0eee849931d8b07079e1"
+    },
+    "tarjetas_p002": {
+      "ruta": "multimedia/clientes/tarjetas/Capi_Tarjetas_p002.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "solo al pedir ver las tarjetas incluidas",
+      "sku": "CAPI_TARJETAS",
+      "pagina": 2,
+      "titulo": "Reacciones rápidas",
+      "bytes": 83821,
+      "sha256": "bb6185f1cc937086e8c65a2fb22b9fd9782b6166c86b3809d414b215ff115457"
+    },
+    "tarjetas_p004": {
+      "ruta": "multimedia/clientes/tarjetas/Capi_Tarjetas_p004.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "solo al pedir ver las tarjetas incluidas",
+      "sku": "CAPI_TARJETAS",
+      "pagina": 4,
+      "titulo": "Frases cortas para responder",
+      "bytes": 79781,
+      "sha256": "2ffb62c16960498dd8004d439249f3e6c3d622572203834becac9442f3197530"
+    },
+    "mapas_p038": {
+      "ruta": "multimedia/clientes/mapas/Muestra_Mapas_p038_Oraciones_Cortas.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "solo mapa solicitado, producto elegible o ya adquirido",
+      "sku": "CAPI_MAPAS",
+      "pagina": 38,
+      "titulo": "Oraciones cortas",
+      "bytes": 145708,
+      "sha256": "f1b2b6360523d0364637313ed38551c21a823ff9138488ffb507e1b1e7082e2a"
+    },
+    "mapas_p044": {
+      "ruta": "multimedia/clientes/mapas/Muestra_Mapas_p044_Pronombres_Personales.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "solo mapa solicitado, producto elegible o ya adquirido",
+      "sku": "CAPI_MAPAS",
+      "pagina": 44,
+      "titulo": "Pronombres personales",
+      "bytes": 141956,
+      "sha256": "25cdd5a2f9c8848b4cfc8ed7471c78079a03ad6bc47836503baca885f0ccfa0f"
+    },
+    "mapas_p110": {
+      "ruta": "multimedia/clientes/mapas/Muestra_Mapas_p110_Preposiciones.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "solo mapa solicitado, producto elegible o ya adquirido",
+      "sku": "CAPI_MAPAS",
+      "pagina": 110,
+      "titulo": "Preposiciones",
+      "bytes": 141412,
+      "sha256": "525933e3a99d911baf1376ea87137eff25dd0c31d140f64dcd8d5fb47217e16b"
+    },
+    "mapas_p150": {
+      "ruta": "multimedia/clientes/mapas/Muestra_Mapas_p150_Preguntas_en_Pasado.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "solo mapa solicitado, producto elegible o ya adquirido",
+      "sku": "CAPI_MAPAS",
+      "pagina": 150,
+      "titulo": "Preguntas en pasado",
+      "bytes": 146895,
+      "sha256": "b17d0806f7bdedebba908135f7f8f4aab399c9375de936ff966825b45473b58c"
+    },
+    "libro_que_incluye": {
+      "ruta": "multimedia/clientes/fichas/Libro_Que_Incluye.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "interés por el contenido",
+      "bytes": 141648,
+      "sha256": "5d8c8e4ce1111e2f16d14a5f35287079de57fb2242281773a9fb3f40ca15023d"
+    },
+    "libro_precio": {
+      "ruta": "multimedia/clientes/fichas/Libro_Precio_S10.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "consulta de precio o compra cuando la imagen aporte",
+      "bytes": 146762,
+      "sha256": "e766336a619e5612bc54bf8cbda008308ca5e835968f19288ae9177b0f8ff730"
+    },
+    "mapas_promo": {
+      "ruta": "multimedia/clientes/fichas/Mapas_Mentales_Oferta_Privada.jpg",
+      "tipo": "image/jpeg",
+      "disparador": "solo al enviar promoción vigente una vez a elegibles",
+      "bytes": 146332,
+      "sha256": "b1e9fbee6ad2654b568a9e9b640454888870ebd2bffb63cdc5b581d3a9f83f4f"
+    },
+    "pago_qr_yape": {
+      "ruta": "multimedia/clientes/pago/Aula_Prime_QR_Yape.png",
+      "tipo": "image/png",
+      "disparador": "intención de pago en orden activa y destino comprobado",
+      "bytes": 98754,
+      "sha256": "bcd2aee5271d96e26243f90d21803f4c941bc74596e94de895efa691506134b5"
+    },
+    "video_capi_original": {
+      "ruta": "multimedia/revision_creativo/Profesor_Capi_Aula_Prime_Original_34s.mp4",
+      "tipo": "video/mp4",
+      "disparador": "archivo de referencia para corregir el anuncio. Automático desactivado",
+      "publico": false,
+      "bytes": 5988581,
+      "sha256": "bccd3849a1f365abcb4c47de8632eb0bce303a9b98ebab1a6e385962536b8edb"
+    },
+    "video_capi_demo": {
+      "ruta": "multimedia/clientes/video/Profesor_Capi_Demo_WhatsApp_20s.mp4",
+      "tipo": "video/mp4",
+      "disparador": "solicitud explícita o variante de prueba, recorte propio de 19.8 segundos comprobado",
+      "publico": true,
+      "bytes": 1158191,
+      "sha256": "9313c7d7a820d606a95cdc041caae7bd4dfe51915a26e7acbc1b182b77c0be83"
+    },
+    "ref_arturo_vera": {
+      "ruta": "multimedia/referencias_privadas/Arturo_Vera_WhatsApp_pizarra_sin_audio.mp4",
+      "tipo": "video/mp4",
+      "disparador": "solo documentación del simulador y del equipo",
+      "publico": false,
+      "bytes": 112415805,
+      "sha256": "016f9751dcd0a87aa06c08cf4a62fbf48e6e02790bbf56e65d0ed4a7fe748216"
+    },
+    "ref_majo": {
+      "ruta": "multimedia/referencias_privadas/Majo_Consejos_Ventas_WhatsApp.mp4",
+      "tipo": "video/mp4",
+      "disparador": "solo documentación del simulador y del equipo",
+      "publico": false,
+      "bytes": 8719324,
+      "sha256": "3ccb8386ea2ca196b241a5c278a3dd620b466725a087b7506eb18762fba6b8b9"
+    },
+    "ref_patitas": {
+      "ruta": "multimedia/referencias_privadas/Referencia_Competencia_Profesor_Patitas.mp4",
+      "tipo": "video/mp4",
+      "disparador": "solo documentación del simulador y del equipo",
+      "publico": false,
+      "bytes": 49885124,
+      "sha256": "487b1c3505ec36186873b75b6fb9aa9be0d7412a20621ed597b7ada102e97dc2"
+    }
+  }
+}
