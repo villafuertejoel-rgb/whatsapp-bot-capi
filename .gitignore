@@ -7,7 +7,6 @@ data/global_analysis.json
 data/control_audit.json
 data/practice_state.json
 data/knowledge/materiales/
-data/knowledge/indices/
 .env
 *.log
 *.mp4
