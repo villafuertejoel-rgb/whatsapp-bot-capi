@@ -5,12 +5,16 @@ import { fileURLToPath } from 'node:url';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ENV_PATH = path.resolve(__dirname, '..', '.env');
+const simulationDirectory = process.env.AULA_PRIME_SIMULATION_DATA_DIR;
+export const PROJECT_DATA_DIR = path.resolve(__dirname, '..', 'data');
+export const RUNTIME_DATA_DIR = simulationDirectory ? path.resolve(simulationDirectory) : PROJECT_DATA_DIR;
 
 let loaded = false;
 
 export function loadLocalEnv() {
   if (loaded) return;
   loaded = true;
+  if (simulationDirectory) return;
   if (!fs.existsSync(ENV_PATH)) return;
   try {
     const raw = fs.readFileSync(ENV_PATH, 'utf8');

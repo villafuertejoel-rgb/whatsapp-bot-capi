@@ -323,13 +323,13 @@ try {
     const jidSamples = '51900000041@s.whatsapp.net';
     getOrCreateChat(jidSamples, { name: 'Silencio Muestras' });
     appendMessage(jidSamples, { fromMe: false, text: 'MUESTRA', timestamp: baseNow - 70 * 60 * 1000 });
-    appendMessage(jidSamples, { fromMe: true, isAi: true, text: 'Cierre tras muestras', timestamp: baseNow - 61 * 60 * 1000 });
+    appendMessage(jidSamples, { fromMe: true, isAi: true, salesAction: 'samples', text: 'Cierre tras muestras', timestamp: baseNow - 62 * 60 * 1000, deliveredAt: baseNow - 61 * 60 * 1000 });
     updateChatCrm(jidSamples, { stage: 'interested', lastSamplesSentAt: baseNow - 61 * 60 * 1000 });
 
     const jidUnreadable = '51900000043@s.whatsapp.net';
     getOrCreateChat(jidUnreadable, { name: 'Evento Incompatible' });
     appendMessage(jidUnreadable, { fromMe: false, text: 'MUESTRA', timestamp: baseNow - 70 * 60 * 1000 });
-    appendMessage(jidUnreadable, { fromMe: true, isAi: true, text: 'Cierre tras muestras', timestamp: baseNow - 65 * 60 * 1000 });
+    appendMessage(jidUnreadable, { fromMe: true, isAi: true, salesAction: 'samples', text: 'Cierre tras muestras', timestamp: baseNow - 66 * 60 * 1000, deliveredAt: baseNow - 65 * 60 * 1000 });
     updateChatCrm(jidUnreadable, { stage: 'interested', lastSamplesSentAt: baseNow - 65 * 60 * 1000 });
     await wa.handleIncomingUpsert(
       { key: { remoteJid: jidUnreadable, id: 'stub_evt_1', fromMe: false }, messageTimestamp: Math.floor((baseNow - 20 * 60 * 1000) / 1000), messageStubType: 2 },
@@ -339,7 +339,7 @@ try {
     const jidOld = '51900000044@s.whatsapp.net';
     getOrCreateChat(jidOld, { name: 'Ventana 24h Expirada' });
     appendMessage(jidOld, { fromMe: false, text: 'Hola', timestamp: baseNow - 26 * 3600 * 1000 });
-    appendMessage(jidOld, { fromMe: true, isAi: true, text: 'Entrada', timestamp: baseNow - 25 * 3600 * 1000 });
+    appendMessage(jidOld, { fromMe: true, isAi: true, salesAction: 'intro', text: 'Entrada', timestamp: baseNow - 25 * 3600 * 1000, deliveredAt: baseNow - 24.9 * 3600 * 1000 });
     updateChatCrm(jidOld, { stage: 'interested' });
 
     const test4Jids = new Set([jidSamples, jidUnreadable, jidOld]);
@@ -365,6 +365,9 @@ try {
 
     // Open Book order + receipt #1 + reconcile + deliver Book S/10
     const bookRes = createOrReuseOpenOrder({ jid, chatName: 'Compradora Completa', sku: 'LIBRO_CAPI', config });
+    const contactAt = Date.now() - 2000;
+    appendMessage(jid, { id: 'buyer_marketing_opt_in', fromMe: false, text: 'Acepto recibir ofertas de Aula Prime', timestamp: contactAt });
+    updateChatCrm(jid, { outreach: { marketingConsentAt: contactAt } });
     const rBook1 = recordReceiptAndEvaluate({
       jid,
       chatName: 'Compradora Completa',
@@ -405,11 +408,20 @@ try {
     assert.ok(sent[0].caption.includes('Mapas Mentales de Inglés Visual') && sent[0].caption.includes('S/6'));
 
     sent.length = 0;
-    wa.processBufferedCustomerTurn(jid, jid, 'Pásame los datos para comprar', 'Compradora Completa');
+    await wa.handleIncomingUpsert({
+      key: { remoteJid: jid, id: 'buyer_asks_for_maps_payment', fromMe: false },
+      messageTimestamp: Math.floor(Date.now() / 1000),
+      pushName: 'Compradora Completa',
+      message: { conversation: 'Quiero comprar los mapas, ¿a qué número yapeo?' }
+    }, 'notify');
+    await new Promise((resolve) => setTimeout(resolve, wa.testTimingOverrides.initialDelayMs + 20));
     await wa.chatLocks.get(jid);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].hasImage, true);
-    assert.equal(sent[0].caption, FIXED_MAPAS_MESSAGES.PAYMENT_YAPE);
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0].hasImage, false);
+    assert.match(sent[0].text, /S\/6/);
+    assert.match(sent[0].text, /934\s*468\s*688/);
+    assert.equal(sent[1].hasImage, true);
+    assert.match(sent[1].caption, /S\/6/);
 
     const mapasOrd = canAccessMapasOffer(jid, config, offerSendTime + 10 * 60 * 1000).mapasOrder;
     reconcileOrderByOperator({ orderId: mapasOrd.id, txRef: 'MP-906' });

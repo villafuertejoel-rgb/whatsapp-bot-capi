@@ -13,6 +13,11 @@
       "tarjetas_p002",
       "tarjetas_p004"
     ],
+    "tarjetas_demostracion": [
+      "tarjetas_reacciones_p002",
+      "tarjetas_trabajo_p043",
+      "tarjetas_restaurante_p062"
+    ],
     "mapas_inicial_pedido": [
       "mapas_p044",
       "mapas_p038"
@@ -97,6 +102,33 @@
       "titulo": "Frases cortas para responder",
       "bytes": 79781,
       "sha256": "2ffb62c16960498dd8004d439249f3e6c3d622572203834becac9442f3197530"
+    },
+    "tarjetas_reacciones_p002": {
+      "ruta": "multimedia/clientes/tarjetas/01_Tarjetas_p002_Reacciones.jpg",
+      "tipo": "image/jpeg",
+      "sku": "CAPI_TARJETAS",
+      "pagina": 2,
+      "titulo": "Reacciones cotidianas",
+      "bytes": 191180,
+      "sha256": "4f0e5b8f90d94806f70ce36bbf1b77dbb28821bd4f381bcc2f4afb1d705093e2"
+    },
+    "tarjetas_trabajo_p043": {
+      "ruta": "multimedia/clientes/tarjetas/02_Tarjetas_p043_Trabajo.jpg",
+      "tipo": "image/jpeg",
+      "sku": "CAPI_TARJETAS",
+      "pagina": 43,
+      "titulo": "Frases del trabajo",
+      "bytes": 183685,
+      "sha256": "0b815b5b33b56943d1f70e4c8a4a07af7b4c25a1e0bdd6a201260f0ecc0463e"
+    },
+    "tarjetas_restaurante_p062": {
+      "ruta": "multimedia/clientes/tarjetas/03_Tarjetas_p062_Restaurante.jpg",
+      "tipo": "image/jpeg",
+      "sku": "CAPI_TARJETAS",
+      "pagina": 62,
+      "titulo": "Frases en un restaurante",
+      "bytes": 199771,
+      "sha256": "79b620cc4a511e92bf76698ab4af7437d6c60a16bb56bf0a0ccedca0e4ff8623"
     },
     "mapas_p038": {
       "ruta": "multimedia/clientes/mapas/Muestra_Mapas_p038_Oraciones_Cortas.jpg",

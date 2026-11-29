@@ -5,9 +5,12 @@ data/orders.json
 data/receipts/
 data/global_analysis.json
 data/control_audit.json
+data/.sales_telemetry_key
+data/sales_telemetry.jsonl
 data/practice_state.json
 data/knowledge/materiales/
 .env
 *.log
 *.mp4
+!data/media/Profesor_Capi_Demo_WhatsApp_20s.mp4
 *.pdf

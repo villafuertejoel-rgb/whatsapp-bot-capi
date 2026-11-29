@@ -29,6 +29,14 @@ services:
         sync: false
       - key: YAPE_TITULAR_AUTORIZADO
         sync: false
+      - key: AULA_PRIME_YAPE_QR_VERIFIED_NUMBER
+        sync: false
+      - key: AULA_PRIME_PAYMENT_OPERATOR_TOKEN
+        sync: false
+      - key: AULA_PRIME_GROUP_ENABLED
+        value: "false"
+      - key: AULA_PRIME_PROSPECT_MAPAS_ENABLED
+        value: "false"
       - key: TRANSFERENCIA_CUENTA_AUTORIZADA
         sync: false
       - key: TRANSFERENCIA_BANCO_AUTORIZADO

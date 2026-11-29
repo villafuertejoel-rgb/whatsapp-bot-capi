@@ -1,4 +1,4 @@
-import './env.js';
+import { RUNTIME_DATA_DIR as DATA_DIR } from './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -11,7 +11,6 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const MIGRATIONS_DIR = path.join(ROOT_DIR, 'db', 'migrations');
-const DATA_DIR = path.join(ROOT_DIR, 'data');
 export const CONTROL_AUDIT_PATH = path.join(DATA_DIR, 'control_audit.json');
 
 let pool = null;
@@ -99,12 +98,12 @@ export function getDbStatus() {
   };
 }
 
-export async function initDatabase({ connectionString = process.env.DATABASE_URL } = {}) {
+export async function initDatabase({ connectionString = process.env.DATABASE_URL, migrate = true } = {}) {
   const url = String(connectionString || '').trim();
   if (!url || !/^postgres(ql)?:\/\//i.test(url)) {
     dbReady = false;
     dbProvider = 'local_json';
-    return { ok: true, mode: 'local_json', message: 'DATABASE_URL no configurada; operando en modo local JSON.' };
+    return { ok: true, connected: false, migrations: [], mode: 'local_json', message: 'DATABASE_URL no configurada; operando en modo local JSON.' };
   }
 
   try {
@@ -118,17 +117,18 @@ export async function initDatabase({ connectionString = process.env.DATABASE_URL
     });
 
     await pool.query('SELECT 1');
-    await runMigrations(pool);
+    const migrations = migrate ? (await runMigrations(pool)).applied : [];
     dbReady = true;
     dbLastError = '';
     dbProvider = /neon\.tech/i.test(url) ? 'neon_postgres' : 'postgres';
-    return { ok: true, mode: dbProvider, message: `Conectado a ${dbProvider} y migraciones verificadas.` };
+    const message = migrate ? `Conectado a ${dbProvider} y migraciones verificadas.` : `Conectado a ${dbProvider} para consulta.`;
+    return { ok: true, connected: true, migrations, mode: dbProvider, message };
   } catch (err) {
     dbReady = false;
     dbLastError = err.message;
     dbProvider = 'local_json';
     console.error('⚠️ Error inicializando Postgres/Neon (continuando en respaldo local):', err.message);
-    return { ok: false, mode: 'local_json', error: err.message };
+    return { ok: false, connected: false, migrations: [], mode: 'local_json', error: err.message };
   }
 }
 

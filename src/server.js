@@ -1,4 +1,5 @@
 import './env.js';
+import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -79,6 +80,7 @@ import {
   canAccessMapasOffer,
   createOrReuseOpenOrder,
   registerOfficialMovement,
+  reconcilePendingReceiptByMovement,
   recordReceiptAndEvaluate,
   reconcileOrderByOperator,
   markOrderDeliveredManually,
@@ -103,6 +105,9 @@ import {
 } from './whatsapp.js';
 import { initDatabase, getDbStatus, listControlAudit, closeDatabase } from './db.js';
 import {
+  readSalesEvents, recordSalesEvent, summarizeAdSales, summarizeSalesLatency, syncLocalSalesEvents
+} from './sales-telemetry.js';
+import {
   getKnowledgeStats,
   searchProductKnowledge,
   syncKnowledgeIndexToNeon,
@@ -124,7 +129,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 
-const PORT = Number(process.env.PORT) || 3000;
+const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
 
 const app = express();
@@ -136,6 +141,24 @@ app.use(express.static(PUBLIC_DIR));
 const server = http.createServer(app);
 const io = new SocketIOServer(server);
 const wa = new WhatsAppManager();
+
+function requirePaymentOperator(req, res, next) {
+  const configured = String(process.env.AULA_PRIME_PAYMENT_OPERATOR_TOKEN || '').trim();
+  const loopbackHost = ['localhost', '127.0.0.1', '::1'].includes(HOST);
+  const loopbackPeer = ['::1', '127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  if (!configured && loopbackHost && loopbackPeer && process.env.NODE_ENV !== 'production') {
+    req.paymentOperator = 'Operador local de Aula Prime';
+    return next();
+  }
+  if (!configured) return res.status(503).json({ ok: false, error: 'Falta configurar el acceso del asesor de pagos.' });
+  const supplied = Buffer.from(req.get('authorization')?.match(/^Bearer (.+)$/i)?.[1] || '');
+  const expected = Buffer.from(configured);
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    return res.status(401).json({ ok: false, code: 'PAYMENT_OPERATOR_AUTH_REQUIRED', error: 'Se requiere la clave del asesor de pagos.' });
+  }
+  req.paymentOperator = String(process.env.AULA_PRIME_PAYMENT_OPERATOR_NAME || 'Asesor de pagos de Aula Prime').trim();
+  return next();
+}
 
 const recentLogs = [];
 let lastActualAiUsage = { providerUsed: '', modelUsed: '', failoverUsed: false, at: 0 };
@@ -197,6 +220,10 @@ wa.on('message', ({ jid, message }) => {
   io.emit('wa:message', { jid, message });
 });
 
+wa.on('message-delivered', ({ chat, message }) => {
+  io.emit('wa:message-delivered', { jid: chat.jid, messageId: message.id, deliveredAt: message.deliveredAt });
+});
+
 wa.on('chats-updated', () => {
   broadcastChatsAndMetrics();
 });
@@ -229,6 +256,8 @@ setInterval(() => {
 // ==================== REST API: CORE & CONFIG ====================
 
 app.get('/health', (_req, res) => {
+  const deployedCommit = String(process.env.RENDER_GIT_COMMIT || '');
+  if (/^[a-f0-9]{40,64}$/i.test(deployedCommit)) res.setHeader('X-Deploy-Commit', deployedCommit);
   res.status(200).send('OK');
 });
 
@@ -275,6 +304,7 @@ app.get('/api/config', (_req, res) => {
   const authPay = resolveAuthorizedPaymentDetails(cfg);
   res.json({
     ...cfg,
+    privateDelivery: { ...cfg.privateDelivery, yapeNumber: authPay.yapeNumber },
     lastActualAiUsage,
     authorizedPaymentMeta: {
       yapeHolderConfigured: authPay.yapeHolderConfigured,
@@ -1550,7 +1580,7 @@ app.post('/api/chats/send', async (req, res) => {
 });
 
 // Operator-only private delivery endpoint (unified with Orders & Reconciliation engine)
-app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
+app.post('/api/chats/:jid/confirm-delivery', requirePaymentOperator, async (req, res) => {
   try {
     const jid = decodeURIComponent(req.params.jid);
     const chat = getChatByJid(jid);
@@ -1558,6 +1588,11 @@ app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
     const sku = req.body?.sku === 'MAPAS_CAPI' ? 'MAPAS_CAPI' : 'LIBRO_CAPI';
     const txRef = String(req.body?.txRef || '').trim();
     const config = loadConfig();
+    const existingPaid = getOrdersByJid(jid).find((order) => order.sku === sku && order.paymentStatus === 'CONFIRMADO');
+    if (existingPaid && (!txRef || txRef.toUpperCase() === existingPaid.reconciledTxRef)) {
+      const delivery = await wa.deliverConfirmedOrder(existingPaid);
+      return res.json({ ok: true, order: delivery.order, chat: delivery.chat || chat, message: delivery.message, alreadyDelivered: delivery.alreadyDelivered });
+    }
 
     const ordRes = createOrReuseOpenOrder({
       jid,
@@ -1574,7 +1609,8 @@ app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
       orderId: ordRes.order.id,
       txRef,
       source: 'operador',
-      receiverAccount: config.privateDelivery?.yapeNumber || '934468688'
+      receiverAccount: resolveAuthorizedPaymentDetails(config).yapeNumber,
+      operatorName: req.paymentOperator
     });
     if (!recRes.ok) {
       return res.status(400).json({ ok: false, error: recRes.error });
@@ -1582,7 +1618,7 @@ app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
 
     const delivered = await wa.deliverConfirmedOrder(recRes.order);
     broadcastChatsAndMetrics();
-    res.json({ ok: true, order: delivered.order, chat: delivered.chat, message: delivered.message });
+    res.json({ ok: true, order: delivered.order, chat: delivered.chat || chat, message: delivered.message, alreadyDelivered: delivered.alreadyDelivered });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -1590,15 +1626,26 @@ app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
 
 // ==================== VENTAS, CONCILIACIÓN OCR & ENTREGAS PRIVADAS ====================
 
-app.get('/api/sales/dashboard', (req, res) => {
+app.get('/api/sales/dashboard', async (req, res) => {
   const range = String(req.query?.range || 'today');
   const config = loadConfig();
   const pd = config.privateDelivery || {};
   const { libroLink, mapasLink } = resolvePrivateLinks(config);
   const metrics = getSalesDashboardMetrics(range);
+  let diagnostics;
+  if (req.query?.includeAttribution === '1') {
+    const from = Date.parse(`${metrics.rangeStartLima.replace(' ', 'T')}:00-05:00`) || 0;
+    const through = Date.now();
+    const events = await readSalesEvents({ through });
+    diagnostics = {
+      attribution: summarizeAdSales(events, { from, through }),
+      latency: summarizeSalesLatency(events.filter((event) => event.at >= from))
+    };
+  }
   res.json({
     ok: true,
     ...metrics,
+    ...(diagnostics ? { diagnostics } : {}),
     skus: [
       {
         ...SKUS.LIBRO_CAPI,
@@ -1612,7 +1659,7 @@ app.get('/api/sales/dashboard', (req, res) => {
       }
     ],
     privateConfigSummary: {
-      yapeNumber: pd.yapeNumber || '934 468 688',
+      yapeNumber: resolveAuthorizedPaymentDetails(config).yapeNumber,
       backupTransferAccount: pd.backupTransferAccount || '19102058676069',
       backupTransferBank: pd.backupTransferBank || '',
       backupTransferHolder: pd.backupTransferHolder || '',
@@ -1656,24 +1703,43 @@ app.get('/api/sales/export.csv', (_req, res) => {
   res.send('\uFEFF' + csv);
 });
 
-app.post('/api/sales/movements', (req, res) => {
-  const resMov = registerOfficialMovement(req.body || {});
+app.post('/api/sales/movements', requirePaymentOperator, async (req, res) => {
+  const config = loadConfig();
+  const payment = resolveAuthorizedPaymentDetails(config);
+  const account = String(req.body?.receiverAccount || payment.yapeNumber).replace(/\D/g, '');
+  const approvedAccounts = [payment.yapeNumber, ...(payment.transferVerified ? [payment.backupTransferAccount, payment.backupTransferCci] : [])]
+    .map((number) => String(number || '').replace(/\D/g, '')).filter(Boolean);
+  if (!approvedAccounts.includes(account)) return res.status(400).json({ ok: false, error: 'Usa una cuenta receptora configurada para el negocio.' });
+  const resMov = registerOfficialMovement({ ...req.body, receiverAccount: account, source: req.paymentOperator });
   if (!resMov.ok) return res.status(400).json(resMov);
+  const order = reconcilePendingReceiptByMovement(resMov.movement, config);
+  let delivery = null;
+  if (order) {
+    updateChatCrm(order.jid, { followUpScheduledAt: 0, salesQuestion: null });
+    try {
+      delivery = await wa.deliverConfirmedOrder(order);
+    } catch (error) {
+      delivery = { ok: false, error: error.message };
+    }
+  }
   io.emit('orders:updated', getSalesDashboardMetrics('today'));
-  res.json(resMov);
+  res.json({ ...resMov, order, delivery: delivery && { ok: delivery.ok, error: delivery.error } });
 });
 
-app.post('/api/sales/orders/:id/reconcile', async (req, res) => {
+app.post('/api/sales/orders/:id/reconcile', requirePaymentOperator, async (req, res) => {
   try {
     const config = loadConfig();
     const recRes = reconcileOrderByOperator({
       orderId: req.params.id,
       txRef: req.body?.txRef || '',
       source: req.body?.source || 'operador',
-      receiverAccount: config.privateDelivery?.yapeNumber || '934468688',
+      receiverAccount: resolveAuthorizedPaymentDetails(config).yapeNumber,
+      operatorName: req.paymentOperator,
+      autoDeliver: req.body?.autoDeliver !== false,
       note: req.body?.note || ''
     });
     if (!recRes.ok) return res.status(400).json(recRes);
+    updateChatCrm(recRes.order.jid, { followUpScheduledAt: 0, salesQuestion: null });
 
     let delivery = null;
     if (req.body?.autoDeliver !== false) {
@@ -1690,11 +1756,11 @@ app.post('/api/sales/orders/:id/reconcile', async (req, res) => {
   }
 });
 
-app.post('/api/sales/orders/:id/deliver', async (req, res) => {
+app.post('/api/sales/orders/:id/deliver', requirePaymentOperator, async (req, res) => {
   try {
     const order = getOrderById(req.params.id);
     if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
-    const isResend = Boolean(req.body?.isResend || order.deliveryStatus === 'ENVIADO' || order.deliveryStatus === 'ENTREGADO');
+    const isResend = req.body?.isResend === true && ['ENVIADO', 'ENTREGADO'].includes(order.deliveryStatus);
     const result = await wa.deliverConfirmedOrder(order, { isResend });
     res.json({ ok: true, order: result.order });
   } catch (err) {
@@ -1702,7 +1768,7 @@ app.post('/api/sales/orders/:id/deliver', async (req, res) => {
   }
 });
 
-app.post('/api/sales/orders/:id/mark-delivered', async (req, res) => {
+app.post('/api/sales/orders/:id/mark-delivered', requirePaymentOperator, async (req, res) => {
   try {
     const order = markOrderDeliveredManually(req.params.id, req.body?.reason || 'Confirmado por operador');
     if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
@@ -1721,25 +1787,26 @@ app.post('/api/sales/orders/:id/mark-delivered', async (req, res) => {
   }
 });
 
-app.post('/api/sales/orders/:id/send-mapas-offer', async (req, res) => {
+app.post('/api/sales/orders/:id/send-mapas-offer', requirePaymentOperator, async (req, res) => {
   try {
     const order = getOrderById(req.params.id);
     if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
-    await wa.sendPrivateMapasOffer(order.jid, order.id, { force: Boolean(req.body?.force) });
-    res.json({ ok: true });
+    const result = await wa.sendPrivateMapasOffer(order.jid, order.id);
+    if (!result.ok) return res.status(409).json(result);
+    res.json(result);
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
 });
 
-app.post('/api/sales/orders/:id/revert', (req, res) => {
+app.post('/api/sales/orders/:id/revert', requirePaymentOperator, (req, res) => {
   const order = revertOrderPayment(req.params.id, req.body?.reason || 'Reverso manual');
   if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
   io.emit('orders:updated', getSalesDashboardMetrics('today'));
   res.json({ ok: true, order });
 });
 
-app.post('/api/sales/receipts/:id/request-clear', async (req, res) => {
+app.post('/api/sales/receipts/:id/request-clear', requirePaymentOperator, async (req, res) => {
   try {
     const store = loadOrdersStore();
     const rcpt = store.receipts.find((r) => r.id === req.params.id);
@@ -1751,7 +1818,7 @@ app.post('/api/sales/receipts/:id/request-clear', async (req, res) => {
   }
 });
 
-app.post('/api/sales/test-ocr', async (req, res) => {
+app.post('/api/sales/test-ocr', requirePaymentOperator, async (req, res) => {
   try {
     const config = loadConfig();
     const { dataUrl, filePath, jid, sku } = req.body || {};
@@ -1842,7 +1909,10 @@ app.post('/api/chats/:jid/ai-followup', async (req, res) => {
 
 app.post('/api/chats/:jid/ai-pause', (req, res) => {
   const jid = decodeURIComponent(req.params.jid);
-  const paused = Boolean(req.body?.paused);
+  const paused = req.body?.paused;
+  if (typeof paused !== 'boolean') {
+    return res.status(400).json({ ok: false, error: 'Indica si quieres pausar o reactivar el agente.' });
+  }
   const reason = String(
     req.body?.reason || (paused ? 'Pausado manualmente desde el panel' : 'Reactivado manualmente desde el panel')
   ).slice(0, 120);
@@ -1853,6 +1923,10 @@ app.post('/api/chats/:jid/ai-pause', (req, res) => {
   });
   if (!chat) {
     return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
+  }
+  if (paused) {
+    wa.abortActiveSequence(chat.jid, 'pausa_manual_panel');
+    wa.cancelAulaPrimeFollowUp(chat.jid, { human: true });
   }
   // When user manually reactivates the bot on a chat, also clear any previous
   // "No comercial / personal" shield so the bot immediately responds on this chat.
@@ -1937,6 +2011,9 @@ initDatabase()
   .then(async (dbRes) => {
     if (dbRes.connected) {
       pushLog({ level: 'success', text: `Neon Postgres conectado y migraciones aplicadas (${dbRes.migrations.join(', ')}).` });
+      await syncLocalSalesEvents().catch(() => {
+        pushLog({ level: 'warn', text: 'No se pudo sincronizar la telemetría local con Postgres.' });
+      });
       const syncRes = await syncKnowledgeIndexToNeon().catch(() => ({ synced: false }));
       if (syncRes.synced) {
         pushLog({ level: 'info', text: `Índice de conocimiento sincronizado en Neon (${syncRes.pagesUpserted} páginas).` });
@@ -1948,7 +2025,7 @@ initDatabase()
   });
 
 server.listen(PORT, HOST, () => {
-  const url = `http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`;
+  const url = `http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${server.address().port}`;
   const aiInfo = resolveAiSettings(loadConfig());
   const kStats = getKnowledgeStats();
   console.log('');
@@ -1959,5 +2036,6 @@ server.listen(PORT, HOST, () => {
   console.log(`   Memoria producto: ${kStats.totalPages} páginas (${kStats.catalogVersion})`);
   console.log('======================================================');
   console.log('');
+  recordSalesEvent({ kind: 'connection', action: 'process_started', origin: 'provider' });
   wa.start();
 });

@@ -61,6 +61,8 @@ const state = {
   activeChatOrders: [],
   activePhoneRevealed: false,
   openChatSeq: 0,
+  pendingChatAiChanges: new Set(),
+  agentConfigRevision: 0,
   filter: 'all',
   dashLeadFilter: 'all',
   search: '',
@@ -510,7 +512,10 @@ $('pipelineAnalyzeBtn').addEventListener('click', () => runGlobalChatAnalysis($(
 
 // ==================== CONFIG, AI MODEL VERIFICATION & SAVING ====================
 function renderTopIndicators(summary) {
-  const botEnabled = Boolean(summary.botEnabled);
+  const revision = Number(summary.revision) || 1;
+  if (typeof summary.botEnabled !== 'boolean' || revision < state.agentConfigRevision) return;
+  state.agentConfigRevision = revision;
+  const botEnabled = summary.botEnabled;
   const hasKey = Boolean(summary.hasApiKey ?? summary.hasOpenAIKey);
   const model = summary.openaiModel || '';
 
@@ -2302,10 +2307,11 @@ $('businessFileInput').addEventListener('change', async (e) => {
 
 // ==================== FULL CONFIG HYDRATION & SAVE ====================
 function populateAllSettings(cfg) {
+  const isCurrentControl = (Number(cfg.revision) || 1) >= state.agentConfigRevision;
   state.config = cfg;
   state.offers = Array.isArray(cfg.offers) ? cfg.offers : [];
   state.savedToolkits = Array.isArray(cfg.savedToolkits) ? cfg.savedToolkits : [];
-  state.schedule = cfg.schedule || state.schedule;
+  if (isCurrentControl) state.schedule = cfg.schedule || state.schedule;
   state.training = cfg.training || { qaPairs: [], sources: [], doRules: [], dontRules: [] };
   state.keywordRules = Array.isArray(cfg.salesPlaybook?.keywordTriggers) ? cfg.salesPlaybook.keywordTriggers : [];
 
@@ -2323,8 +2329,10 @@ function populateAllSettings(cfg) {
   $('cfgTempVal').textContent = String(cfg.temperature ?? 0.35);
   $('cfgHistory').value = cfg.maxHistoryMessages ?? 16;
   $('cfgDelay').value = cfg.replyDelayMs ?? 9000;
-  $('cfgBotEnabled').checked = Boolean(cfg.botEnabled);
-  $('cfgPauseOnHuman').checked = Boolean(cfg.pauseOnHumanReply);
+  if (isCurrentControl) {
+    $('cfgBotEnabled').checked = Boolean(cfg.botEnabled);
+    $('cfgPauseOnHuman').checked = Boolean(cfg.pauseOnHumanReply);
+  }
   $('cfgReplyGroups').checked = Boolean(cfg.replyInGroups);
 
   const ab = cfg.antiBan || {};
@@ -2368,6 +2376,7 @@ function populateAllSettings(cfg) {
 
   renderTopIndicators({
     botEnabled: cfg.botEnabled,
+    revision: cfg.revision,
     aiProvider: provider,
     hasApiKey: Boolean(key || envHasAny),
     businessName: cfg.businessName,
@@ -2573,6 +2582,7 @@ async function fetchConfig() {
       fetch('/api/analytics'),
       fetch('/api/media').catch(() => null)
     ]);
+    if (!cfgRes.ok) throw new Error('No se pudo cargar la configuración.');
     const cfg = await cfgRes.json();
     const an = await anRes.json();
     if (mediaRes?.ok) {
@@ -2790,19 +2800,39 @@ document.querySelectorAll('.filter-tab').forEach((tab) => {
   });
 });
 
+function setActiveChatSnapshot(chat) {
+  if (!chat || chat.jid !== state.activeJid) return false;
+  const latest = [state.activeChatData, state.chats.find((item) => item.jid === chat.jid)].reduce((current, candidate) => {
+    if (candidate?.jid === chat.jid && (candidate.aiControlRevision || 0) > (current.aiControlRevision || 0)) return candidate;
+    return current;
+  }, chat);
+  state.activeChatData = latest === chat ? chat : {
+    ...chat,
+    aiPaused: latest.aiPaused,
+    aiControlRevision: latest.aiControlRevision,
+    crm: { ...chat.crm, pauseReason: latest.crm?.pauseReason, manualTakeoverAt: latest.crm?.manualTakeoverAt }
+  };
+  return true;
+}
+
 async function openChat(jid) {
   const reqSeq = ++state.openChatSeq;
+  const switching = state.activeJid !== jid;
   state.activeJid = jid;
   state.activePhoneRevealed = false;
   closeAllComposerPopovers();
+  if (switching) {
+    state.activeChatData = null;
+    state.activeChatOrders = [];
+    renderActiveChat();
+  }
   renderChatList();
   try {
     // Strictly read-only fetch (never changes global or thread control mode!)
     const res = await fetch(`/api/chats/${encodeURIComponent(jid)}`);
     if (!res.ok || reqSeq !== state.openChatSeq) return;
     const data = await res.json();
-    if (reqSeq !== state.openChatSeq) return;
-    state.activeChatData = data.chat;
+    if (reqSeq !== state.openChatSeq || !setActiveChatSnapshot(data.chat)) return;
     state.activeChatOrders = Array.isArray(data.orders) ? data.orders : [];
     renderActiveChat();
     if (data.chat?.unreadCount > 0) {
@@ -2815,7 +2845,7 @@ async function openChat(jid) {
 
 function renderActiveChat() {
   const chat = state.activeChatData;
-  if (!chat) {
+  if (!chat || chat.jid !== state.activeJid) {
     $('chatEmptyState').classList.remove('hidden');
     $('activeThread').classList.add('hidden');
     $('crmPanel').classList.add('hidden');
@@ -2874,6 +2904,7 @@ function renderActiveChat() {
 
   const aiActive = !chat.aiPaused;
   $('chatAiToggle').checked = aiActive;
+  $('chatAiToggle').disabled = state.pendingChatAiChanges.has(chat.jid);
   $('chatAiPill').classList.toggle('paused', !aiActive);
   $('chatAiPillLabel').textContent = aiActive ? 'Agente IA' : 'Manual';
 
@@ -2992,10 +3023,7 @@ async function patchCrm(jid, patch) {
       body: JSON.stringify(patch)
     });
     const data = await res.json();
-    if (data.ok && state.activeJid === jid) {
-      state.activeChatData = data.chat;
-      renderActiveChat();
-    }
+    if (data.ok && setActiveChatSnapshot(data.chat)) renderActiveChat();
     return data;
   } catch (err) {
     showToast(err.message, 'error');
@@ -3016,6 +3044,46 @@ $('saveCrmBtn').addEventListener('click', async () => {
   if (ok?.ok) showToast('Ficha actualizada.');
 });
 
+let paymentOperatorToken = '';
+let paymentOperatorPrompt = null;
+
+function askPaymentOperatorToken() {
+  if (paymentOperatorPrompt) return paymentOperatorPrompt;
+  paymentOperatorPrompt = new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.innerHTML = `
+      <form method="dialog">
+        <label for="paymentOperatorToken">Clave del asesor de pagos</label>
+        <input id="paymentOperatorToken" type="password" autocomplete="current-password" autofocus />
+        <div class="btn-row">
+          <button class="btn btn-secondary" value="cancel">Cancelar</button>
+          <button class="btn btn-primary" value="accept">Continuar</button>
+        </div>
+      </form>`;
+    dialog.addEventListener('close', () => {
+      const token = dialog.returnValue === 'accept' ? dialog.querySelector('input').value.trim() : '';
+      dialog.remove();
+      resolve(token);
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  }).finally(() => { paymentOperatorPrompt = null; });
+  return paymentOperatorPrompt;
+}
+
+async function paymentOperatorFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (paymentOperatorToken) headers.set('Authorization', `Bearer ${paymentOperatorToken}`);
+  const response = await fetch(url, { ...options, headers });
+  if (response.status !== 401) return response;
+  const challenge = await response.clone().json().catch(() => ({}));
+  if (challenge.code !== 'PAYMENT_OPERATOR_AUTH_REQUIRED') return response;
+  paymentOperatorToken = await askPaymentOperatorToken();
+  if (!paymentOperatorToken) return response;
+  headers.set('Authorization', `Bearer ${paymentOperatorToken}`);
+  return fetch(url, { ...options, headers });
+}
+
 if ($('btnConfirmDelivery')) {
   $('btnConfirmDelivery').addEventListener('click', async () => {
     if (!state.activeJid) return;
@@ -3028,14 +3096,13 @@ if ($('btnConfirmDelivery')) {
     btn.disabled = true;
     btn.textContent = 'Entregando material...';
     try {
-      const res = await fetch(`/api/chats/${encodeURIComponent(state.activeJid)}/confirm-delivery`, {
+      const res = await paymentOperatorFetch(`/api/chats/${encodeURIComponent(state.activeJid)}/confirm-delivery`, {
         method: 'POST'
       });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || 'No se pudo entregar el material');
-      state.activeChatData = data.chat;
-      renderActiveChat();
-      showToast('Pago confirmado y enlace privado enviado por WhatsApp.');
+      if (setActiveChatSnapshot(data.chat)) renderActiveChat();
+      showToast(data.alreadyDelivered ? 'Este pedido ya tiene un envío registrado.' : 'Pago confirmado y enlace privado enviado por WhatsApp.');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -3061,8 +3128,7 @@ $('btnAnalyzeSingleChat').addEventListener('click', async () => {
     const res = await fetch(`/api/ai/analyze-chat/${encodeURIComponent(state.activeJid)}`, { method: 'POST' });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'No se pudo analizar');
-    state.activeChatData = data.chat;
-    renderActiveChat();
+    if (setActiveChatSnapshot(data.chat)) renderActiveChat();
     showToast(`Clasificado: ${data.analysis.intentLabel} (${data.analysis.intentScore}%).`);
   } catch (err) {
     showToast(err.message, 'error');
@@ -3084,10 +3150,14 @@ function buildMessageBubbleHtml(m) {
   let author = '';
   if (m.fromMe && m.isAi) {
     author = `<div class="msg-author ai">${escapeHtml(m.senderName || 'Agente Comercial')}</div>`;
+  } else if (m.fromMe) {
+    author = `<div class="msg-author">${escapeHtml(m.author === 'operator' ? (m.senderName || 'Asesor del panel') : 'Sin identificar')}</div>`;
   } else if (!m.fromMe && m.senderName) {
     author = `<div class="msg-author">${escapeHtml(m.senderName)}</div>`;
   }
-  const checks = m.fromMe ? '<span class="msg-checks">✓✓</span>' : '';
+  const checks = m.fromMe
+    ? (m.deliveredAt ? '<span class="msg-checks" title="Entrega confirmada">✓✓</span>' : '<span class="msg-checks" title="Envío registrado">✓</span>')
+    : '';
   const isVideo = typeof m.mediaUrl === 'string' && /\.mp4($|\?)/i.test(m.mediaUrl);
   const mediaHtml = m.mediaUrl
     ? isVideo
@@ -3125,18 +3195,26 @@ function updateTypingIndicator() {
 }
 
 $('chatAiToggle').addEventListener('change', async (e) => {
-  if (!state.activeJid) return;
-  const paused = !e.target.checked;
-  const res = await fetch(`/api/chats/${encodeURIComponent(state.activeJid)}/ai-pause`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paused })
-  });
-  const data = await res.json();
-  if (data.ok) {
-    state.activeChatData = data.chat;
-    renderActiveChat();
-    showToast(paused ? 'Agente pausado en este chat.' : 'Agente IA reactivado.');
+  const jid = state.activeJid;
+  if (!jid || state.activeChatData?.jid !== jid || state.pendingChatAiChanges.has(jid)) return;
+  const toggle = e.currentTarget;
+  const paused = !toggle.checked;
+  state.pendingChatAiChanges.add(jid);
+  toggle.disabled = true;
+  try {
+    const res = await fetch(`/api/chats/${encodeURIComponent(jid)}/ai-pause`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo actualizar el control del chat.');
+    if (setActiveChatSnapshot(data.chat)) showToast(paused ? 'Agente pausado en este chat.' : 'Agente IA reactivado.');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.pendingChatAiChanges.delete(jid);
+    if (state.activeJid === jid) renderActiveChat();
   }
 });
 
@@ -3146,8 +3224,7 @@ $('clearChatBtn').addEventListener('click', async () => {
   const res = await fetch(`/api/chats/${encodeURIComponent(state.activeJid)}/clear`, { method: 'POST' });
   const data = await res.json();
   if (data.ok) {
-    state.activeChatData = data.chat;
-    renderActiveChat();
+    if (setActiveChatSnapshot(data.chat)) renderActiveChat();
     showToast('Historial local limpiado.');
   }
 });
@@ -3525,11 +3602,11 @@ socket.on('wa:chats', (chats) => {
   if (state.activeToolkit && $('subtab-offers-toolkit').classList.contains('active')) {
     renderToolkitResult(state.activeToolkit);
   }
-  if (state.activeJid && state.activeChatData) {
-    const match = state.chats.find((c) => c.jid === state.activeJid);
+  const active = state.activeChatData;
+  if (active && active.jid === state.activeJid) {
+    const match = state.chats.find((c) => c.jid === active.jid);
     if (match) {
-      state.activeChatData.aiPaused = match.aiPaused;
-      state.activeChatData.crm = match.crm;
+      setActiveChatSnapshot({ ...active, aiPaused: match.aiPaused, aiControlRevision: match.aiControlRevision, crm: match.crm });
       renderActiveChat();
     }
   }
@@ -3546,12 +3623,21 @@ socket.on('schedule:status', (scheduleStatus) => {
 });
 
 socket.on('wa:message', ({ jid, message }) => {
-  if (state.activeJid === jid && state.activeChatData) {
+  if (state.activeJid === jid && state.activeChatData?.jid === jid) {
     if (!state.activeChatData.messages.some((m) => m.id === message.id)) {
       state.activeChatData.messages.push(message);
       renderMessages($('messagesList'), $('messagesCanvas'), state.activeChatData.messages);
     }
   }
+});
+
+socket.on('wa:message-delivered', ({ jid, messageId, deliveredAt }) => {
+  if (state.activeJid !== jid || state.activeChatData?.jid !== jid) return;
+  const message = state.activeChatData?.messages?.find((item) => item.id === messageId);
+  if (!message) return;
+  message.status = 'delivered';
+  message.deliveredAt = deliveredAt;
+  renderMessages($('messagesList'), $('messagesCanvas'), state.activeChatData.messages);
 });
 
 socket.on('wa:typing', ({ jid, isTyping }) => {
@@ -3669,7 +3755,7 @@ function renderSalesDashboard(data) {
   renderSalesOrdersTable(data.orders || []);
 
   // Reconciliation OCR queue
-  renderSalesReceiptsQueue(data.pendingReceipts || [], data.orders || []);
+  renderSalesReceiptsQueue(data.pendingReceipts || [], data.orders || [], data.paymentAlerts || []);
 
   // SKUs & Private delivery form
   const skuBox = $('salesSkuCards');
@@ -3760,21 +3846,21 @@ function renderSalesOrdersTable(orders = []) {
     btn.addEventListener('click', async () => {
       const txRef = prompt('Ingresa el número de operación / referencia oficial verificado en tu Yape o banco (opcional):', '');
       if (txRef === null) return;
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.recOrd)}/reconcile`, {
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.recOrd)}/reconcile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ txRef, autoDeliver: true })
       });
       const d = await res.json();
       if (!d.ok) return showToast(d.error || 'No se pudo conciliar', 'error');
-      showToast(d.delivery?.ok === false ? `Pago confirmado, pero falta enlace: ${d.delivery.error}` : 'Pago confirmado y material enviado por WhatsApp.');
+      showToast(d.delivery?.ok === false ? `Pago confirmado. Entrega pendiente: ${d.delivery.error}` : 'Pago confirmado y material enviado por WhatsApp.');
       fetchSalesDashboard();
     });
   });
 
   tbody.querySelectorAll('[data-mark-del]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.markDel)}/mark-delivered`, {
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.markDel)}/mark-delivered`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Verificado por operador' })
@@ -3788,7 +3874,7 @@ function renderSalesOrdersTable(orders = []) {
 
   tbody.querySelectorAll('[data-send-mapas]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.sendMapas)}/send-mapas-offer`, { method: 'POST' });
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.sendMapas)}/send-mapas-offer`, { method: 'POST' });
       const d = await res.json();
       if (!d.ok) return showToast(d.error || 'Error', 'error');
       showToast('Promoción privada Mapas S/6 enviada al comprador.');
@@ -3799,7 +3885,7 @@ function renderSalesOrdersTable(orders = []) {
   tbody.querySelectorAll('[data-resend-ord]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm('¿Reenviar el acceso del material digital a este comprador? (Quedará auditado como reenvío, no como venta nueva)')) return;
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.resendOrd)}/deliver`, {
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.resendOrd)}/deliver`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isResend: true })
@@ -3812,7 +3898,7 @@ function renderSalesOrdersTable(orders = []) {
   });
 }
 
-function renderSalesReceiptsQueue(receipts = [], orders = []) {
+function renderSalesReceiptsQueue(receipts = [], orders = [], alerts = []) {
   const box = $('salesReceiptsQueue');
   if (!box) return;
   if (!receipts.length) {
@@ -3823,6 +3909,7 @@ function renderSalesReceiptsQueue(receipts = [], orders = []) {
   box.innerHTML = receipts
     .map((r) => {
       const ord = orders.find((o) => o.id === r.orderId);
+      const alert = alerts.find((item) => item.receiptId === r.id || (r.orderId && item.orderId === r.orderId));
       const o = r.ocr || {};
       const imgHtml = r.imageFile
         ? `<img src="/api/sales/receipt-image/${encodeURIComponent(r.imageFile)}" alt="Captura" />`
@@ -3836,6 +3923,7 @@ function renderSalesReceiptsQueue(receipts = [], orders = []) {
               <span class="status-badge ${r.ocrStatus === 'LEGIBLE' ? 'info' : 'warn'}">${escapeHtml(r.ocrStatus)}</span>
             </div>
             <div class="panel-sub" style="margin-top:4px;">${escapeHtml(r.reason || '')}</div>
+            ${alert ? `<p class="status-badge warn">Pago pendiente · ${escapeHtml(String(alert.elapsedMinutes))} min · ${escapeHtml(alert.assignedTo)}</p>` : ''}
             <div class="ocr-kv-grid">
               <div class="ocr-kv-item"><span>Tipo</span><strong>${escapeHtml(o.tipo || '—')}</strong></div>
               <div class="ocr-kv-item"><span>Importe OCR</span><strong>${escapeHtml(o.importe_visible || 'No legible')}</strong></div>
@@ -3863,21 +3951,21 @@ function renderSalesReceiptsQueue(receipts = [], orders = []) {
       const defRef = btn.dataset.rcptRef || '';
       const txRef = prompt('Verifica este pago en tu app de Yape/Banco e ingresa la referencia oficial:', defRef);
       if (txRef === null) return;
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.rcptConfirm)}/reconcile`, {
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.rcptConfirm)}/reconcile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ txRef, autoDeliver: true })
       });
       const d = await res.json();
       if (!d.ok) return showToast(d.error || 'No se pudo confirmar', 'error');
-      showToast('Pago conciliado y material entregado por WhatsApp.');
+      showToast(d.delivery?.ok === false ? `Pago conciliado. Entrega pendiente: ${d.delivery.error}` : 'Pago conciliado y material enviado por WhatsApp.');
       fetchSalesDashboard();
     });
   });
 
   box.querySelectorAll('[data-rcpt-clear]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const res = await fetch(`/api/sales/receipts/${encodeURIComponent(btn.dataset.rcptClear)}/request-clear`, { method: 'POST' });
+      const res = await paymentOperatorFetch(`/api/sales/receipts/${encodeURIComponent(btn.dataset.rcptClear)}/request-clear`, { method: 'POST' });
       const d = await res.json();
       if (!d.ok) return showToast(d.error || 'Error', 'error');
       showToast('Solicitud de captura clara enviada al cliente.');
@@ -3908,7 +3996,6 @@ if ($('btnSavePrivateDelivery')) {
     const libroLink = $('privLibroLink').value.trim();
     const privateDelivery = {
       enabled: Boolean(libroLink),
-      yapeNumber: $('privYapeNum').value.trim() || '934 468 688',
       yapeHolder: $('privYapeHolder')?.value.trim() || '',
       libroLink,
       deliveryLink: libroLink,
