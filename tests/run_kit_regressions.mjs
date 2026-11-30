@@ -124,6 +124,17 @@ function createMockWhatsApp() {
   return { wa, sent };
 }
 
+async function customerTurn(wa, jid, id, text, pushName) {
+  await wa.handleIncomingUpsert({
+    key: { remoteJid: jid, id, fromMe: false },
+    messageTimestamp: Math.floor(Date.now() / 1000),
+    pushName,
+    message: { conversation: text }
+  }, 'notify');
+  await new Promise((resolve) => setTimeout(resolve, wa.testTimingOverrides.initialDelayMs + 20));
+  await wa.chatLocks.get(jid);
+}
+
 function norm(s = '') {
   return String(s || '')
     .toLowerCase()
@@ -296,13 +307,15 @@ try {
     const { wa, sent } = createMockWhatsApp();
     const jid = '51980000009@s.whatsapp.net';
     getOrCreateChat(jid, { name: 'Compradora Decidida' });
-    wa.processBufferedCustomerTurn(jid, jid, 'Ya quiero comprar, pase su yape', 'Compradora Decidida');
-    await wa.chatLocks.get(jid);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].hasImage, true, 'Envía QR');
-    assert.ok(/S\/?\s*10/i.test(sent[0].caption));
-    assert.ok(/comprobante/i.test(sent[0].caption));
-    assert.ok(!/drive\.google/i.test(sent[0].caption), 'No entrega acceso');
+    await customerTurn(wa, jid, 'kit_buy_intent', 'Ya quiero comprar, pase su yape', 'Compradora Decidida');
+    assert.equal(sent.length, 2);
+    assert.equal(sent[0].hasImage, false, 'El número llega como texto independiente');
+    assert.match(sent[0].text, /934\s*468\s*688/);
+    assert.match(sent[0].text, /S\/?\s*10/i);
+    assert.match(sent[0].text, /comprobante/i);
+    assert.equal(sent[1].hasImage, true, 'Envía QR en el mismo turno');
+    assert.match(sent[1].caption, /S\/?\s*10/i);
+    assert.ok(!sent.some((item) => /drive\.google/i.test(item.text || item.caption)), 'No entrega acceso');
     assert.equal(getOrdersByJid(jid)[0].amountCents, 1000);
   });
 
@@ -334,12 +347,11 @@ try {
     const { wa, sent } = createMockWhatsApp();
     const jid = '51980000012@s.whatsapp.net';
     getOrCreateChat(jid, { name: 'Pide Tarjetas' });
-    wa.processBufferedCustomerTurn(jid, jid, 'Muestre unas tarjetitas del bono', 'Pide Tarjetas');
-    await wa.chatLocks.get(jid);
-    assert.equal(sent.length, 2, 'Debe enviar exactamente tarjetas_p002 y tarjetas_p004');
-    assert.equal(sent[0].hasImage, true);
-    assert.equal(sent[1].hasImage, true);
-    assert.ok(!/drive\.google/i.test(sent[0].caption), 'Nunca envía enlace completo');
+    await customerTurn(wa, jid, 'kit_tarjetas', 'Muestre unas tarjetitas del bono', 'Pide Tarjetas');
+    assert.equal(sent.filter((item) => item.hasImage).length, 3, 'Envía las tres vistas nuevas del bono');
+    assert.ok(sent.some((item) => /200 tarjetas incluidas/i.test(item.text || item.caption)));
+    assert.match(sent.at(-1).caption, /te paso los datos de Yape/i);
+    assert.ok(!sent.some((item) => /drive\.google/i.test(item.text || item.caption)), 'Nunca envía enlace completo');
   });
 
   // 13. mapas_elegibles
@@ -548,6 +560,9 @@ try {
     const { wa, sent } = createMockWhatsApp();
     const jid = '51980000025@s.whatsapp.net';
     getOrCreateChat(jid, { name: 'Promo Una Vez' });
+    const contactAt = Date.now();
+    appendMessage(jid, { id: 'kit_mapas_opt_in', fromMe: false, text: 'Acepto recibir ofertas de Aula Prime', timestamp: contactAt });
+    updateChatCrm(jid, { outreach: { marketingConsentAt: contactAt } });
     const oL = createOrReuseOpenOrder({ jid, chatName: 'Promo Una Vez', sku: 'LIBRO_CAPI', config: loadConfig() });
     reconcileOrderByOperator({ orderId: oL.order.id, txRef: 'L-25' });
     const del = markOrderDeliveredManually(oL.order.id);
@@ -655,6 +670,10 @@ try {
       'notify'
     );
     assert.equal(loadConfig().botEnabled, true);
+    assert.equal(getChatByJid(jidA).aiPaused, false, 'El eco de una salida sin origen identificado no toma control');
+    assert.equal(getChatByJid(jidA).messages.find((message) => message.id === 'human_phone_30')?.author, 'unknown');
+    const { message } = await wa.sendManualMessage(jidA, 'Hola, soy del equipo de Aula Prime');
+    assert.equal(message.author, 'operator');
     assert.equal(getChatByJid(jidA).aiPaused, true);
     assert.equal(getChatByJid(jidB).aiPaused, false);
   });
@@ -813,12 +832,12 @@ try {
     getOrCreateChat(jid, { name: 'Interrumpe Para Pagar' });
     const dummySeq = { aborted: false, cancelSleep: null };
     wa.activeSequences.set(jid, dummySeq);
-    wa.processBufferedCustomerTurn(jid, jid, 'Lo compro, de cuánto es el yape?', 'Interrumpe Para Pagar');
-    await wa.chatLocks.get(jid);
+    await customerTurn(wa, jid, 'kit_interrupt_for_payment', 'Lo compro, de cuánto es el yape?', 'Interrumpe Para Pagar');
     assert.equal(dummySeq.aborted, true, 'Secuencia previa detenida');
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].hasImage, true, 'Envía QR');
-    assert.ok(/S\/?\s*10/.test(sent[0].caption));
+    assert.equal(sent.length, 2);
+    assert.match(sent[0].text, /934\s*468\s*688/);
+    assert.match(sent[0].text, /S\/?\s*10/);
+    assert.equal(sent[1].hasImage, true, 'Envía QR');
   });
 
   // 43. uno_dos_16 (1 buyer, 2 paid & delivered orders: Libro S/10 + Mapas S/6 = S/16.00 net, coherent across Panel, Embudo & Ventas!)

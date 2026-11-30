@@ -8,6 +8,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/sales-workspace.css" />
 </head>
 <body>
   <div class="app-shell">
@@ -344,6 +345,8 @@
                   </div>
                   <button type="button" class="link-btn" id="btnUseSuggestedReply">Usar sugerencia</button>
                 </div>
+                <p class="chat-sale-context hidden" id="chatSaleContext"></p>
+                <button type="button" class="btn btn-secondary btn-xs hidden" id="takeCommercialChat">Tomar chat</button>
 
                 <div class="messages-viewport" id="messagesCanvas">
                   <div class="messages-stream" id="messagesList"></div>
@@ -564,6 +567,10 @@
                 </div>
                 <div id="salesDailyChart" class="sales-daily-bars"></div>
               </div>
+              <div class="panel-card">
+                <h3>Embudo por anuncio</h3>
+                <div id="salesAdFunnel"></div>
+              </div>
             </div>
 
             <!-- Subtab: Tabla de Ventas -->
@@ -652,8 +659,8 @@
                     <p class="panel-sub">Estos enlaces y cuentas bancarias nunca se envían al modelo Gemini.</p>
                     <div class="form-grid-2" style="margin-top:10px;">
                       <div class="field">
-                        <label for="privYapeNum">Número oficial de Yape (YAPE_NUMERO)</label>
-                        <input type="text" id="privYapeNum" placeholder="934 468 688" />
+                        <label for="privYapeNum">Número oficial de Yape (catálogo)</label>
+                        <input type="text" id="privYapeNum" readonly />
                       </div>
                       <div class="field">
                         <label for="privYapeHolder">Titular autorizado Yape (solo si preguntan)</label>
@@ -912,15 +919,19 @@
               </div>
               <div class="toolbar-actions">
                 <button class="btn btn-primary" id="saveScheduleBtn">Guardar horario</button>
-                <button class="btn btn-primary hidden" id="saveTrainingBtn">Guardar entrenamiento</button>
                 <button class="btn btn-primary hidden" id="btnNewKeywordRule">Nueva regla</button>
-                <button class="btn btn-secondary btn-sm hidden" id="resetSandboxBtn">Reiniciar chat</button>
-                <button class="btn btn-primary hidden" id="savePlaybookBtn">Guardar estrategia</button>
               </div>
             </div>
 
             <!-- Subtab 5.1: Sleep Schedule & Overnight Guard -->
             <div class="subtab-panel active" id="subtab-agent-schedule">
+              <dl class="agent-status-strip">
+                <div><dt>Modo de atención</dt><dd id="guardAgentMode">—</dd></div>
+                <div><dt>Conexión de WhatsApp</dt><dd id="guardWaStatus">—</dd></div>
+                <div><dt>Agente asignado al canal</dt><dd id="guardChannelAgent">Aula Prime</dd></div>
+                <div><dt>Control del chat</dt><dd id="guardChatControl">Abre una conversación para revisar su control.</dd></div>
+              </dl>
+              <button type="button" class="btn btn-secondary btn-sm agent-manual-link" id="tryManualReplyBtn">Probar una respuesta manual en Conversaciones</button>
               <div class="mode-cards-grid" id="scheduleModeGrid">
                 <button type="button" class="mode-card active" data-sch-mode="sleep">
                   <div class="mode-card-top">
@@ -946,6 +957,10 @@
                     <strong>Pausado</strong>
                   </div>
                   <span>Desactiva todas las respuestas automáticas. Control 100% manual.</span>
+                </button>
+                <button type="button" class="mode-card" data-sch-mode="suggest">
+                  <strong>Sugerir</strong>
+                  <span>El asesor puede pedir un borrador y decide si lo envía.</span>
                 </button>
               </div>
               <input type="hidden" id="schModeInput" value="sleep" />
@@ -1057,31 +1072,55 @@
             <div class="subtab-panel" id="subtab-agent-training">
               <div class="two-col-layout">
                 <!-- Left: Q&A Trainer + Guardrails -->
-                <div class="stack-col">
-                  <div class="panel-card">
-                    <div class="panel-head compact">
+                <div class="stack-col" id="trainingEditorSlot">
+                  <section class="sales-script-editor" id="salesScriptEditor" aria-labelledby="salesScriptTitle">
+                    <div class="sales-panel-heading">
                       <div>
-                        <h3>Preguntas y respuestas entrenadas (Q&amp;A)</h3>
-                        <p class="panel-sub">Enseña respuestas exactas a dudas frecuentes de tus clientes</p>
+                        <h3 id="salesScriptTitle">Guion de venta</h3>
+                        <p id="trainingRevisionLabel" aria-live="polite">Cargando revisión activa…</p>
+                        <p id="trainingModelLabel"></p>
                       </div>
-                      <button type="button" class="btn btn-secondary btn-xs" id="btnAddQaPair">Añadir pregunta</button>
                     </div>
-                    <div class="editor-stack" id="qaPairsList"></div>
-                  </div>
-
-                  <div class="panel-card">
-                    <h3>Reglas de conducta (Qué hacer / Qué evitar)</h3>
-                    <p class="panel-sub">Límites claros que el agente respeta en cada respuesta.</p>
-
-                    <div class="field" style="margin-top: 12px;">
-                      <label for="trDoRules">SIEMPRE hacer (una regla por línea)</label>
-                      <textarea id="trDoRules" rows="4" placeholder="Ej. Saludar con amabilidad y responder en máximo 3 líneas."></textarea>
+                    <div class="sales-script-catalog">
+                      <div><strong id="scriptCatalogTitle">Apuntes de Inglés del Profesor Capi</strong><span id="scriptCatalogDetails">Cargando oferta del catálogo…</span></div>
+                      <button type="button" class="sales-text-button" id="scriptCatalogLink">Ver catálogo</button>
                     </div>
                     <div class="field">
-                      <label for="trDontRules">NUNCA decir o hacer (una regla por línea)</label>
-                      <textarea id="trDontRules" rows="4" placeholder="Ej. Nunca inventar precios ni dar descuentos fuera de las ofertas activas."></textarea>
+                      <label for="trTone">Personalidad</label>
+                      <textarea id="trTone" rows="4" maxlength="800"></textarea>
                     </div>
-                  </div>
+                    <div class="field">
+                      <label for="trGoal">Objetivo</label>
+                      <textarea id="trGoal" rows="6" maxlength="1600"></textarea>
+                    </div>
+                    <div class="field">
+                      <label for="trAdditionalInfo">Información adicional</label>
+                      <textarea id="trAdditionalInfo" rows="4" maxlength="1600"></textarea>
+                    </div>
+                    <details class="sales-disclosure">
+                      <summary>Reglas específicas</summary>
+                      <div class="field">
+                        <label for="trDoRules">Qué hacer (una por línea)</label>
+                        <textarea id="trDoRules" rows="3"></textarea>
+                      </div>
+                      <div class="field">
+                        <label for="trDontRules">Qué evitar (una por línea)</label>
+                        <textarea id="trDontRules" rows="3"></textarea>
+                      </div>
+                    </details>
+                    <details class="sales-disclosure">
+                      <summary>Respuestas frecuentes</summary>
+                      <div class="editor-stack" id="qaPairsList"></div>
+                      <button type="button" class="btn btn-secondary btn-sm" id="btnAddQaPair">Añadir pregunta</button>
+                    </details>
+                    <div class="sales-script-actions">
+                      <button type="button" class="btn btn-secondary btn-sm" id="saveTrainingDraftBtn">Guardar borrador</button>
+                      <button type="button" class="btn btn-primary btn-sm" id="saveTrainingBtn">Activar revisión</button>
+                    </div>
+                    <button type="button" class="sales-text-button" id="restoreTrainingBtn" hidden>Recuperar revisión anterior</button>
+                    <button type="button" class="sales-text-button" id="tryTrainingBtn">Probar este guion</button>
+                    <button type="button" class="sales-text-button" id="loadPracticeDraftBtn">Cargar guion de práctica</button>
+                  </section>
                 </div>
 
                 <!-- Right: Knowledge Sources (URL, Docs, Learn from Real Chats) -->
@@ -1231,97 +1270,120 @@
 
             <!-- Subtab 5.4: Live Sales Simulator + Commercial Strategy -->
             <div class="subtab-panel" id="subtab-agent-simulator">
-              <div class="simulator-layout">
+              <div class="sales-workspace" id="salesWorkspace" data-mobile-pane="test" data-ui>
+                <div class="sales-workspace-heading">
+                  <h2>Simulador de ventas</h2>
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-secondary btn-sm" id="openSalesPractice">Práctica y resultados</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-run-sales-demo>Ver flujo completo</button>
+                  </div>
+                </div>
+                <div class="sales-mobile-bar">
+                  <button type="button" class="sales-text-button" id="sandboxExitBtn">Volver</button>
+                  <button type="button" class="sales-text-button" id="openMobilePractice">Resultados</button>
+                  <div class="sales-mobile-switch" role="group" aria-label="Vista del simulador">
+                    <button type="button" data-sales-pane="test" aria-pressed="true">Probar</button>
+                    <button type="button" data-sales-pane="configure" aria-pressed="false">Configurar</button>
+                  </div>
+                </div>
+                <div class="simulator-layout">
+                <div class="sales-editor-slot" id="simulatorEditorSlot"></div>
+                <div class="sales-testing-pane">
                 <div class="simulator-chat-card">
                   <div class="sim-top-bar">
-                    <div>
-                      <strong>Simulador en vivo (Reglas + Entrenamiento + IA)</strong>
-                      <span>Ejecuta exactamente el mismo motor que tu WhatsApp real, incluyendo palabras clave, menús y guardia nocturna.</span>
+                    <div class="sales-chat-identity">
+                      <span class="capi-simulator-avatar"><img src="/media/Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg" alt="" /></span>
+                      <div>
+                        <strong>Profesor Capi</strong>
+                        <span>Chat de prueba</span>
+                      </div>
                     </div>
-                    <div class="btn-row">
-                      <label class="sim-sleep-check" title="Simula cómo responde el agente mientras duermes">
-                        <input type="checkbox" id="simSleepModeCheck" checked />
-                        <span>Horario nocturno</span>
-                      </label>
-                      <span class="model-runtime-pill" id="simModelPill">Motor listo</span>
+                    <div class="sales-chat-tools">
+                      <span class="sales-simulation-label">Simulación</span>
+                      <button type="button" class="sales-text-button" id="resetSandboxBtn">Reiniciar</button>
                     </div>
                   </div>
 
-                  <div class="sim-error-banner hidden" id="simErrorBanner">
+                  <div class="sim-error-banner hidden" id="simErrorBanner" role="alert">
                     <span id="simErrorText"></span>
-                    <button type="button" class="btn btn-secondary btn-xs" data-go-settings="ai">Revisar motor IA</button>
                   </div>
 
-                  <div class="messages-viewport" id="sandboxCanvas">
-                    <div class="messages-stream" id="sandboxMessages"></div>
+                  <div class="messages-viewport" id="sandboxCanvas" tabindex="0" aria-label="Conversación de prueba">
+                    <div id="sandboxMessages" role="log" aria-live="polite"></div>
                     <div class="typing-indicator hidden" id="sandboxTyping">
                       <span class="typing-dots"><i></i><i></i><i></i></span>
-                      <span>Procesando respuesta...</span>
+                      <span>Preparando respuesta…</span>
                     </div>
                   </div>
 
-                  <div class="sim-scenarios">
-                    <button type="button" class="scenario-pill" data-sandbox-prompt="Hola, quiero información sobre los Apuntes de Inglés del Profesor Capi.">Anuncio Meta (5 páginas)</button>
-                    <button type="button" class="scenario-pill" data-sandbox-prompt="¿Sirve para pedir comida cuando viaje?">Pregunta puntual (pág. 296)</button>
-                    <button type="button" class="scenario-pill" data-sandbox-prompt="Muestre unas tarjetitas del bono">Ver tarjetas bono</button>
-                    <button type="button" class="scenario-pill" data-sandbox-prompt="Manda el video">Video demo 20s</button>
-                    <button type="button" class="scenario-pill" data-sandbox-prompt="¿Cuánto cuestan los Mapas Mentales?">Probar bloqueo Mapas</button>
-                  </div>
-                  <div style="padding: 6px 14px 0; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:12px; color:var(--ink-secondary);">
-                    <label class="prop-checkbox" style="margin:0;">
-                      <input type="checkbox" id="simMapasEligCheck" />
-                      <span>Simular comprador verificado (ya pagó y recibió el libro → habilita oferta Mapas S/6)</span>
-                    </label>
-                  </div>
-
-                  <form class="composer-box compact" id="sandboxForm">
-                    <textarea id="sandboxInput" rows="1" placeholder="Escribe como cliente (ej. &quot;menu&quot;, luego &quot;1&quot;, o una pregunta abierta)..."></textarea>
-                    <button type="submit" class="send-submit">Enviar</button>
+                  <form class="sales-composer" id="sandboxForm">
+                    <label class="sr-only" for="sandboxInput">Mensaje de prueba</label>
+                    <textarea id="sandboxInput" rows="1" maxlength="3500" placeholder="Escribe como cliente"></textarea>
+                    <button type="submit" class="btn btn-primary" id="sendSandboxBtn">Enviar</button>
                   </form>
                 </div>
-
-                <aside class="panel-card sim-radar-card">
-                  <h3>Diagnóstico en tiempo real</h3>
-                  <p class="panel-sub">Origen de la respuesta y clasificación CRM.</p>
-
-                  <div class="intent-card">
-                    <div class="intent-row">
-                      <span>Probabilidad de compra</span>
-                      <strong id="sbScoreVal">0%</strong>
-                    </div>
-                    <div class="intent-track">
-                      <div class="intent-bar" id="sbScoreBar" style="width: 0%"></div>
-                    </div>
+                <div class="sales-scenarios sandbox-scenarios" aria-label="Casos de prueba">
+                  <button type="button" data-sandbox-prompt="¿Cuánto cuesta?">Pedir precio</button>
+                  <button type="button" data-sandbox-prompt="Quiero muestra">Pedir muestras</button>
+                  <button type="button" data-sandbox-prompt="¿Cómo pago?">Pagar con Yape</button>
+                  <button type="button" data-sandbox-action="receipt">Comprobante pendiente</button>
+                  <button type="button" id="sandboxYesBtn">Probar «sí» contextual</button>
+                  <button type="button" class="sales-demo-mobile" data-run-sales-demo>Ver flujo completo</button>
+                </div>
+                <div class="sales-payment-controls" id="sandboxPaymentControls" hidden>
+                  <p id="sandboxPaymentState" aria-live="polite"></p>
+                  <div class="sales-scenarios">
+                    <button type="button" data-sandbox-action="wait_payment" id="sandboxWaitPayBtn" hidden>Simular 10 min de espera</button>
+                    <button type="button" data-sandbox-action="confirm" id="sandboxConfirmBtn" hidden>Confirmar pago de prueba</button>
+                    <button type="button" data-sandbox-action="ack" id="sandboxAckBtn" hidden>Simular acuse</button>
                   </div>
-
-                  <div class="radar-list">
-                    <div class="radar-row">
-                      <span>Motor / Regla ejecutada</span>
-                      <strong id="sbSource">—</strong>
-                    </div>
-                    <div class="radar-row">
-                      <span>Etapa detectada</span>
-                      <strong id="sbStageBadge"><span class="stage-pill new">Nuevo</span></strong>
-                    </div>
-                    <div class="radar-row">
-                      <span>Interés</span>
-                      <strong id="sbInterest">—</strong>
-                    </div>
-                    <div class="radar-row">
-                      <span>Objeción</span>
-                      <strong id="sbObjection">Ninguna</strong>
-                    </div>
-                    <div class="radar-row">
-                      <span>Derivación</span>
-                      <strong id="sbHuman">Agente atendiendo</strong>
-                    </div>
-                    <div class="radar-row">
-                      <span>Latencia</span>
-                      <strong id="sbLatency">—</strong>
-                    </div>
+                </div>
+                <details class="sales-disclosure sandbox-diagnostics">
+                  <summary>Detalle del operador</summary>
+                  <dl>
+                    <div><dt>Motivo</dt><dd id="sbSource">—</dd></div>
+                    <div><dt>Etapa</dt><dd id="sbStageBadge">Nuevo</dd></div>
+                    <div><dt>Adjuntos previstos</dt><dd id="sbAttachments">—</dd></div>
+                    <div><dt>Latencia de simulación</dt><dd id="sbLatency">—</dd></div>
+                  </dl>
+                  <div class="sales-test-options">
+                    <label><input type="checkbox" id="simSleepModeCheck" /> Simular guardia nocturna</label>
+                    <label><input type="checkbox" id="simFailQrCheck" /> Simular fallo del QR de Yape</label>
+                    <button type="button" class="sales-text-button" data-sandbox-action="retry_qr" id="sandboxRetryBtn" hidden>Reintentar adjunto</button>
+                    <button type="button" class="sales-text-button" data-sandbox-action="eligible">Probar oferta a comprador</button>
                   </div>
-                </aside>
+                </details>
+                <span id="simModelPill" hidden></span>
+                </div>
+                </div>
               </div>
+
+              <details class="strategy-accordion commercial-practice" id="commercialPractice">
+                <summary>Práctica automática y resultados</summary>
+                <form class="practice-schedule-form" id="salesPracticeSettings">
+                  <label><input type="checkbox" name="enabled" /> Práctica automática</label>
+                  <label>Hora de Lima <input type="time" name="time" required /></label>
+                  <label>Casos <input type="number" name="cases" min="1" max="12" required /></label>
+                  <label>Máximo de llamadas <input type="number" name="maxCalls" min="0" max="1000" required /></label>
+                  <label>Máximo de tokens <input type="number" name="maxTokens" min="0" max="200000" required /></label>
+                  <button class="btn btn-secondary" type="submit">Guardar horario</button>
+                </form>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-primary" id="executeSalesPractice">Ejecutar práctica</button>
+                  <button type="button" class="btn btn-secondary" id="refreshSalesPractice">Actualizar resultados</button>
+                  <span id="salesPracticeMessage" role="status"></span>
+                </div>
+                <details class="sales-disclosure">
+                  <summary>Medición de proveedores con un caso ficticio</summary>
+                  <form id="practiceProviderForm" class="practice-schedule-form">
+                    <label>Proveedor <select name="provider"><option value="groq">Groq · GPT OSS 120B</option><option value="qwen">Groq · Qwen</option><option value="gemini">Gemini</option><option value="cloudflare">Workers AI</option></select></label>
+                    <button class="btn btn-secondary" type="submit">Medir proveedor</button>
+                  </form>
+                  <ul id="practiceProviderResults"></ul>
+                </details>
+                <div id="salesPracticeResults"></div>
+                <div id="salesPracticeDetail"></div>
+              </details>
 
               <!-- Collapsible Commercial Strategy, Objections, Auto-Followup & Quick Replies -->
               <details class="strategy-accordion">
@@ -1398,6 +1460,7 @@
                     </div>
                   </div>
                 </div>
+                <div class="sales-strategy-actions"><button type="button" class="btn btn-secondary" id="savePlaybookBtn">Guardar estrategia</button></div>
               </details>
             </div>
           </div>
@@ -1929,5 +1992,6 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/app.js"></script>
+  <script src="/practice-workspace.js"></script>
 </body>
 </html>

@@ -37,9 +37,11 @@ const state = {
   schedule: null,
   scheduleStatus: null,
   training: { qaPairs: [], sources: [], doRules: [], dontRules: [] },
+  trainingEdited: false,
+  trainingDraftSaved: false,
+  trainingBaseRevision: 0,
   keywordRules: [],
   mediaFiles: [],
-  sandboxSentRuleIds: [],
   analytics: {
     totalLeads: 0,
     unreadTotal: 0,
@@ -61,13 +63,16 @@ const state = {
   activeChatOrders: [],
   activePhoneRevealed: false,
   openChatSeq: 0,
+  pendingChatAiChanges: new Set(),
+  agentConfigRevision: 0,
   filter: 'all',
   dashLeadFilter: 'all',
   search: '',
   typingByJid: {},
   logs: [],
   sandboxHistory: [],
-  sandboxPendingMenuRuleId: '',
+  sandboxSession: '',
+  sandboxBusy: false,
   crmPanelOpen: true
 };
 
@@ -147,7 +152,29 @@ async function copyText(text, label = 'Copiado al portapapeles.') {
 }
 
 // ==================== NAVIGATION & SUBTABS ====================
-function switchView(viewName) {
+const agentFragments = {
+  'agent-simulator': '#simulador',
+  'agent-training': '#entrenamiento'
+};
+
+function updateAgentFragment(subtabId) {
+  const current = window.location.hash;
+  const next = agentFragments[subtabId] || '';
+  if (current === next || (!next && !Object.values(agentFragments).includes(current))) return;
+  const url = new URL(window.location.href);
+  url.hash = next;
+  window.history.replaceState(window.history.state, '', url);
+}
+
+function openAgentFragment() {
+  const subtab = Object.keys(agentFragments).find((id) => agentFragments[id] === window.location.hash);
+  if (!subtab) return;
+  if (!$('view-agent').classList.contains('active')) switchView('agent', false);
+  if (subtab === 'agent-simulator') setSalesMobilePane('test');
+  activateSubtab('agentSubtabs', subtab);
+}
+
+function switchView(viewName, updateFragment = true) {
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
   const target = $(`view-${viewName}`);
   if (target) target.classList.add('active');
@@ -159,6 +186,9 @@ function switchView(viewName) {
   const [title, sub] = VIEW_META[viewName] || ['Business Agent', ''];
   $('topbarTitle').textContent = title;
   $('topbarSubtitle').textContent = sub;
+  if (updateFragment) {
+    updateAgentFragment(viewName === 'agent' ? $('agentSubtabs').querySelector('.subtab.active')?.dataset.subtab : '');
+  }
 
   if (viewName === 'pipeline') renderKanban();
   if (viewName === 'sales') fetchSalesDashboard();
@@ -199,13 +229,17 @@ function activateSubtab(groupId, subtabId) {
       syncSelectedOfferToolkit();
     }
   } else if (groupId === 'agentSubtabs') {
+    if (view.classList.contains('active')) updateAgentFragment(subtabId);
     $('saveScheduleBtn').classList.toggle('hidden', subtabId !== 'agent-schedule');
-    $('saveTrainingBtn').classList.toggle('hidden', subtabId !== 'agent-training');
     $('btnNewKeywordRule').classList.toggle('hidden', subtabId !== 'agent-keywords');
-    $('resetSandboxBtn').classList.toggle('hidden', subtabId !== 'agent-simulator');
-    $('savePlaybookBtn').classList.toggle('hidden', subtabId !== 'agent-simulator');
     if (subtabId === 'agent-schedule') renderSchedulePanel();
-    if (subtabId === 'agent-training') renderTrainingHub();
+    if (['agent-training', 'agent-simulator'].includes(subtabId)) {
+      const inSimulator = subtabId === 'agent-simulator';
+      $(inSimulator ? 'simulatorEditorSlot' : 'trainingEditorSlot').append($('salesScriptEditor'));
+      $('tryTrainingBtn').hidden = inSimulator;
+      renderTrainingHub();
+      if (inSimulator) $('sandboxCanvas').scrollTop = $('sandboxCanvas').scrollHeight;
+    }
     if (subtabId === 'agent-keywords') renderKeywordRulesGrid();
   } else if (groupId === 'settingsSubtabs') {
     $('saveAiBtn').classList.toggle('hidden', subtabId !== 'settings-ai');
@@ -299,7 +333,23 @@ function renderWaStatus() {
 
   renderSetupStrip();
   renderScheduleIndicators();
+  renderGuardStates();
 }
+
+function renderGuardStates() {
+  $('guardChannelAgent').textContent = (state.config?.assistantName || 'Aula Prime') + ' · WhatsApp';
+  $('guardWaStatus').textContent = {
+    connected: 'WhatsApp conectado', disconnected: 'WhatsApp desconectado',
+    qr: 'Esperando escaneo del QR', suspended: 'Cuenta restringida'
+  }[state.wa.status] || 'Conectando…';
+  $('guardAgentMode').textContent = state.scheduleStatus?.statusLabel || 'Cargando modo del agente…';
+  const chat = state.activeChatData;
+  $('guardChatControl').textContent = chat
+    ? (chat.aiPaused ? chat.crm?.pauseReason || 'Pausado por asesor' : 'Agente habilitado para este chat')
+    : 'Abre una conversación para revisar su control.';
+}
+
+$('tryManualReplyBtn').addEventListener('click', () => switchView('chats'));
 
 function renderSetupStrip() {
   const waOk = state.wa.status === 'connected';
@@ -510,7 +560,10 @@ $('pipelineAnalyzeBtn').addEventListener('click', () => runGlobalChatAnalysis($(
 
 // ==================== CONFIG, AI MODEL VERIFICATION & SAVING ====================
 function renderTopIndicators(summary) {
-  const botEnabled = Boolean(summary.botEnabled);
+  const revision = Number(summary.revision) || 1;
+  if (typeof summary.botEnabled !== 'boolean' || revision < state.agentConfigRevision) return;
+  state.agentConfigRevision = revision;
+  const botEnabled = summary.botEnabled;
   const hasKey = Boolean(summary.hasApiKey ?? summary.hasOpenAIKey);
   const model = summary.openaiModel || '';
 
@@ -1356,6 +1409,7 @@ function renderScheduleTimeline() {
 }
 
 function renderSchedulePanel() {
+  renderGuardStates();
   const sch = state.schedule || state.config?.schedule || {
     mode: 'sleep',
     startTime: '22:00',
@@ -1546,8 +1600,12 @@ function renderTrainingHub() {
 
   renderQaPairsEditor(tr.qaPairs || []);
   renderTrainingSourcesList(tr.sources || []);
+  $('trTone').value = tr.tone || '';
+  $('trGoal').value = tr.goal || '';
+  $('trAdditionalInfo').value = tr.additionalInfo || '';
   $('trDoRules').value = (tr.doRules || []).join('\n');
   $('trDontRules').value = (tr.dontRules || []).join('\n');
+  renderTrainingRevision();
 }
 
 function renderQaPairsEditor(items = []) {
@@ -1757,6 +1815,9 @@ $('btnLearnFromChats').addEventListener('click', async () => {
 
 function readTrainingFromDom() {
   return {
+    tone: $('trTone').value.trim(),
+    goal: $('trGoal').value.trim(),
+    additionalInfo: $('trAdditionalInfo').value.trim(),
     qaPairs: readQaPairsFromDom(),
     sources: state.training?.sources || [],
     doRules: $('trDoRules').value.split('\n').map((s) => s.trim()).filter(Boolean),
@@ -1764,22 +1825,110 @@ function readTrainingFromDom() {
   };
 }
 
+const trainingDraftKey = 'aula-prime.training-draft';
+
+function readTrainingDraft() {
+  for (const name of ['localStorage', 'sessionStorage']) {
+    try {
+      const draft = JSON.parse(window[name].getItem(trainingDraftKey));
+      if (draft?.training) return draft;
+    } catch {}
+  }
+}
+
+function removeTrainingDraft() {
+  for (const name of ['localStorage', 'sessionStorage']) {
+    try { window[name].removeItem(trainingDraftKey); } catch {}
+  }
+}
+
+function renderTrainingRevision() {
+  $('trainingModelLabel').textContent = state.config?.openaiModel ? 'Modelo del agente · ' + state.config.openaiModel : '';
+  const revision = state.config?.trainingRevision;
+  if (!revision) return;
+  const working = state.trainingEdited
+    ? (state.trainingDraftSaved ? ' · Probando borrador guardado' : ' · Probando cambios del borrador')
+    : '';
+  $('trainingRevisionLabel').textContent = 'Revisión activa ' + revision + working;
+  $('restoreTrainingBtn').hidden = !state.config.trainingPrevious;
+}
+
+function editTraining(training = readTrainingFromDom()) {
+  if (!state.trainingEdited) state.trainingBaseRevision = state.config?.trainingRevision;
+  state.trainingEdited = true;
+  state.trainingDraftSaved = false;
+  state.training = training;
+  renderTrainingRevision();
+}
+
+$('salesScriptEditor').addEventListener('input', (event) => {
+  if (event.target.matches('textarea, input')) editTraining();
+});
+$('qaPairsList').addEventListener('click', (event) => {
+  if (event.target.closest('button')) editTraining();
+});
+$('btnAddQaPair').addEventListener('click', () => editTraining());
+
+$('saveTrainingDraftBtn').addEventListener('click', () => {
+  editTraining();
+  try {
+    localStorage.setItem(trainingDraftKey, JSON.stringify({ training: state.training, base: state.trainingBaseRevision }));
+    state.trainingDraftSaved = true;
+    renderTrainingRevision();
+    showToast('Borrador guardado en este navegador.');
+  } catch {
+    showToast('El borrador sigue abierto en esta página. El navegador no pudo guardarlo.', 'warn');
+  }
+});
+
+$('restoreTrainingBtn').addEventListener('click', () => {
+  const previous = state.config?.trainingPrevious;
+  if (!previous) return;
+  editTraining(structuredClone(previous));
+  state.trainingBaseRevision = state.config.trainingRevision;
+  renderTrainingHub();
+  showToast('Revisión anterior lista para probar.');
+});
+
+$('scriptCatalogLink').addEventListener('click', () => {
+  switchView('offers');
+  activateSubtab('offersSubtabs', 'offers-catalog');
+});
+
+$('tryTrainingBtn').addEventListener('click', () => {
+  activateSubtab('agentSubtabs', 'agent-simulator');
+  setSalesMobilePane('test');
+});
+
 $('saveTrainingBtn').addEventListener('click', async () => {
+  if (!state.config?.trainingRevision) return;
   const training = readTrainingFromDom();
+  const button = $('saveTrainingBtn');
+  button.disabled = true;
   try {
     const res = await fetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ training })
+      body: JSON.stringify({
+        training,
+        _expectedTrainingRevision: state.trainingBaseRevision || state.config.trainingRevision,
+        _auditReason: 'Activación de revisión del guion de venta'
+      })
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Error guardando entrenamiento');
-    state.config = data.config;
+    state.config = { ...state.config, ...data.config };
     state.training = data.config.training;
+    state.trainingEdited = false;
+    state.trainingDraftSaved = false;
+    state.trainingBaseRevision = data.config.trainingRevision;
+    removeTrainingDraft();
     renderTrainingHub();
-    showToast('Entrenamiento IA guardado correctamente.');
+    showToast('Revisión ' + data.config.trainingRevision + ' activada.');
   } catch (err) {
     showToast(err.message, 'error');
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -2302,11 +2451,21 @@ $('businessFileInput').addEventListener('change', async (e) => {
 
 // ==================== FULL CONFIG HYDRATION & SAVE ====================
 function populateAllSettings(cfg) {
+  const isCurrentControl = (Number(cfg.revision) || 1) >= state.agentConfigRevision;
   state.config = cfg;
   state.offers = Array.isArray(cfg.offers) ? cfg.offers : [];
   state.savedToolkits = Array.isArray(cfg.savedToolkits) ? cfg.savedToolkits : [];
-  state.schedule = cfg.schedule || state.schedule;
-  state.training = cfg.training || { qaPairs: [], sources: [], doRules: [], dontRules: [] };
+  if (isCurrentControl) state.schedule = cfg.schedule || state.schedule;
+  if (!state.trainingEdited) {
+    state.training = cfg.training || { qaPairs: [], sources: [], doRules: [], dontRules: [] };
+    state.trainingBaseRevision = cfg.trainingRevision || 1;
+    const draft = readTrainingDraft();
+    if (draft) {
+      state.training = draft.training;
+      state.trainingBaseRevision = draft.base || state.trainingBaseRevision;
+      state.trainingEdited = state.trainingDraftSaved = true;
+    }
+  }
   state.keywordRules = Array.isArray(cfg.salesPlaybook?.keywordTriggers) ? cfg.salesPlaybook.keywordTriggers : [];
 
   const provider = ['gemini', 'groq', 'openai'].includes(cfg.aiProvider) ? cfg.aiProvider : 'gemini';
@@ -2323,8 +2482,10 @@ function populateAllSettings(cfg) {
   $('cfgTempVal').textContent = String(cfg.temperature ?? 0.35);
   $('cfgHistory').value = cfg.maxHistoryMessages ?? 16;
   $('cfgDelay').value = cfg.replyDelayMs ?? 9000;
-  $('cfgBotEnabled').checked = Boolean(cfg.botEnabled);
-  $('cfgPauseOnHuman').checked = Boolean(cfg.pauseOnHumanReply);
+  if (isCurrentControl) {
+    $('cfgBotEnabled').checked = Boolean(cfg.botEnabled);
+    $('cfgPauseOnHuman').checked = Boolean(cfg.pauseOnHumanReply);
+  }
   $('cfgReplyGroups').checked = Boolean(cfg.replyInGroups);
 
   const ab = cfg.antiBan || {};
@@ -2368,6 +2529,7 @@ function populateAllSettings(cfg) {
 
   renderTopIndicators({
     botEnabled: cfg.botEnabled,
+    revision: cfg.revision,
     aiProvider: provider,
     hasApiKey: Boolean(key || envHasAny),
     businessName: cfg.businessName,
@@ -2432,7 +2594,6 @@ function collectFullConfigPayload() {
     businessInfo: $('cfgBusinessInfo').value,
     systemRules: $('cfgSystemRules').value,
     schedule: readScheduleFromDom(),
-    training: readTrainingFromDom(),
     catalog: readCatalogFromDom(),
     offers: state.offers,
     salesPlaybook: {
@@ -2573,6 +2734,7 @@ async function fetchConfig() {
       fetch('/api/analytics'),
       fetch('/api/media').catch(() => null)
     ]);
+    if (!cfgRes.ok) throw new Error('No se pudo cargar la configuración.');
     const cfg = await cfgRes.json();
     const an = await anRes.json();
     if (mediaRes?.ok) {
@@ -2790,19 +2952,39 @@ document.querySelectorAll('.filter-tab').forEach((tab) => {
   });
 });
 
+function setActiveChatSnapshot(chat) {
+  if (!chat || chat.jid !== state.activeJid) return false;
+  const latest = [state.activeChatData, state.chats.find((item) => item.jid === chat.jid)].reduce((current, candidate) => {
+    if (candidate?.jid === chat.jid && (candidate.aiControlRevision || 0) > (current.aiControlRevision || 0)) return candidate;
+    return current;
+  }, chat);
+  state.activeChatData = latest === chat ? chat : {
+    ...chat,
+    aiPaused: latest.aiPaused,
+    aiControlRevision: latest.aiControlRevision,
+    crm: { ...chat.crm, pauseReason: latest.crm?.pauseReason, manualTakeoverAt: latest.crm?.manualTakeoverAt }
+  };
+  return true;
+}
+
 async function openChat(jid) {
   const reqSeq = ++state.openChatSeq;
+  const switching = state.activeJid !== jid;
   state.activeJid = jid;
   state.activePhoneRevealed = false;
   closeAllComposerPopovers();
+  if (switching) {
+    state.activeChatData = null;
+    state.activeChatOrders = [];
+    renderActiveChat();
+  }
   renderChatList();
   try {
     // Strictly read-only fetch (never changes global or thread control mode!)
     const res = await fetch(`/api/chats/${encodeURIComponent(jid)}`);
     if (!res.ok || reqSeq !== state.openChatSeq) return;
     const data = await res.json();
-    if (reqSeq !== state.openChatSeq) return;
-    state.activeChatData = data.chat;
+    if (reqSeq !== state.openChatSeq || !setActiveChatSnapshot(data.chat)) return;
     state.activeChatOrders = Array.isArray(data.orders) ? data.orders : [];
     renderActiveChat();
     if (data.chat?.unreadCount > 0) {
@@ -2815,7 +2997,7 @@ async function openChat(jid) {
 
 function renderActiveChat() {
   const chat = state.activeChatData;
-  if (!chat) {
+  if (!chat || chat.jid !== state.activeJid) {
     $('chatEmptyState').classList.remove('hidden');
     $('activeThread').classList.add('hidden');
     $('crmPanel').classList.add('hidden');
@@ -2874,8 +3056,29 @@ function renderActiveChat() {
 
   const aiActive = !chat.aiPaused;
   $('chatAiToggle').checked = aiActive;
+  $('chatAiToggle').disabled = state.pendingChatAiChanges.has(chat.jid);
   $('chatAiPill').classList.toggle('paused', !aiActive);
   $('chatAiPillLabel').textContent = aiActive ? 'Agente IA' : 'Manual';
+  $('takeCommercialChat').classList.toggle('hidden', !aiActive || chat.isGroup);
+  renderGuardStates();
+
+  const saleContext = $('chatSaleContext');
+  const orders = state.activeChatOrders;
+  const currentOrder = orders.find((order) => order.paymentStatus === 'EN_REVISION')
+    || orders.find((order) => order.paymentStatus === 'PENDIENTE')
+    || orders.find((order) => order.paymentStatus === 'CONFIRMADO');
+  const nextStep = (
+    currentOrder?.paymentStatus === 'EN_REVISION' ? 'Revisar el comprobante'
+      : currentOrder?.paymentStatus === 'PENDIENTE' ? 'Esperar confirmación del pago'
+        : currentOrder?.paymentStatus === 'CONFIRMADO' && !['ENVIADO', 'ENTREGADO'].includes(currentOrder.deliveryStatus)
+          ? 'Enviar el acceso' : crm.nextAction || ''
+  );
+  const clientIntent = crm.followUpOptOut ? 'No contactar'
+    : { sin_respuesta: 'Sin respuesta', rechazada: 'No interesado', intencion_pago: 'Quiere pagar' }[crm.intentStatus];
+  const operationalState = currentOrder?.paymentStatus === 'EN_REVISION' ? 'Comprobante pendiente'
+    : currentOrder?.deliveryStatus === 'ENTREGADO' ? 'Entregado' : clientIntent || STAGE_LABELS[stage];
+  saleContext.classList.toggle('hidden', chat.isGroup);
+  saleContext.textContent = [currentOrder?.productName, operationalState, crm.intentEvidence, nextStep].filter(Boolean).join(' · ');
 
   // Insight bar at top of thread
   const insightBar = $('threadInsightBar');
@@ -2992,10 +3195,7 @@ async function patchCrm(jid, patch) {
       body: JSON.stringify(patch)
     });
     const data = await res.json();
-    if (data.ok && state.activeJid === jid) {
-      state.activeChatData = data.chat;
-      renderActiveChat();
-    }
+    if (data.ok && setActiveChatSnapshot(data.chat)) renderActiveChat();
     return data;
   } catch (err) {
     showToast(err.message, 'error');
@@ -3016,6 +3216,46 @@ $('saveCrmBtn').addEventListener('click', async () => {
   if (ok?.ok) showToast('Ficha actualizada.');
 });
 
+let paymentOperatorToken = '';
+let paymentOperatorPrompt = null;
+
+function askPaymentOperatorToken() {
+  if (paymentOperatorPrompt) return paymentOperatorPrompt;
+  paymentOperatorPrompt = new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.innerHTML = `
+      <form method="dialog">
+        <label for="paymentOperatorToken">Clave del asesor de pagos</label>
+        <input id="paymentOperatorToken" type="password" autocomplete="current-password" autofocus />
+        <div class="btn-row">
+          <button class="btn btn-secondary" value="cancel">Cancelar</button>
+          <button class="btn btn-primary" value="accept">Continuar</button>
+        </div>
+      </form>`;
+    dialog.addEventListener('close', () => {
+      const token = dialog.returnValue === 'accept' ? dialog.querySelector('input').value.trim() : '';
+      dialog.remove();
+      resolve(token);
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+  }).finally(() => { paymentOperatorPrompt = null; });
+  return paymentOperatorPrompt;
+}
+
+async function paymentOperatorFetch(url, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (paymentOperatorToken) headers.set('X-Aula-Prime-Payment-Token', paymentOperatorToken);
+  const response = await fetch(url, { ...options, headers });
+  if (response.status !== 401) return response;
+  const challenge = await response.clone().json().catch(() => ({}));
+  if (challenge.code !== 'PAYMENT_OPERATOR_AUTH_REQUIRED') return response;
+  paymentOperatorToken = await askPaymentOperatorToken();
+  if (!paymentOperatorToken) return response;
+  headers.set('X-Aula-Prime-Payment-Token', paymentOperatorToken);
+  return fetch(url, { ...options, headers });
+}
+
 if ($('btnConfirmDelivery')) {
   $('btnConfirmDelivery').addEventListener('click', async () => {
     if (!state.activeJid) return;
@@ -3028,14 +3268,13 @@ if ($('btnConfirmDelivery')) {
     btn.disabled = true;
     btn.textContent = 'Entregando material...';
     try {
-      const res = await fetch(`/api/chats/${encodeURIComponent(state.activeJid)}/confirm-delivery`, {
+      const res = await paymentOperatorFetch(`/api/chats/${encodeURIComponent(state.activeJid)}/confirm-delivery`, {
         method: 'POST'
       });
       const data = await res.json();
       if (!data.ok) throw new Error(data.error || 'No se pudo entregar el material');
-      state.activeChatData = data.chat;
-      renderActiveChat();
-      showToast('Pago confirmado y enlace privado enviado por WhatsApp.');
+      if (setActiveChatSnapshot(data.chat)) renderActiveChat();
+      showToast(data.alreadyDelivered ? 'Este pedido ya tiene un envío registrado.' : 'Pago confirmado y enlace privado enviado por WhatsApp.');
     } catch (err) {
       showToast(err.message, 'error');
     } finally {
@@ -3061,8 +3300,7 @@ $('btnAnalyzeSingleChat').addEventListener('click', async () => {
     const res = await fetch(`/api/ai/analyze-chat/${encodeURIComponent(state.activeJid)}`, { method: 'POST' });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'No se pudo analizar');
-    state.activeChatData = data.chat;
-    renderActiveChat();
+    if (setActiveChatSnapshot(data.chat)) renderActiveChat();
     showToast(`Clasificado: ${data.analysis.intentLabel} (${data.analysis.intentScore}%).`);
   } catch (err) {
     showToast(err.message, 'error');
@@ -3083,11 +3321,15 @@ function buildMessageBubbleHtml(m) {
   const side = m.fromMe ? 'out' : 'in';
   let author = '';
   if (m.fromMe && m.isAi) {
-    author = `<div class="msg-author ai">${escapeHtml(m.senderName || 'Agente Comercial')}</div>`;
+    author = '<div class="msg-author ai">Agente</div>';
+  } else if (m.fromMe) {
+    author = `<div class="msg-author">${m.author === 'operator' ? 'Asesor' : 'Origen sin identificar'}</div>`;
   } else if (!m.fromMe && m.senderName) {
     author = `<div class="msg-author">${escapeHtml(m.senderName)}</div>`;
   }
-  const checks = m.fromMe ? '<span class="msg-checks">✓✓</span>' : '';
+  const checks = m.fromMe
+    ? (m.deliveredAt ? '<span class="msg-checks" title="Entrega confirmada">✓✓</span>' : '<span class="msg-checks" title="Envío registrado">✓</span>')
+    : '';
   const isVideo = typeof m.mediaUrl === 'string' && /\.mp4($|\?)/i.test(m.mediaUrl);
   const mediaHtml = m.mediaUrl
     ? isVideo
@@ -3125,19 +3367,31 @@ function updateTypingIndicator() {
 }
 
 $('chatAiToggle').addEventListener('change', async (e) => {
-  if (!state.activeJid) return;
-  const paused = !e.target.checked;
-  const res = await fetch(`/api/chats/${encodeURIComponent(state.activeJid)}/ai-pause`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paused })
-  });
-  const data = await res.json();
-  if (data.ok) {
-    state.activeChatData = data.chat;
-    renderActiveChat();
-    showToast(paused ? 'Agente pausado en este chat.' : 'Agente IA reactivado.');
+  const jid = state.activeJid;
+  if (!jid || state.activeChatData?.jid !== jid || state.pendingChatAiChanges.has(jid)) return;
+  const toggle = e.currentTarget;
+  const paused = !toggle.checked;
+  state.pendingChatAiChanges.add(jid);
+  toggle.disabled = true;
+  try {
+    const res = await fetch(`/api/chats/${encodeURIComponent(jid)}/ai-pause`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paused })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) throw new Error(data.error || 'No se pudo actualizar el control del chat.');
+    if (setActiveChatSnapshot(data.chat)) showToast(paused ? 'Agente pausado en este chat.' : 'Agente IA reactivado.');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    state.pendingChatAiChanges.delete(jid);
+    if (state.activeJid === jid) renderActiveChat();
   }
+});
+
+$('takeCommercialChat').addEventListener('click', () => {
+  if ($('chatAiToggle').checked && !$('chatAiToggle').disabled) $('chatAiToggle').click();
 });
 
 $('clearChatBtn').addEventListener('click', async () => {
@@ -3146,8 +3400,7 @@ $('clearChatBtn').addEventListener('click', async () => {
   const res = await fetch(`/api/chats/${encodeURIComponent(state.activeJid)}/clear`, { method: 'POST' });
   const data = await res.json();
   if (data.ok) {
-    state.activeChatData = data.chat;
-    renderActiveChat();
+    if (setActiveChatSnapshot(data.chat)) renderActiveChat();
     showToast('Historial local limpiado.');
   }
 });
@@ -3329,8 +3582,14 @@ $('newChatForm').addEventListener('submit', async (e) => {
 
 // ==================== QR ACTIONS ====================
 $('reconnectWaBtn').addEventListener('click', async () => {
-  await fetch('/api/whatsapp/reconnect', { method: 'POST' });
-  showToast('Reiniciando conexión con WhatsApp...');
+  try {
+    const response = await fetch('/api/whatsapp/reconnect', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudo iniciar la conexión.');
+    showToast('Conectando WhatsApp…');
+  } catch (error) {
+    showToast(error.message, 'warn');
+  }
 });
 
 $('logoutWaBtn').addEventListener('click', async () => {
@@ -3339,158 +3598,245 @@ $('logoutWaBtn').addEventListener('click', async () => {
   showToast('Sesión cerrada. Generando nuevo QR...', 'warn');
 });
 
-// ==================== LIVE SALES SIMULATOR ====================
-function renderSandbox() {
-  renderMessages($('sandboxMessages'), $('sandboxCanvas'), state.sandboxHistory);
+// ==================== SIMULADOR COMERCIAL ====================
+const sandboxSnapshotKey = 'aula-prime.simulator';
+const sandboxReasons = {
+  price: 'Consulta de precio', intro: 'Información inicial', samples: 'Muestras solicitadas',
+  cards: 'Tarjetas solicitadas', payment: 'Datos de Yape', payment_review: 'Pago en revisión',
+  order_status: 'Estado del pedido', audio: 'Consulta sobre audio', decline: 'El cliente declinó'
+};
+
+function setSalesMobilePane(pane) {
+  $('salesWorkspace').dataset.mobilePane = pane;
+  document.querySelectorAll('[data-sales-pane]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.salesPane === pane));
+  });
 }
 
-async function sendSandboxMessage(text) {
-  const clean = String(text || '').trim();
-  if (!clean) return;
+function salesAttachment(item, caption) {
+  if (item.qr) {
+    return '<div class="sales-qr-example"><img src="/api/simulator/qr" width="104" height="104" alt="QR ficticio de Yape"><span>QR de prueba · sin cobro</span></div>';
+  }
+  if (!item.mediaUrl?.startsWith('/media/')) return '';
+  const url = escapeHtml(item.mediaUrl);
+  if (/\.mp4$/i.test(item.mediaUrl)) return '<video src="' + url + '" controls playsinline preload="metadata"></video>';
+  return '<a class="sales-attachment" href="' + url + '" target="_blank" rel="noopener" aria-label="Abrir ' +
+    escapeHtml(caption) + '"><img src="' + url + '" alt="' + escapeHtml(caption) + '" loading="lazy"><span>' +
+    escapeHtml(caption) + '</span></a>';
+}
 
-  $('simErrorBanner').classList.add('hidden');
-  state.sandboxHistory.push({
-    fromMe: false,
-    isAi: false,
-    senderName: 'Cliente de prueba',
-    text: clean,
-    timestamp: Date.now()
-  });
-  renderSandbox();
-  $('sandboxTyping').classList.remove('hidden');
+function salesBubble(item, extra = '') {
+  return '<div class="sales-example-message' + (item.fromMe ? '' : ' customer') + '" aria-label="' +
+    (item.fromMe ? 'Respuesta de Capi' : 'Mensaje del cliente') + '">' + formatWhatsAppText(item.text) + extra + '</div>';
+}
 
+function renderSampleBlock(block, messages) {
+  const book = block === 'libro';
+  const label = book ? 'Páginas del libro' : 'Tarjetas del bono';
+  const attachments = messages.filter(({ mediaUrl }) => mediaUrl);
+  let count = 0;
+  let content = '';
+  let images = '';
+  for (const item of messages) {
+    if (item.mediaUrl) {
+      images += salesAttachment(item, (book ? 'Página ' : 'Tarjeta ') + (++count));
+      if (!item.text) continue;
+    }
+    if (images) {
+      content += '<div class="sales-attachment-grid">' + images + '</div>';
+      images = '';
+    }
+    if (item.text) content += salesBubble(item);
+  }
+  if (images) content += '<div class="sales-attachment-grid">' + images + '</div>';
+  return '<section class="sales-message-block" data-sample-block="' + block + '" aria-label="' + label + '"><h3>' +
+    label + ' <small>' + attachments.length + (attachments.length === 1 ? ' imagen' : ' imágenes') +
+    '</small></h3>' + content + '</section>';
+}
+
+function renderSandbox() {
+  const history = state.sandboxHistory;
+  const messages = $('sandboxMessages');
+  if (!history.length) {
+    messages.innerHTML = '<p class="sales-empty">Escribe un mensaje como cliente o elige un caso de prueba.</p>';
+    return;
+  }
+  let html = '';
+  let index = 0;
+  while (index < history.length) {
+    const item = history[index];
+    if (item.block === 'libro' || item.block === 'tarjetas') {
+      const start = index++;
+      while (history[index]?.block === item.block) index++;
+      html += renderSampleBlock(item.block, history.slice(start, index));
+      continue;
+    }
+    html += salesBubble(item, salesAttachment(item, 'Adjunto de prueba'));
+    index++;
+  }
+  messages.innerHTML = html;
+  $('sandboxCanvas').scrollTop = $('sandboxCanvas').scrollHeight;
+}
+
+function renderSandboxOutcome(data = {}) {
+  $('sbSource').textContent = sandboxReasons[data.reason] || data.reason || '—';
+  $('sbStageBadge').textContent = STAGE_LABELS[data.stage] || STAGE_LABELS.new;
+  const attachments = data.intendedAttachments || [];
+  const sent = attachments.filter((item) => item.sent).length;
+  const grouped = ['libro', 'tarjetas'].map((block) => attachments.filter((item) => item.block === block).length);
+  $('sbAttachments').textContent = attachments.length
+    ? grouped.some(Boolean)
+      ? grouped[0] + ' páginas · ' + grouped[1] + ' tarjetas (' + sent + ' enviados)'
+      : sent + ' de ' + attachments.length + ' enviados'
+    : '—';
+  const phases = [['receipt', 'recepción'], ['queue', 'cola'], ['processing', 'decisión y envío'], ['delivery', 'acuse']];
+  const measurements = phases.filter(([key]) => data.timing?.[key]?.count)
+    .map(([key, label]) => label + ' ' + data.timing[key].p95Ms + ' ms');
+  $('sbLatency').textContent = data.latencyMs === undefined ? '—' : data.latencyMs + ' ms' +
+    (measurements.length ? ' · ' + measurements.join(' · ') : '');
+  $('sandboxRetryBtn').hidden = !data.canRetry;
+  const payment = data.payment;
+  $('sandboxPaymentControls').hidden = !payment;
+  $('sandboxWaitPayBtn').hidden = payment?.status !== 'EN_REVISION' || payment.waitMinutes !== null;
+  $('sandboxConfirmBtn').hidden = payment?.status !== 'EN_REVISION';
+  $('sandboxAckBtn').hidden = payment?.delivery !== 'ENVIADO';
+  const paymentLabel = {
+    PENDIENTE: 'Pago pendiente', EN_REVISION: 'Comprobante en revisión', CONFIRMADO: 'Pago confirmado'
+  }[payment?.status];
+  const deliveryLabel = { ENVIADO: 'Enlace enviado', ENTREGADO: 'Entregado · acuse simulado' }[payment?.delivery];
+  $('sandboxPaymentState').textContent = [
+    paymentLabel, deliveryLabel, payment?.waitMinutes != null ? payment.waitMinutes + ' min · ' + payment.owner : ''
+  ].filter(Boolean).join(' · ');
+}
+
+function restoreSandboxSnapshot() {
   try {
-    const res = await fetch('/api/sandbox/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: clean,
-        history: state.sandboxHistory.slice(0, -1),
-        simulateSleep: Boolean($('simSleepModeCheck')?.checked),
-        simulateMapasEligible: Boolean($('simMapasEligCheck')?.checked),
-        pendingMenuRuleId: state.sandboxPendingMenuRuleId || '',
-        sentRuleIds: state.sandboxSentRuleIds || [],
-        config: collectFullConfigPayload()
-      })
-    });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || 'No se pudo generar respuesta');
+    const snapshot = JSON.parse(sessionStorage.getItem(sandboxSnapshotKey));
+    if (!Array.isArray(snapshot?.history)) return;
+    state.sandboxSession = snapshot.session;
+    state.sandboxHistory = snapshot.history;
+    renderSandboxOutcome(snapshot.outcome);
+  } catch {}
+}
 
-    state.sandboxPendingMenuRuleId = data.nextPendingMenuRuleId || '';
-    if (Array.isArray(data.nextSentRuleIds)) {
-      state.sandboxSentRuleIds = data.nextSentRuleIds;
-    }
-    const bubbles = Array.isArray(data.replies) && data.replies.length ? data.replies : [data.reply];
-    const mediaUrls = Array.isArray(data.mediaUrls) && data.mediaUrls.length
-      ? data.mediaUrls
-      : (data.mediaUrl ? [data.mediaUrl] : []);
-    const senderLabel =
-      data.source === 'keyword_rule' || data.source === 'menu_option'
-        ? (data.matchedRuleName || 'Regla automática')
-        : (state.config?.assistantName || 'Agente Comercial');
+async function runSandboxTurn(action, message = '') {
+  const response = await fetch('/api/simulator/turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action, message, session: state.sandboxSession,
+      training: state.config ? readTrainingFromDom() : undefined,
+      simulateSleep: $('simSleepModeCheck').checked,
+      failQr: $('simFailQrCheck').checked
+    })
+  });
+  const data = await response.json();
+  if (data.session) state.sandboxSession = data.session;
+  if (!response.ok || !data.ok) throw new Error(data.error || 'El chat de prueba no pudo responder.');
+  state.sandboxHistory.push(...data.messages);
+  renderSandbox();
+  renderSandboxOutcome(data);
+  const { messages, session, ...outcome } = data;
+  try {
+    sessionStorage.setItem(sandboxSnapshotKey, JSON.stringify({ session, history: state.sandboxHistory.slice(-200), outcome }));
+  } catch {}
+}
 
-    bubbles.forEach((bText, idx) => {
-      state.sandboxHistory.push({
-        fromMe: true,
-        isAi: true,
-        senderName: senderLabel,
-        text: bText,
-        mediaUrl: idx === 0 ? (mediaUrls[0] || '') : '',
-        mediaId: idx === 0 ? (data.mediaId || '') : '',
-        timestamp: Date.now()
-      });
-    });
-    // Render additional sample images (e.g. CAPI_P048, CAPI_P059) right below in sequence
-    for (let j = 1; j < mediaUrls.length; j++) {
-      state.sandboxHistory.push({
-        fromMe: true,
-        isAi: true,
-        senderName: 'Muestra del libro',
-        text: '',
-        mediaUrl: mediaUrls[j],
-        mediaId: decodeURIComponent(mediaUrls[j].split('/').pop() || '').replace(/\.[^.]+$/, ''),
-        timestamp: Date.now()
-      });
-    }
-    renderSandbox();
+async function resetSandbox() {
+  if (state.sandboxSession) {
+    await fetch('/api/simulator/session/' + encodeURIComponent(state.sandboxSession), { method: 'DELETE' }).catch(() => {});
+  }
+  state.sandboxSession = '';
+  state.sandboxHistory = [];
+  try { sessionStorage.removeItem(sandboxSnapshotKey); } catch {}
+  renderSandbox();
+  renderSandboxOutcome();
+}
 
-    const sec = data.latencyMs ? `${(data.latencyMs / 1000).toFixed(1)}s` : '';
-    const modelLabel =
-      data.source === 'keyword_rule' || data.source === 'menu_option'
-        ? 'Regla local · 0 tokens'
-        : data.failoverUsed
-          ? `Respaldo: ${data.modelUsed} · ${sec}`
-          : `${data.modelUsed || 'IA'} · ${sec}`;
-    $('simModelPill').textContent = modelLabel;
-    $('sbLatency').textContent = modelLabel;
-    if ($('sbSource')) {
-      $('sbSource').textContent =
-        data.source === 'menu_option'
-          ? `Menú interactivo (${data.matchedRuleName})`
-          : data.source === 'keyword_rule'
-            ? `Regla exacta (${data.matchedRuleName})`
-            : data.source === 'ai_guide'
-              ? `IA + Guía (${data.matchedRuleName})`
-              : 'Agente IA entrenado';
-    }
-
-    if (data.crmMeta) {
-      const st = data.crmMeta.stage || 'new';
-      const sc = data.crmMeta.intentScore || 0;
-      $('sbScoreVal').textContent = `${sc}%`;
-      $('sbScoreBar').style.width = `${sc}%`;
-      $('sbScoreBar').style.background = sc >= 70 ? 'var(--accent)' : sc >= 40 ? '#d97706' : '#9ca3af';
-      $('sbStageBadge').innerHTML = `<span class="stage-pill ${st}">${STAGE_LABELS[st] || st}</span>`;
-      if (data.crmMeta.interest) $('sbInterest').textContent = data.crmMeta.interest;
-      $('sbObjection').textContent = data.crmMeta.objection || 'Ninguna';
-      $('sbHuman').textContent = data.crmMeta.needsHuman ? 'Requiere asesor humano' : 'Agente atendiendo';
-    }
-  } catch (err) {
-    $('simErrorText').textContent = err.message;
+async function withSandboxControls(task) {
+  if (state.sandboxBusy) return;
+  state.sandboxBusy = true;
+  const controls = [...$('salesWorkspace').querySelectorAll('.sales-testing-pane button, .sales-workspace-heading button, #salesScriptEditor textarea, #salesScriptEditor button, #salesScriptEditor input')];
+  const enabled = controls.filter((control) => !control.disabled);
+  enabled.forEach((control) => { control.disabled = true; });
+  $('simErrorBanner').classList.add('hidden');
+  $('sandboxTyping').classList.remove('hidden');
+  try {
+    await task();
+  } catch (error) {
+    $('simErrorText').textContent = error.message;
     $('simErrorBanner').classList.remove('hidden');
-    showToast(err.message, 'error');
   } finally {
     $('sandboxTyping').classList.add('hidden');
+    enabled.forEach((control) => { control.disabled = false; });
+    state.sandboxBusy = false;
   }
 }
 
-$('sandboxForm').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const inp = $('sandboxInput');
-  const text = inp.value.trim();
-  if (!text) return;
-  inp.value = '';
-  autoResizeTextarea(inp);
-  sendSandboxMessage(text);
+$('sandboxForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const input = $('sandboxInput');
+  const message = input.value.trim();
+  if (!message) return;
+  withSandboxControls(async () => {
+    await runSandboxTurn('message', message);
+    input.value = '';
+    autoResizeTextarea(input);
+    input.focus();
+  });
 });
-
-$('sandboxInput').addEventListener('input', (e) => autoResizeTextarea(e.target));
-$('sandboxInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault();
+$('sandboxInput').addEventListener('input', (event) => autoResizeTextarea(event.target));
+$('sandboxInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
     $('sandboxForm').requestSubmit();
   }
 });
+$('resetSandboxBtn').addEventListener('click', () => withSandboxControls(resetSandbox));
+document.querySelectorAll('[data-sandbox-prompt], [data-sandbox-action]').forEach((button) => {
+  button.addEventListener('click', () => withSandboxControls(() =>
+    runSandboxTurn(button.dataset.sandboxAction || 'message', button.dataset.sandboxPrompt)
+  ));
+});
+document.querySelectorAll('[data-sales-pane]').forEach((button) => {
+  button.addEventListener('click', () => setSalesMobilePane(button.dataset.salesPane));
+});
+$('sandboxExitBtn').addEventListener('click', () => activateSubtab('agentSubtabs', 'agent-schedule'));
 
-$('resetSandboxBtn').addEventListener('click', () => {
-  state.sandboxHistory = [];
-  state.sandboxPendingMenuRuleId = '';
-  state.sandboxSentRuleIds = [];
-  $('simErrorBanner').classList.add('hidden');
-  $('sbScoreVal').textContent = '0%';
-  $('sbScoreBar').style.width = '0%';
-  if ($('sbSource')) $('sbSource').textContent = '—';
-  $('sbStageBadge').innerHTML = '<span class="stage-pill new">Nuevo</span>';
-  $('sbInterest').textContent = '—';
-  $('sbObjection').textContent = 'Ninguna';
-  $('sbHuman').textContent = 'Agente atendiendo';
-  $('sbLatency').textContent = '—';
-  renderSandbox();
+async function contextualSample() {
+  await runSandboxTurn('message', '¿Cuánto cuesta el libro?');
+  await runSandboxTurn('message', 'Sí');
+}
+
+$('sandboxYesBtn').addEventListener('click', () => withSandboxControls(async () => {
+  await resetSandbox();
+  await contextualSample();
+}));
+
+document.querySelectorAll('[data-run-sales-demo]').forEach((button) => {
+  button.addEventListener('click', () => withSandboxControls(async () => {
+    setSalesMobilePane('test');
+    await resetSandbox();
+    await contextualSample();
+    await runSandboxTurn('message', '¿Cómo pago?');
+    await runSandboxTurn('receipt');
+    await runSandboxTurn('wait_payment');
+    await runSandboxTurn('confirm');
+    await runSandboxTurn('ack');
+  }));
 });
 
-document.querySelectorAll('[data-sandbox-prompt]').forEach((btn) => {
-  btn.addEventListener('click', () => sendSandboxMessage(btn.dataset.sandboxPrompt));
-});
+async function loadScriptCatalog() {
+  try {
+    const response = await fetch('/api/simulator/catalog');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    $('scriptCatalogTitle').textContent = data.title;
+    $('scriptCatalogDetails').textContent = formatSolesFromCents(data.priceCents) + ' · ' + data.cards + ' tarjetas incluidas';
+  } catch {
+    $('scriptCatalogDetails').textContent = 'Consulta la oferta en el catálogo.';
+  }
+}
 
 // ==================== ACTIVITY LOGS ====================
 function renderLogs() {
@@ -3525,11 +3871,11 @@ socket.on('wa:chats', (chats) => {
   if (state.activeToolkit && $('subtab-offers-toolkit').classList.contains('active')) {
     renderToolkitResult(state.activeToolkit);
   }
-  if (state.activeJid && state.activeChatData) {
-    const match = state.chats.find((c) => c.jid === state.activeJid);
+  const active = state.activeChatData;
+  if (active && active.jid === state.activeJid) {
+    const match = state.chats.find((c) => c.jid === active.jid);
     if (match) {
-      state.activeChatData.aiPaused = match.aiPaused;
-      state.activeChatData.crm = match.crm;
+      setActiveChatSnapshot({ ...active, aiPaused: match.aiPaused, aiControlRevision: match.aiControlRevision, crm: match.crm });
       renderActiveChat();
     }
   }
@@ -3546,12 +3892,21 @@ socket.on('schedule:status', (scheduleStatus) => {
 });
 
 socket.on('wa:message', ({ jid, message }) => {
-  if (state.activeJid === jid && state.activeChatData) {
+  if (state.activeJid === jid && state.activeChatData?.jid === jid) {
     if (!state.activeChatData.messages.some((m) => m.id === message.id)) {
       state.activeChatData.messages.push(message);
       renderMessages($('messagesList'), $('messagesCanvas'), state.activeChatData.messages);
     }
   }
+});
+
+socket.on('wa:message-delivered', ({ jid, messageId, deliveredAt }) => {
+  if (state.activeJid !== jid || state.activeChatData?.jid !== jid) return;
+  const message = state.activeChatData?.messages?.find((item) => item.id === messageId);
+  if (!message) return;
+  message.status = 'delivered';
+  message.deliveredAt = deliveredAt;
+  renderMessages($('messagesList'), $('messagesCanvas'), state.activeChatData.messages);
 });
 
 socket.on('wa:typing', ({ jid, isTyping }) => {
@@ -3594,6 +3949,20 @@ function formatLimaTimestamp(ts) {
 function renderSalesDashboard(data) {
   if (!data) return;
   lastSalesData = data;
+  const funnel = $('salesAdFunnel');
+  const attribution = data.diagnostics?.attribution;
+  const cohorts = attribution?.cohorts || [];
+  funnel.innerHTML = cohorts.length ? cohorts.map((cohort) => {
+    const loss = cohort.diagnostics || {};
+    const spend = cohort.returnOnSpend == null ? '' : ' · ROAS ' + cohort.returnOnSpend.toFixed(2);
+    const buyerCost = cohort.costPerBuyerCents == null ? '' : ' · Costo por comprador ' + formatSolesFromCents(cohort.costPerBuyerCents);
+    return `<details class="sales-disclosure"><summary>Anuncio ${escapeHtml(cohort.adId)} · ${escapeHtml(cohort.date)}</summary>
+      <p>${cohort.leads} conversaciones → ${cohort.firstDeliveredLeads} primeros mensajes entregados → ${cohort.returnedLeads} respuestas del cliente → ${cohort.sampledLeads} muestras → ${cohort.requestedOrders} pedidos con cobro → ${cohort.libroOrders + cohort.mapasOrders} pagados → ${cohort.deliveredOrders} entregas.</p>
+      <p>${loss.withoutSend || 0} sin envío · ${loss.withoutAck || 0} sin acuse · ${loss.noReplyAfterAck || 0} sin nueva respuesta registrada · ${loss.delayed || 0} demoras de al menos 1 min · ${loss.manual || 0} intervenciones del asesor · ${loss.failedAttachment || 0} chats con adjuntos fallidos.</p>
+      <p>Ingreso atribuido ${formatSolesFromCents(cohort.netRevenueCents)}${buyerCost}${spend}</p></details>`;
+  }).join('') : '<p class="panel-sub">Aún no hay conversaciones con un anuncio confirmado en este periodo.</p>';
+  if (attribution?.unattributed?.netRevenueCents) funnel.insertAdjacentHTML('beforeend',
+    '<p>Abonos con anuncio desconocido · ' + formatSolesFromCents(attribution.unattributed.netRevenueCents) + '</p>');
 
   const badge = $('navReviewBadge');
   if (badge) {
@@ -3669,7 +4038,7 @@ function renderSalesDashboard(data) {
   renderSalesOrdersTable(data.orders || []);
 
   // Reconciliation OCR queue
-  renderSalesReceiptsQueue(data.pendingReceipts || [], data.orders || []);
+  renderSalesReceiptsQueue(data.pendingReceipts || [], data.orders || [], data.paymentAlerts || []);
 
   // SKUs & Private delivery form
   const skuBox = $('salesSkuCards');
@@ -3696,8 +4065,8 @@ function renderSalesDashboard(data) {
   const pd = state.config?.privateDelivery || {};
   if ($('privYapeNum')) $('privYapeNum').value = pd.yapeNumber || '934 468 688';
   if ($('privYapeHolder')) $('privYapeHolder').value = pd.yapeHolder || '';
-  if ($('privLibroLink')) $('privLibroLink').value = pd.libroLink || pd.deliveryLink || '';
-  if ($('privMapasLink')) $('privMapasLink').value = pd.mapasLink || '';
+  if ($('privLibroLink')) $('privLibroLink').placeholder = data.privateConfigSummary?.libroLinkSet ? 'Configurado · escribe uno nuevo para reemplazarlo' : 'https://drive.google.com/…';
+  if ($('privMapasLink')) $('privMapasLink').placeholder = data.privateConfigSummary?.mapasLinkSet ? 'Configurado · escribe uno nuevo para reemplazarlo' : 'https://drive.google.com/…';
   if ($('privBankName')) $('privBankName').value = pd.backupTransferBank || '';
   if ($('privBankHolder')) $('privBankHolder').value = pd.backupTransferHolder || '';
   if ($('privBankAccount')) $('privBankAccount').value = pd.backupTransferAccount || '19102058676069';
@@ -3721,6 +4090,16 @@ function renderSalesOrdersTable(orders = []) {
 
   const payClass = (s) => (s === 'CONFIRMADO' ? 'ok' : s === 'REVERTIDO' ? 'err' : 'warn');
   const delClass = (s) => (s === 'ENTREGADO' ? 'ok' : s === 'ENVIADO' ? 'info' : s === 'ERROR' ? 'err' : 'warn');
+  const paymentLabel = { CONFIRMADO: 'Pago confirmado', EN_REVISION: 'En revisión', PENDIENTE: 'Pago pendiente', REVERTIDO: 'Pago revertido' };
+  const deliveryLabel = (order) => {
+    if (order.deliveryStatus === 'ENTREGADO') {
+      if (order.timeline?.some((event) => event.type === 'delivery_ack')) return 'Entregado · acuse de WhatsApp';
+      if (order.timeline?.some((event) => event.type === 'delivery_confirmed')) return 'Entrega verificada por asesor';
+      return 'Entrega registrada';
+    }
+    return { ENVIADO: 'Enlace enviado', EN_COLA: 'En cola', SIN_ENVIAR: 'Pendiente de envío', ERROR: 'Error de envío' }[order.deliveryStatus] || '—';
+  };
+  const orderAds = lastSalesData?.diagnostics?.attribution?.orderAds || {};
 
   tbody.innerHTML = filtered
     .map(
@@ -3729,10 +4108,11 @@ function renderSalesOrdersTable(orders = []) {
         <td><strong>${escapeHtml(o.code)}</strong><div style="font-size:11px;color:var(--ink-muted)">${escapeHtml(o.reconciledTxRef || 'Sin ref.')}</div></td>
         <td>${formatLimaTimestamp(o.confirmedAt || o.createdAt)}</td>
         <td>${escapeHtml(o.chatName)}<div style="font-size:11px;color:var(--ink-muted)">${escapeHtml(o.phoneMasked || '')}</div></td>
-        <td>${escapeHtml(o.sku === 'MAPAS_CAPI' ? 'Mapas Visuales (301p)' : 'Libro Capi + 200 tarj.')}</td>
+        <td>${escapeHtml(o.sku === 'MAPAS_CAPI' ? 'Mapas Visuales (301p)' : 'Libro Capi + 200 tarj.')}
+          ${orderAds[o.id] ? `<div class="panel-sub">Anuncio ${escapeHtml(orderAds[o.id])}</div>` : ''}</td>
         <td><strong>${formatSolesFromCents(o.amountCents)}</strong></td>
-        <td><span class="status-badge ${payClass(o.paymentStatus)}">${escapeHtml(o.paymentStatus)}</span></td>
-        <td><span class="status-badge ${delClass(o.deliveryStatus)}">${escapeHtml(o.deliveryStatus)}</span></td>
+        <td><span class="status-badge ${payClass(o.paymentStatus)}">${escapeHtml(paymentLabel[o.paymentStatus] || '—')}</span></td>
+        <td><span class="status-badge ${delClass(o.deliveryStatus)}">${escapeHtml(deliveryLabel(o))}</span></td>
         <td>
           <div class="btn-row">
             ${
@@ -3760,21 +4140,21 @@ function renderSalesOrdersTable(orders = []) {
     btn.addEventListener('click', async () => {
       const txRef = prompt('Ingresa el número de operación / referencia oficial verificado en tu Yape o banco (opcional):', '');
       if (txRef === null) return;
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.recOrd)}/reconcile`, {
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.recOrd)}/reconcile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ txRef, autoDeliver: true })
       });
       const d = await res.json();
       if (!d.ok) return showToast(d.error || 'No se pudo conciliar', 'error');
-      showToast(d.delivery?.ok === false ? `Pago confirmado, pero falta enlace: ${d.delivery.error}` : 'Pago confirmado y material enviado por WhatsApp.');
+      showToast(d.delivery?.ok === false ? `Pago confirmado. Entrega pendiente: ${d.delivery.error}` : 'Pago confirmado y material enviado por WhatsApp.');
       fetchSalesDashboard();
     });
   });
 
   tbody.querySelectorAll('[data-mark-del]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.markDel)}/mark-delivered`, {
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.markDel)}/mark-delivered`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'Verificado por operador' })
@@ -3788,7 +4168,7 @@ function renderSalesOrdersTable(orders = []) {
 
   tbody.querySelectorAll('[data-send-mapas]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.sendMapas)}/send-mapas-offer`, { method: 'POST' });
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.sendMapas)}/send-mapas-offer`, { method: 'POST' });
       const d = await res.json();
       if (!d.ok) return showToast(d.error || 'Error', 'error');
       showToast('Promoción privada Mapas S/6 enviada al comprador.');
@@ -3799,7 +4179,7 @@ function renderSalesOrdersTable(orders = []) {
   tbody.querySelectorAll('[data-resend-ord]').forEach((btn) => {
     btn.addEventListener('click', async () => {
       if (!confirm('¿Reenviar el acceso del material digital a este comprador? (Quedará auditado como reenvío, no como venta nueva)')) return;
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.resendOrd)}/deliver`, {
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.resendOrd)}/deliver`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ isResend: true })
@@ -3812,7 +4192,7 @@ function renderSalesOrdersTable(orders = []) {
   });
 }
 
-function renderSalesReceiptsQueue(receipts = [], orders = []) {
+function renderSalesReceiptsQueue(receipts = [], orders = [], alerts = []) {
   const box = $('salesReceiptsQueue');
   if (!box) return;
   if (!receipts.length) {
@@ -3820,9 +4200,13 @@ function renderSalesReceiptsQueue(receipts = [], orders = []) {
     return;
   }
 
-  box.innerHTML = receipts
+  const alertFor = (receipt) => alerts.find((item) => item.receiptId === receipt.id || (receipt.orderId && item.orderId === receipt.orderId));
+  box.innerHTML = [...receipts]
+    .sort((a, b) => Number(Boolean(alertFor(b))) - Number(Boolean(alertFor(a))) || a.createdAt - b.createdAt)
     .map((r) => {
       const ord = orders.find((o) => o.id === r.orderId);
+      const alert = alertFor(r);
+      const age = alert?.elapsedMinutes ?? Math.max(0, Math.floor((Date.now() - Number(r.createdAt || Date.now())) / 60000));
       const o = r.ocr || {};
       const imgHtml = r.imageFile
         ? `<img src="/api/sales/receipt-image/${encodeURIComponent(r.imageFile)}" alt="Captura" />`
@@ -3836,6 +4220,7 @@ function renderSalesReceiptsQueue(receipts = [], orders = []) {
               <span class="status-badge ${r.ocrStatus === 'LEGIBLE' ? 'info' : 'warn'}">${escapeHtml(r.ocrStatus)}</span>
             </div>
             <div class="panel-sub" style="margin-top:4px;">${escapeHtml(r.reason || '')}</div>
+            <p class="status-badge ${alert ? 'warn' : 'info'}">${age} min · ${escapeHtml(alert?.assignedTo || 'Por asignar')}</p>
             <div class="ocr-kv-grid">
               <div class="ocr-kv-item"><span>Tipo</span><strong>${escapeHtml(o.tipo || '—')}</strong></div>
               <div class="ocr-kv-item"><span>Importe OCR</span><strong>${escapeHtml(o.importe_visible || 'No legible')}</strong></div>
@@ -3863,21 +4248,21 @@ function renderSalesReceiptsQueue(receipts = [], orders = []) {
       const defRef = btn.dataset.rcptRef || '';
       const txRef = prompt('Verifica este pago en tu app de Yape/Banco e ingresa la referencia oficial:', defRef);
       if (txRef === null) return;
-      const res = await fetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.rcptConfirm)}/reconcile`, {
+      const res = await paymentOperatorFetch(`/api/sales/orders/${encodeURIComponent(btn.dataset.rcptConfirm)}/reconcile`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ txRef, autoDeliver: true })
       });
       const d = await res.json();
       if (!d.ok) return showToast(d.error || 'No se pudo confirmar', 'error');
-      showToast('Pago conciliado y material entregado por WhatsApp.');
+      showToast(d.delivery?.ok === false ? `Pago conciliado. Entrega pendiente: ${d.delivery.error}` : 'Pago conciliado y material enviado por WhatsApp.');
       fetchSalesDashboard();
     });
   });
 
   box.querySelectorAll('[data-rcpt-clear]').forEach((btn) => {
     btn.addEventListener('click', async () => {
-      const res = await fetch(`/api/sales/receipts/${encodeURIComponent(btn.dataset.rcptClear)}/request-clear`, { method: 'POST' });
+      const res = await paymentOperatorFetch(`/api/sales/receipts/${encodeURIComponent(btn.dataset.rcptClear)}/request-clear`, { method: 'POST' });
       const d = await res.json();
       if (!d.ok) return showToast(d.error || 'Error', 'error');
       showToast('Solicitud de captura clara enviada al cliente.');
@@ -3888,7 +4273,7 @@ function renderSalesReceiptsQueue(receipts = [], orders = []) {
 async function fetchSalesDashboard() {
   try {
     const range = $('salesRangeSelect')?.value || 'today';
-    const res = await fetch(`/api/sales/dashboard?range=${encodeURIComponent(range)}`);
+    const res = await fetch(`/api/sales/dashboard?range=${encodeURIComponent(range)}&includeAttribution=1`);
     const data = await res.json();
     if (data.ok) renderSalesDashboard(data);
   } catch (err) {
@@ -3908,7 +4293,6 @@ if ($('btnSavePrivateDelivery')) {
     const libroLink = $('privLibroLink').value.trim();
     const privateDelivery = {
       enabled: Boolean(libroLink),
-      yapeNumber: $('privYapeNum').value.trim() || '934 468 688',
       yapeHolder: $('privYapeHolder')?.value.trim() || '',
       libroLink,
       deliveryLink: libroLink,
@@ -4215,8 +4599,12 @@ socket.on('ai:usage', (usage) => {
 });
 
 // Bootstrap
+restoreSandboxSnapshot();
+renderSandbox();
+window.addEventListener('hashchange', openAgentFragment);
+openAgentFragment();
 fetchConfig();
 fetchSalesDashboard();
 fetchKnowledgeAndPractice();
 fetchControlAuditAndDbStatus();
-renderSandbox();
+loadScriptCatalog();

@@ -410,6 +410,12 @@
     ],
     "quickReplies": [
       {
+        "id": "qr_llamada_aula_prime",
+        "title": "Atención por llamada",
+        "shortcut": "/llamada",
+        "text": "Hola, te atiende Aula Prime. ¿Quieres saber cómo es el libro, cuánto cuesta o necesitas ayuda con una compra?"
+      },
+      {
         "id": "qr_1",
         "title": "Entrada cálida",
         "shortcut": "/hola",
@@ -440,6 +446,10 @@
         "text": "¿Me podrías pasar una capturita un poco más clara donde se vea el monto, la fecha y el número de operación, por favor? 😊"
       }
     ],
+    "outreach": {
+      "groupEnabled": false,
+      "prospectMapsEnabled": false
+    },
     "autoFollowUp": {
       "enabled": true,
       "delayMinutes": 60,

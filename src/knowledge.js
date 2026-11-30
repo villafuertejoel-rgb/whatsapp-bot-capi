@@ -1,20 +1,16 @@
-import './env.js';
+import { PROJECT_DATA_DIR, RUNTIME_DATA_DIR } from './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { searchKnowledgeInNeon, seedKnowledgeToNeon } from './db.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROOT_DIR = path.resolve(__dirname, '..');
-export const DATA_DIR = path.join(ROOT_DIR, 'data');
+export const DATA_DIR = PROJECT_DATA_DIR;
 export const CATALOG_PATH = path.join(DATA_DIR, 'catalogo.json');
 export const MEDIA_REGISTRY_PATH = path.join(DATA_DIR, 'media', 'registro.json');
 export const KNOWLEDGE_DIR = path.join(DATA_DIR, 'knowledge');
 export const KNOWLEDGE_SOURCES_PATH = path.join(KNOWLEDGE_DIR, 'fuentes.json');
 export const KNOWLEDGE_INDICES_DIR = path.join(KNOWLEDGE_DIR, 'indices');
-export const LEARNING_MEMORY_PATH = path.join(DATA_DIR, 'learning_memory.json');
+export const LEARNING_MEMORY_PATH = path.join(RUNTIME_DATA_DIR, 'learning_memory.json');
 
 let cachedCatalog = null;
 let cachedMediaRegistry = null;

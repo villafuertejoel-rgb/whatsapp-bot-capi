@@ -1,13 +1,20 @@
-import './env.js';
+import { PERSISTENT_ROOT } from './env.js';
+import {
+  activateSalesPractice, approveSalesPractice, compareSalesPractice, importPracticeReferences, measurePracticeProvider, readSalesPractice,
+  restoreSalesPractice, runSalesPractice, salesPracticeStatus, saveSalesPracticeSettings, tickSalesPractice
+} from './sales-practice.js';
+import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { Server as SocketIOServer } from 'socket.io';
 import {
   MEDIA_DIR,
+  PROJECT_MEDIA_DIR,
   DEFAULT_ANTIBAN,
   BLOCKED_PUBLIC_MEDIA_KEYS,
   ensureMediaDir,
@@ -79,6 +86,7 @@ import {
   canAccessMapasOffer,
   createOrReuseOpenOrder,
   registerOfficialMovement,
+  reconcilePendingReceiptByMovement,
   recordReceiptAndEvaluate,
   reconcileOrderByOperator,
   markOrderDeliveredManually,
@@ -103,7 +111,11 @@ import {
 } from './whatsapp.js';
 import { initDatabase, getDbStatus, listControlAudit, closeDatabase } from './db.js';
 import {
+  getSalesOrderEventKey, readSalesEvents, recordSalesEvent, summarizeAdSales, summarizeSalesLatency, syncLocalSalesEvents
+} from './sales-telemetry.js';
+import {
   getKnowledgeStats,
+  loadCatalog,
   searchProductKnowledge,
   syncKnowledgeIndexToNeon,
   loadLearningMemory,
@@ -119,23 +131,62 @@ import {
   runEconomicalPracticeSession,
   getVideoAbMetrics
 } from './practice.js';
+import { resetPanelSimulation, simulatePanelTurn } from './panel-simulation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 
-const PORT = Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
+const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 3000;
+const previewMode = Boolean(process.env.AULA_PRIME_SIMULATION_DATA_DIR);
+const HOST = previewMode ? '127.0.0.1' : process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
+const panelPassword = process.env.AULA_PRIME_PANEL_PASSWORD || '';
+const whatsappAutostart = !previewMode && process.env.AULA_PRIME_WA_AUTOSTART !== 'false';
+
+if (PERSISTENT_ROOT && !['127.0.0.1', 'localhost', '::1'].includes(HOST) && !panelPassword) {
+  throw new Error('Configura AULA_PRIME_PANEL_PASSWORD antes de exponer un panel con datos persistentes.');
+}
+
+function hasPanelAccess(req) {
+  if (!panelPassword) return true;
+  const expected = Buffer.from('Basic ' + Buffer.from('aulaprime:' + panelPassword).toString('base64'));
+  const supplied = Buffer.from(req.headers.authorization || '');
+  return supplied.length === expected.length && timingSafeEqual(expected, supplied);
+}
 
 const app = express();
+app.use((req, res, next) => {
+  if (req.path === '/health' || hasPanelAccess(req)) return next();
+  res.set('WWW-Authenticate', 'Basic realm="Aula Prime", charset="UTF-8"');
+  res.status(401).send('Se requiere acceso al panel de Aula Prime.');
+});
 app.use(express.json({ limit: '16mb' }));
 ensureMediaDir();
+if (PROJECT_MEDIA_DIR !== MEDIA_DIR) app.use('/media', express.static(PROJECT_MEDIA_DIR));
 app.use('/media', express.static(MEDIA_DIR));
 app.use(express.static(PUBLIC_DIR));
 
 const server = http.createServer(app);
-const io = new SocketIOServer(server);
+const io = new SocketIOServer(server, { allowRequest: (req, done) => done(null, hasPanelAccess(req)) });
 const wa = new WhatsAppManager();
+
+function requirePaymentOperator(req, res, next) {
+  const configured = String(process.env.AULA_PRIME_PAYMENT_OPERATOR_TOKEN || '').trim();
+  const loopbackHost = ['localhost', '127.0.0.1', '::1'].includes(HOST);
+  const loopbackPeer = ['::1', '127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  if (!configured && loopbackHost && loopbackPeer && process.env.NODE_ENV !== 'production') {
+    req.paymentOperator = 'Operador local de Aula Prime';
+    return next();
+  }
+  if (!configured) return res.status(503).json({ ok: false, error: 'Falta configurar el acceso del asesor de pagos.' });
+  const supplied = Buffer.from(req.get('x-aula-prime-payment-token') || req.get('authorization')?.match(/^Bearer (.+)$/i)?.[1] || '');
+  const expected = Buffer.from(configured);
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    return res.status(401).json({ ok: false, code: 'PAYMENT_OPERATOR_AUTH_REQUIRED', error: 'Se requiere la clave del asesor de pagos.' });
+  }
+  req.paymentOperator = String(process.env.AULA_PRIME_PAYMENT_OPERATOR_NAME || 'Asesor de pagos de Aula Prime').trim();
+  return next();
+}
 
 const recentLogs = [];
 let lastActualAiUsage = { providerUsed: '', modelUsed: '', failoverUsed: false, at: 0 };
@@ -197,6 +248,10 @@ wa.on('message', ({ jid, message }) => {
   io.emit('wa:message', { jid, message });
 });
 
+wa.on('message-delivered', ({ chat, message }) => {
+  io.emit('wa:message-delivered', { jid: chat.jid, messageId: message.id, deliveredAt: message.deliveredAt });
+});
+
 wa.on('chats-updated', () => {
   broadcastChatsAndMetrics();
 });
@@ -229,6 +284,8 @@ setInterval(() => {
 // ==================== REST API: CORE & CONFIG ====================
 
 app.get('/health', (_req, res) => {
+  const deployedCommit = String(process.env.RENDER_GIT_COMMIT || '');
+  if (/^[a-f0-9]{40,64}$/i.test(deployedCommit)) res.setHeader('X-Deploy-Commit', deployedCommit);
   res.status(200).send('OK');
 });
 
@@ -270,20 +327,33 @@ app.get('/api/control/audit', (req, res) => {
   res.json({ ok: true, items: listControlAudit(limit) });
 });
 
+const aiKeyFields = { gemini: 'geminiApiKey', groq: 'groqApiKey', openai: 'openaiApiKey' };
+const privateLinkFields = ['libroLink', 'mapasLink', 'deliveryLink'];
+
+function clientConfig(config) {
+  const response = { ...config, privateDelivery: { ...config.privateDelivery } };
+  const { libroLink, mapasLink } = resolvePrivateLinks(config);
+  response.deliveryLinksConfigured = { libro: Boolean(libroLink), mapas: Boolean(mapasLink) };
+  response.envKeys = {};
+  for (const [provider, field] of Object.entries(aiKeyFields)) {
+    response.envKeys[provider] = Boolean(String(config[field] || process.env[provider.toUpperCase() + '_API_KEY'] || '').trim());
+    delete response[field];
+  }
+  for (const field of privateLinkFields) delete response.privateDelivery[field];
+  return response;
+}
+
 app.get('/api/config', (_req, res) => {
   const cfg = loadConfig();
   const authPay = resolveAuthorizedPaymentDetails(cfg);
+  const exposed = clientConfig(cfg);
   res.json({
-    ...cfg,
+    ...exposed,
+    privateDelivery: { ...exposed.privateDelivery, yapeNumber: authPay.yapeNumber },
     lastActualAiUsage,
     authorizedPaymentMeta: {
       yapeHolderConfigured: authPay.yapeHolderConfigured,
       backupTransferConfigured: authPay.backupTransferConfigured
-    },
-    envKeys: {
-      gemini: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
-      groq: Boolean(String(process.env.GROQ_API_KEY || '').trim()),
-      openai: Boolean(String(process.env.OPENAI_API_KEY || '').trim())
     }
   });
 });
@@ -291,17 +361,29 @@ app.get('/api/config', (_req, res) => {
 app.put('/api/config', (req, res) => {
   try {
     const body = { ...(req.body || {}) };
+    if (body._expectedTrainingRevision !== undefined && Number(body._expectedTrainingRevision) !== loadConfig().trainingRevision) {
+      return res.status(409).json({ ok: false, error: 'El entrenamiento activo cambió. Recarga el panel antes de activar otra revisión.' });
+    }
+    delete body._expectedTrainingRevision;
     const reason = String(body._auditReason || 'Actualización desde panel').slice(0, 120);
     const actor = String(body._auditActor || 'operador_panel').slice(0, 60);
     delete body._auditReason;
     delete body._auditActor;
+    for (const field of Object.values(aiKeyFields)) {
+      if (typeof body[field] === 'string' && !body[field].trim()) delete body[field];
+    }
+    if (body.privateDelivery && typeof body.privateDelivery === 'object') {
+      for (const field of privateLinkFields) {
+        if (typeof body.privateDelivery[field] === 'string' && !body.privateDelivery[field].trim()) delete body.privateDelivery[field];
+      }
+    }
 
     const updated = saveConfig(body, { actor, reason });
-    const aiSettings = resolveAiSettings(updated);
+    const { apiKey, ...aiSettings } = resolveAiSettings(updated);
     io.emit('config:updated', buildConfigSummary(updated));
     io.emit('crm:analytics', getReconciledAnalytics('all'));
     pushLog({ level: 'success', text: `Configuración guardada (${reason}).` });
-    res.json({ ok: true, config: updated, aiSettings, scheduleStatus: evaluateSchedule(updated) });
+    res.json({ ok: true, config: clientConfig(updated), aiSettings, scheduleStatus: evaluateSchedule(updated) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -572,6 +654,36 @@ app.post('/api/media/upload', async (req, res) => {
 });
 
 // ==================== SANDBOX SIMULATOR (RULES + MENU + SLEEP + AI) ====================
+
+app.get('/api/simulator/catalog', (_req, res) => {
+  const { CAPI_LIBRO: book, CAPI_TARJETAS: cards } = loadCatalog().productos;
+  res.json({ title: book.titulo, priceCents: book.precio_centimos, cards: cards.tarjetas });
+});
+
+const simulatorQr = QRCode.toBuffer('Aula Prime · Simulación local sin cobro', { width: 192, margin: 2 });
+app.get('/api/simulator/qr', async (_req, res) => {
+  res.type('png').send(await simulatorQr);
+});
+
+app.post('/api/simulator/turn', async (req, res) => {
+  try {
+    res.json(await simulatePanelTurn(req.body, loadConfig()));
+  } catch (error) {
+    res.status(error.status || 500).json({
+      ok: false,
+      error: error.status ? error.message : 'No se pudo iniciar el motor de prueba. Vuelve a intentarlo.'
+    });
+  }
+});
+
+app.delete('/api/simulator/session/:id', async (req, res) => {
+  try {
+    await resetPanelSimulation(req.params.id);
+    res.sendStatus(204);
+  } catch {
+    res.status(500).json({ ok: false, error: 'No se pudo cerrar el chat de prueba.' });
+  }
+});
 
 app.post('/api/sandbox/chat', async (req, res) => {
   try {
@@ -1169,6 +1281,45 @@ app.post('/api/learning/unresolved/:id/resolve', (req, res) => {
   res.json({ ok: true, item });
 });
 
+function practiceOperator(req, res, next) {
+  const local = HOST === '127.0.0.1' && ['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  if (local || panelPassword && hasPanelAccess(req)) return next();
+  res.status(401).json({ ok: false, error: 'Se requiere acceso al panel de prácticas.' });
+}
+
+app.use('/api/sales-practice', practiceOperator);
+app.get('/api/sales-practice', (_req, res) => res.json(salesPracticeStatus()));
+app.get('/api/sales-practice/:id', (req, res) => {
+  const run = readSalesPractice(req.params.id);
+  if (!run) return res.status(404).json({ error: 'Tanda no encontrada.' });
+  res.json(run);
+});
+function practiceAction(action) {
+  return async (req, res) => {
+    try { res.json(await action(req)); }
+    catch (error) { res.status(400).json({ ok: false, error: error.message }); }
+  };
+}
+app.put('/api/sales-practice/settings', practiceAction((req) => saveSalesPracticeSettings(req.body)));
+app.post('/api/sales-practice/run', practiceAction((req) => runSalesPractice({ draft: req.body?.draft })));
+app.post('/api/sales-practice/import', practiceAction((req) => importPracticeReferences(req.body)));
+app.post('/api/sales-practice/provider', practiceAction((req) => measurePracticeProvider(req.body?.provider, req.body?.id)));
+app.post('/api/sales-practice/:id/resume', practiceAction((req) => {
+  const run = readSalesPractice(req.params.id);
+  if (!run) throw new Error('Tanda no encontrada.');
+  return runSalesPractice({ id: run.id });
+}));
+app.post('/api/sales-practice/:id/compare', practiceAction((req) => compareSalesPractice(req.params.id, req.body?.proposal)));
+app.post('/api/sales-practice/:id/approve', practiceAction((req) => approveSalesPractice(req.params.id, req.body?.proposal)));
+app.post('/api/sales-practice/:id/activate', practiceAction((req) => activateSalesPractice(req.params.id, req.body?.proposal)));
+
+function pollSalesPractice() {
+  if (!panelPassword && HOST !== '127.0.0.1') return;
+  Promise.resolve().then(() => tickSalesPractice({
+    customerWaiting: Boolean(wa.incomingBuffers.size || wa.chatLocks.size || wa.queuedGlobalSends)
+  })).catch(() => console.warn('No se pudo completar la práctica comercial. Consulta Resultados.'));
+}
+
 app.get('/api/practice/status', (_req, res) => {
   const st = loadPracticeState();
   const budget = getTodayBudgetStatus();
@@ -1507,7 +1658,7 @@ app.post('/api/tools/apply', (req, res) => {
     const updated = saveConfig({ salesPlaybook: pb });
     io.emit('config:updated', buildConfigSummary(updated));
     pushLog({ level: 'success', text: `Herramienta aplicada al Agente IA (${action}).` });
-    res.json({ ok: true, config: updated });
+    res.json({ ok: true, config: clientConfig(updated) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -1550,7 +1701,7 @@ app.post('/api/chats/send', async (req, res) => {
 });
 
 // Operator-only private delivery endpoint (unified with Orders & Reconciliation engine)
-app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
+app.post('/api/chats/:jid/confirm-delivery', requirePaymentOperator, async (req, res) => {
   try {
     const jid = decodeURIComponent(req.params.jid);
     const chat = getChatByJid(jid);
@@ -1558,6 +1709,11 @@ app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
     const sku = req.body?.sku === 'MAPAS_CAPI' ? 'MAPAS_CAPI' : 'LIBRO_CAPI';
     const txRef = String(req.body?.txRef || '').trim();
     const config = loadConfig();
+    const existingPaid = getOrdersByJid(jid).find((order) => order.sku === sku && order.paymentStatus === 'CONFIRMADO');
+    if (existingPaid && (!txRef || txRef.toUpperCase() === existingPaid.reconciledTxRef)) {
+      const delivery = await wa.deliverConfirmedOrder(existingPaid);
+      return res.json({ ok: true, order: delivery.order, chat: delivery.chat || chat, message: delivery.message, alreadyDelivered: delivery.alreadyDelivered });
+    }
 
     const ordRes = createOrReuseOpenOrder({
       jid,
@@ -1574,7 +1730,8 @@ app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
       orderId: ordRes.order.id,
       txRef,
       source: 'operador',
-      receiverAccount: config.privateDelivery?.yapeNumber || '934468688'
+      receiverAccount: resolveAuthorizedPaymentDetails(config).yapeNumber,
+      operatorName: req.paymentOperator
     });
     if (!recRes.ok) {
       return res.status(400).json({ ok: false, error: recRes.error });
@@ -1582,7 +1739,7 @@ app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
 
     const delivered = await wa.deliverConfirmedOrder(recRes.order);
     broadcastChatsAndMetrics();
-    res.json({ ok: true, order: delivered.order, chat: delivered.chat, message: delivered.message });
+    res.json({ ok: true, order: delivered.order, chat: delivered.chat || chat, message: delivered.message, alreadyDelivered: delivered.alreadyDelivered });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -1590,15 +1747,34 @@ app.post('/api/chats/:jid/confirm-delivery', async (req, res) => {
 
 // ==================== VENTAS, CONCILIACIÓN OCR & ENTREGAS PRIVADAS ====================
 
-app.get('/api/sales/dashboard', (req, res) => {
+function configuredAdCosts() {
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(process.env.AULA_PRIME_AD_COHORT_COSTS || '{}'))
+      .filter(([key, value]) => /^\d{5,30}:\d{4}-\d{2}-\d{2}$/.test(key) && Number.isSafeInteger(value) && value >= 0));
+  } catch { return {}; }
+}
+
+app.get('/api/sales/dashboard', async (req, res) => {
   const range = String(req.query?.range || 'today');
   const config = loadConfig();
   const pd = config.privateDelivery || {};
   const { libroLink, mapasLink } = resolvePrivateLinks(config);
   const metrics = getSalesDashboardMetrics(range);
+  let diagnostics;
+  if (req.query?.includeAttribution === '1') {
+    const from = Date.parse(`${metrics.rangeStartLima.replace(' ', 'T')}:00-05:00`) || 0;
+    const through = Date.now();
+    const events = await readSalesEvents({ through });
+    const orderReferences = metrics.orders.map(({ id }) => [id, getSalesOrderEventKey(id)]);
+    diagnostics = {
+      attribution: summarizeAdSales(events, { from, through, orderReferences, cohortCosts: configuredAdCosts() }),
+      latency: summarizeSalesLatency(events.filter((event) => event.at >= from))
+    };
+  }
   res.json({
     ok: true,
     ...metrics,
+    ...(diagnostics ? { diagnostics } : {}),
     skus: [
       {
         ...SKUS.LIBRO_CAPI,
@@ -1612,7 +1788,7 @@ app.get('/api/sales/dashboard', (req, res) => {
       }
     ],
     privateConfigSummary: {
-      yapeNumber: pd.yapeNumber || '934 468 688',
+      yapeNumber: resolveAuthorizedPaymentDetails(config).yapeNumber,
       backupTransferAccount: pd.backupTransferAccount || '19102058676069',
       backupTransferBank: pd.backupTransferBank || '',
       backupTransferHolder: pd.backupTransferHolder || '',
@@ -1656,24 +1832,43 @@ app.get('/api/sales/export.csv', (_req, res) => {
   res.send('\uFEFF' + csv);
 });
 
-app.post('/api/sales/movements', (req, res) => {
-  const resMov = registerOfficialMovement(req.body || {});
+app.post('/api/sales/movements', requirePaymentOperator, async (req, res) => {
+  const config = loadConfig();
+  const payment = resolveAuthorizedPaymentDetails(config);
+  const account = String(req.body?.receiverAccount || payment.yapeNumber).replace(/\D/g, '');
+  const approvedAccounts = [payment.yapeNumber, ...(payment.transferVerified ? [payment.backupTransferAccount, payment.backupTransferCci] : [])]
+    .map((number) => String(number || '').replace(/\D/g, '')).filter(Boolean);
+  if (!approvedAccounts.includes(account)) return res.status(400).json({ ok: false, error: 'Usa una cuenta receptora configurada para el negocio.' });
+  const resMov = registerOfficialMovement({ ...req.body, receiverAccount: account, source: req.paymentOperator });
   if (!resMov.ok) return res.status(400).json(resMov);
+  const order = reconcilePendingReceiptByMovement(resMov.movement, config);
+  let delivery = null;
+  if (order) {
+    updateChatCrm(order.jid, { followUpScheduledAt: 0, salesQuestion: null });
+    try {
+      delivery = await wa.deliverConfirmedOrder(order);
+    } catch (error) {
+      delivery = { ok: false, error: error.message };
+    }
+  }
   io.emit('orders:updated', getSalesDashboardMetrics('today'));
-  res.json(resMov);
+  res.json({ ...resMov, order, delivery: delivery && { ok: delivery.ok, error: delivery.error } });
 });
 
-app.post('/api/sales/orders/:id/reconcile', async (req, res) => {
+app.post('/api/sales/orders/:id/reconcile', requirePaymentOperator, async (req, res) => {
   try {
     const config = loadConfig();
     const recRes = reconcileOrderByOperator({
       orderId: req.params.id,
       txRef: req.body?.txRef || '',
       source: req.body?.source || 'operador',
-      receiverAccount: config.privateDelivery?.yapeNumber || '934468688',
+      receiverAccount: resolveAuthorizedPaymentDetails(config).yapeNumber,
+      operatorName: req.paymentOperator,
+      autoDeliver: req.body?.autoDeliver !== false,
       note: req.body?.note || ''
     });
     if (!recRes.ok) return res.status(400).json(recRes);
+    updateChatCrm(recRes.order.jid, { followUpScheduledAt: 0, salesQuestion: null });
 
     let delivery = null;
     if (req.body?.autoDeliver !== false) {
@@ -1690,11 +1885,11 @@ app.post('/api/sales/orders/:id/reconcile', async (req, res) => {
   }
 });
 
-app.post('/api/sales/orders/:id/deliver', async (req, res) => {
+app.post('/api/sales/orders/:id/deliver', requirePaymentOperator, async (req, res) => {
   try {
     const order = getOrderById(req.params.id);
     if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
-    const isResend = Boolean(req.body?.isResend || order.deliveryStatus === 'ENVIADO' || order.deliveryStatus === 'ENTREGADO');
+    const isResend = req.body?.isResend === true && ['ENVIADO', 'ENTREGADO'].includes(order.deliveryStatus);
     const result = await wa.deliverConfirmedOrder(order, { isResend });
     res.json({ ok: true, order: result.order });
   } catch (err) {
@@ -1702,7 +1897,7 @@ app.post('/api/sales/orders/:id/deliver', async (req, res) => {
   }
 });
 
-app.post('/api/sales/orders/:id/mark-delivered', async (req, res) => {
+app.post('/api/sales/orders/:id/mark-delivered', requirePaymentOperator, async (req, res) => {
   try {
     const order = markOrderDeliveredManually(req.params.id, req.body?.reason || 'Confirmado por operador');
     if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
@@ -1721,25 +1916,26 @@ app.post('/api/sales/orders/:id/mark-delivered', async (req, res) => {
   }
 });
 
-app.post('/api/sales/orders/:id/send-mapas-offer', async (req, res) => {
+app.post('/api/sales/orders/:id/send-mapas-offer', requirePaymentOperator, async (req, res) => {
   try {
     const order = getOrderById(req.params.id);
     if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
-    await wa.sendPrivateMapasOffer(order.jid, order.id, { force: Boolean(req.body?.force) });
-    res.json({ ok: true });
+    const result = await wa.sendPrivateMapasOffer(order.jid, order.id);
+    if (!result.ok) return res.status(409).json(result);
+    res.json(result);
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
 });
 
-app.post('/api/sales/orders/:id/revert', (req, res) => {
+app.post('/api/sales/orders/:id/revert', requirePaymentOperator, (req, res) => {
   const order = revertOrderPayment(req.params.id, req.body?.reason || 'Reverso manual');
   if (!order) return res.status(404).json({ ok: false, error: 'Orden no encontrada.' });
   io.emit('orders:updated', getSalesDashboardMetrics('today'));
   res.json({ ok: true, order });
 });
 
-app.post('/api/sales/receipts/:id/request-clear', async (req, res) => {
+app.post('/api/sales/receipts/:id/request-clear', requirePaymentOperator, async (req, res) => {
   try {
     const store = loadOrdersStore();
     const rcpt = store.receipts.find((r) => r.id === req.params.id);
@@ -1751,7 +1947,7 @@ app.post('/api/sales/receipts/:id/request-clear', async (req, res) => {
   }
 });
 
-app.post('/api/sales/test-ocr', async (req, res) => {
+app.post('/api/sales/test-ocr', requirePaymentOperator, async (req, res) => {
   try {
     const config = loadConfig();
     const { dataUrl, filePath, jid, sku } = req.body || {};
@@ -1842,7 +2038,10 @@ app.post('/api/chats/:jid/ai-followup', async (req, res) => {
 
 app.post('/api/chats/:jid/ai-pause', (req, res) => {
   const jid = decodeURIComponent(req.params.jid);
-  const paused = Boolean(req.body?.paused);
+  const paused = req.body?.paused;
+  if (typeof paused !== 'boolean') {
+    return res.status(400).json({ ok: false, error: 'Indica si quieres pausar o reactivar el agente.' });
+  }
   const reason = String(
     req.body?.reason || (paused ? 'Pausado manualmente desde el panel' : 'Reactivado manualmente desde el panel')
   ).slice(0, 120);
@@ -1853,6 +2052,10 @@ app.post('/api/chats/:jid/ai-pause', (req, res) => {
   });
   if (!chat) {
     return res.status(404).json({ ok: false, error: 'Chat no encontrado' });
+  }
+  if (paused) {
+    wa.abortActiveSequence(chat.jid, 'pausa_manual_panel');
+    wa.cancelAulaPrimeFollowUp(chat.jid, { human: true });
   }
   // When user manually reactivates the bot on a chat, also clear any previous
   // "No comercial / personal" shield so the bot immediately responds on this chat.
@@ -1894,12 +2097,14 @@ app.delete('/api/chats/:jid', (req, res) => {
 });
 
 app.post('/api/whatsapp/reconnect', async (_req, res) => {
+  if (previewMode) return res.status(409).json({ ok: false, error: 'WhatsApp está deshabilitado en la vista previa.' });
   pushLog({ level: 'info', text: 'Reiniciando conexión con WhatsApp...' });
   wa.start();
   res.json({ ok: true });
 });
 
 app.post('/api/whatsapp/logout', async (_req, res) => {
+  if (previewMode) return res.status(409).json({ ok: false, error: 'WhatsApp está deshabilitado en la vista previa.' });
   pushLog({ level: 'warn', text: 'Cerrando sesión de WhatsApp y generando nuevo QR...' });
   await wa.logoutAndReset();
   res.json({ ok: true });
@@ -1933,10 +2138,13 @@ process.on('SIGTERM', async () => {
 });
 
 // Initialize optional Neon Postgres + migrations + knowledge sync without blocking local startup
-initDatabase()
+initDatabase(previewMode ? { connectionString: '' } : {})
   .then(async (dbRes) => {
     if (dbRes.connected) {
       pushLog({ level: 'success', text: `Neon Postgres conectado y migraciones aplicadas (${dbRes.migrations.join(', ')}).` });
+      await syncLocalSalesEvents().catch(() => {
+        pushLog({ level: 'warn', text: 'No se pudo sincronizar la telemetría local con Postgres.' });
+      });
       const syncRes = await syncKnowledgeIndexToNeon().catch(() => ({ synced: false }));
       if (syncRes.synced) {
         pushLog({ level: 'info', text: `Índice de conocimiento sincronizado en Neon (${syncRes.pagesUpserted} páginas).` });
@@ -1945,10 +2153,15 @@ initDatabase()
   })
   .catch((err) => {
     console.warn('Neon DB init warning:', err.message);
+  })
+  .then(() => restoreSalesPractice().catch(() => {}))
+  .then(() => {
+    pollSalesPractice();
+    setInterval(pollSalesPractice, 5000).unref();
   });
 
 server.listen(PORT, HOST, () => {
-  const url = `http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${PORT}`;
+  const url = `http://${HOST === '127.0.0.1' ? 'localhost' : HOST}:${server.address().port}`;
   const aiInfo = resolveAiSettings(loadConfig());
   const kStats = getKnowledgeStats();
   console.log('');
@@ -1959,5 +2172,7 @@ server.listen(PORT, HOST, () => {
   console.log(`   Memoria producto: ${kStats.totalPages} páginas (${kStats.catalogVersion})`);
   console.log('======================================================');
   console.log('');
-  wa.start();
+  recordSalesEvent({ kind: 'connection', action: 'process_started', origin: 'provider' });
+  if (whatsappAutostart) wa.start();
+  else wa.statusMessage = previewMode ? 'Vista previa local · WhatsApp desconectado' : 'Listo para vincular desde Configuración → WhatsApp';
 });

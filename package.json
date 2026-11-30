@@ -6,7 +6,9 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node tests/verify_update.mjs"
+    "test": "node tests/verify_update.mjs",
+    "simulate:sales": "node --test tests/sales_turn.test.mjs",
+    "test:control": "node --test tests/chat_control.test.mjs"
   },
   "engines": {
     "node": ">=20.0.0"

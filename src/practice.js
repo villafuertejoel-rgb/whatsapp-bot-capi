@@ -1,16 +1,11 @@
-import './env.js';
+import { RUNTIME_DATA_DIR as DATA_DIR } from './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { fileURLToPath } from 'node:url';
 import { GEMINI_NATIVE_BASE } from './ai.js';
 import { dbQuery, getDbStatus, hmacPhoneBuffer } from './db.js';
 import { addLearningCaseCandidate, loadCatalog, searchProductKnowledge } from './knowledge.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const ROOT_DIR = path.resolve(__dirname, '..');
-const DATA_DIR = path.join(ROOT_DIR, 'data');
 export const PRACTICE_STATE_PATH = path.join(DATA_DIR, 'practice_state.json');
 
 // Verified Gemini API token pricing (USD per 1M tokens). Models outside this map are REFUSED for automated practice.

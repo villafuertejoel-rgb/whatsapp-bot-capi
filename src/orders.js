@@ -1,7 +1,11 @@
 import './env.js';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, resolvePrivateLinks } from './storage.js';
+import { DATA_DIR, getChatByJid, resolveAuthorizedPaymentDetails, resolvePrivateLinks } from './storage.js';
+import { loadCatalog } from './knowledge.js';
+import { hasActiveProspectMapsOffer } from './sales-outreach.js';
+import { recordSalesEvent } from './sales-telemetry.js';
 
 export const ORDERS_PATH = path.join(DATA_DIR, 'orders.json');
 export const RECEIPTS_DIR = path.join(DATA_DIR, 'receipts');
@@ -45,7 +49,7 @@ export const MAPAS_EXTRA_SAMPLE_FILES = [
 export const MAPAS_PROMO_VALIDITY_MS = 5 * 3600 * 1000;
 export const MAPAS_OFFER_DELAY_MIN_MS = 5 * 60 * 1000;
 export const MAPAS_OFFER_DELAY_MAX_MS = 10 * 60 * 1000;
-export const RECEIPT_FOLLOWUP_DELAY_MIN_MS = 5 * 60 * 1000;
+export const RECEIPT_FOLLOWUP_DELAY_MIN_MS = 10 * 60 * 1000;
 export const RECEIPT_FOLLOWUP_DELAY_MAX_MS = 10 * 60 * 1000;
 
 export const PRIVATE_MEDIA_IDS = new Set([
@@ -192,15 +196,17 @@ export function canPersistExpiryControl() {
   }
 }
 
+const catalog = loadCatalog();
+
 export const SKUS = {
   LIBRO_CAPI: {
     sku: 'LIBRO_CAPI',
     catalogSku: 'CAPI_LIBRO',
     edition: '460-vigente',
-    catalogVersion: '2026-11-27.1',
+    catalogVersion: catalog.version,
     name: 'Apuntes de Inglés del Profesor Capi (435 págs + 25 solucionario) + 200 tarjetas',
     shortName: 'Libro (460 págs) + 200 tarjetas',
-    amountCents: 1000,
+    amountCents: catalog.productos.CAPI_LIBRO.precio_centimos,
     currency: 'PEN',
     deliveryKey: 'libroLink',
     requiresVerifiedBook: false
@@ -209,11 +215,11 @@ export const SKUS = {
     sku: 'MAPAS_CAPI',
     catalogSku: 'CAPI_MAPAS',
     edition: '301-vigente',
-    catalogVersion: '2026-11-27.1',
+    catalogVersion: catalog.version,
     name: 'Mapas Mentales de Inglés Visual (301 págs)',
     shortName: 'Mapas Mentales (Promo S/6)',
-    amountCents: 600,
-    originalAmountCents: 1200,
+    amountCents: catalog.productos.CAPI_MAPAS.oferta_centimos,
+    originalAmountCents: catalog.productos.CAPI_MAPAS.precio_anterior_centimos,
     currency: 'PEN',
     deliveryKey: 'mapasLink',
     requiresVerifiedBook: true
@@ -221,7 +227,7 @@ export const SKUS = {
 };
 
 export const FIXED_RECEIPT_MESSAGES = {
-  LEGIBLE: 'Gracias, ya recibí tu comprobante 😊 Estoy revisando que el abono corresponda a tu pedido. Apenas quede confirmado, te mando tu material digital por aquí.',
+  LEGIBLE: 'Gracias, ya recibí tu comprobante. Estoy verificando si corresponde al pedido. Te envío el acceso por aquí en cuanto quede confirmado.',
   LEGIBLE_MAPAS:
     'Gracias, ya recibí tu comprobante de los mapas 😊 Estoy revisando el abono y, apenas quede confirmado, te paso tu acceso por aquí.',
   FOLLOWUP_STILL_REVIEW:
@@ -279,10 +285,9 @@ export const FIXED_MAPAS_MESSAGES = {
 
 export function buildMapasOfferMessage(expiresAt = 0, referenceTs = Date.now()) {
   const hasRealExpiry = Number.isFinite(Number(expiresAt)) && Number(expiresAt) > 0;
+  const price = (SKUS.MAPAS_CAPI.amountCents / 100).toLocaleString('es-PE');
   const lines = [
-    '🎉 Gracias por comprar los *Apuntes del Profesor Capi*. Como cliente, puedes llevarte los *Mapas Mentales de Inglés Visual* por *S/6* (antes S/12).',
-    '',
-    'Son 301 páginas con esquemas para repasar gramática, tiempos verbales y vocabulario. Los puedes usar junto al libro para repasar un tema en una sola mirada. 🧠'
+    `Por tu compra, puedes sumar los *Mapas Mentales de Inglés Visual* por *S/${price}*. Son 301 páginas de esquemas para repasar vocabulario, gramática y tiempos verbales. Es opcional.`
   ];
   if (hasRealExpiry) {
     lines.push(
@@ -416,6 +421,12 @@ export function findOpenOrdersByJid(jid) {
   return getOrdersByJid(jid).filter((o) => o.paymentStatus === 'PENDIENTE' || o.paymentStatus === 'EN_REVISION');
 }
 
+export function findPaymentReviewByJid(jid, { sku } = {}) {
+  return findOpenOrdersByJid(jid).find((order) =>
+    order.firstReceiptAt > 0 && (!sku || order.sku === normalizeSkuCode(sku))
+  ) || null;
+}
+
 export function canAccessMapasOffer(jid, config = {}, now = Date.now()) {
   const orders = getOrdersByJid(jid);
   const { mapasLink } = resolvePrivateLinks(config);
@@ -433,14 +444,18 @@ export function canAccessMapasOffer(jid, config = {}, now = Date.now()) {
   const mapasResourceReady = Boolean(mapasLink);
   const mapsOfferSentAt = Number(deliveredLibro?.mapsOfferSentAt) || 0;
   const mapsOfferScheduledAt = Number(deliveredLibro?.mapsOfferScheduledAt) || 0;
-  const mapsOfferExpiresAt = Number(deliveredLibro?.mapsOfferExpiresAt) || 0;
+  const prospectChat = getChatByJid(jid);
+  const activeProspectOffer = hasActiveProspectMapsOffer(prospectChat, config, now);
+  const mapsOfferExpiresAt = Number(deliveredLibro?.mapsOfferExpiresAt) ||
+    (activeProspectOffer ? Number(prospectChat.crm.outreach.prospectMapsOfferExpiresAt) || 0 : 0);
   const mapsOfferAlreadySent = mapsOfferSentAt > 0;
   const mapsOfferExpired = Boolean(mapsOfferExpiresAt > 0 && now > mapsOfferExpiresAt);
   const mapsOfferActive = Boolean(mapsOfferExpiresAt > 0 && now <= mapsOfferExpiresAt);
 
   return {
-    eligible: Boolean(deliveredLibro && !hasAnyAccessIssue && mapasResourceReady),
-    canOfferPromoPrice: Boolean(deliveredLibro && !hasAnyAccessIssue && mapasResourceReady && !mapsOfferExpired),
+    eligible: Boolean((deliveredLibro || activeProspectOffer) && !hasAnyAccessIssue && mapasResourceReady),
+    canOfferPromoPrice: Boolean((deliveredLibro || activeProspectOffer) && !hasAnyAccessIssue && mapasResourceReady && !mapsOfferExpired),
+    activeProspectOffer,
     hasPaidLibro: Boolean(paidLibro),
     hasDeliveredLibro: Boolean(deliveredLibro && !hasAnyAccessIssue),
     hasAccessIssue: hasAnyAccessIssue,
@@ -477,7 +492,13 @@ export function createOrReuseOpenOrder({
   let promoExpiresAt = 0;
   if (sku === 'MAPAS_CAPI') {
     const elig = canAccessMapasOffer(jid, config, now);
-    if (!elig.hasDeliveredLibro) {
+    if (elig.alreadyBoughtMapas) {
+      return { ok: true, reused: true, alreadyPaid: true, order: elig.mapasOrder };
+    }
+    const hasOpenMapas = Boolean(
+      elig.mapasOrder && (elig.mapasOrder.paymentStatus === 'PENDIENTE' || elig.mapasOrder.paymentStatus === 'EN_REVISION')
+    );
+    if (!elig.hasDeliveredLibro && !elig.activeProspectOffer && !hasOpenMapas) {
       return { ok: false, error: 'MAPAS_NOT_ELIGIBLE', message: FIXED_MAPAS_MESSAGES.NOT_ELIGIBLE };
     }
     if (!elig.mapasResourceReady) {
@@ -487,14 +508,8 @@ export function createOrReuseOpenOrder({
         message: 'El acceso privado de los Mapas Mentales está en preparación. Aula Prime te avisará en cuanto quede disponible.'
       };
     }
-    if (elig.alreadyBoughtMapas) {
-      return { ok: true, reused: true, alreadyPaid: true, order: elig.mapasOrder };
-    }
-    promoExpiresAt = elig.mapsOfferExpiresAt || 0;
-    const hasOpenMapas = Boolean(
-      elig.mapasOrder && (elig.mapasOrder.paymentStatus === 'PENDIENTE' || elig.mapasOrder.paymentStatus === 'EN_REVISION')
-    );
-    if (elig.mapsOfferExpired && !hasOpenMapas && !allowExpiredReview) {
+    promoExpiresAt = Number(elig.mapasOrder?.promoExpiresAt) || elig.mapsOfferExpiresAt || 0;
+    if (promoExpiresAt > 0 && now > promoExpiresAt && !allowExpiredReview) {
       return { ok: false, error: 'MAPAS_PROMO_EXPIRED', message: FIXED_MAPAS_MESSAGES.EXPIRED };
     }
   }
@@ -523,6 +538,7 @@ export function createOrReuseOpenOrder({
     chatName: chatName || maskPhone(phone, jid),
     phoneMasked: maskPhone(phone, jid),
     sku: skuMeta.sku,
+    catalogVersion: skuMeta.catalogVersion,
     productName: skuMeta.name,
     amountCents: skuMeta.amountCents,
     currency: skuMeta.currency,
@@ -530,6 +546,8 @@ export function createOrReuseOpenOrder({
     paymentStatus: 'PENDIENTE', // PENDIENTE | EN_REVISION | CONFIRMADO | REVERTIDO
     deliveryStatus: 'SIN_ENVIAR', // SIN_ENVIAR | EN_COLA | ENVIADO | ENTREGADO | ERROR
     deliveryMsgId: '',
+    deliveryAttemptMsgId: '',
+    deliveryAttemptCount: 0,
     confirmedAt: 0,
     deliveredAt: 0,
     mapsOfferScheduledAt: 0,
@@ -541,6 +559,7 @@ export function createOrReuseOpenOrder({
     firstReceiptAt: 0,
     receiptFollowUpScheduledAt: 0,
     receiptFollowUpSentAt: 0,
+    paymentAlert: null,
     hasAccessIssue: false,
     receiptIds: [],
     matchedMovementId: '',
@@ -595,11 +614,24 @@ export function registerOfficialMovement({
   const store = loadOrdersStore();
   const cleanRef = String(txRef || '').trim().toUpperCase();
   const cleanAcc = String(receiverAccount || '').replace(/[^\dA-Za-z]/g, '');
+  const cents = Number(amountCents);
+  const statusCode = String(status || '').trim().toUpperCase();
+  if (!Number.isInteger(cents) || cents <= 0 || !['ABONADO', 'PENDIENTE', 'REVERTIDO'].includes(statusCode)) {
+    return { ok: false, error: 'Indica el importe en céntimos y un estado de movimiento válido.' };
+  }
   const uniqueKey = cleanRef ? `${source}|${cleanAcc}|${cleanRef}` : '';
 
   if (uniqueKey) {
     const dup = store.movements.find((m) => m.uniqueKey === uniqueKey);
     if (dup) {
+      if (dup.status === 'PENDIENTE' && statusCode !== 'PENDIENTE' && !dup.reconciledOrderId &&
+          dup.amountCents === cents && dup.currency === String(currency || 'PEN').toUpperCase()) {
+        dup.status = statusCode;
+        dup.receivedAt = Number(receivedAt) || Date.now();
+        pushAudit(store, { type: 'movement_status_changed', movementId: dup.id, status: statusCode });
+        persistStore(store);
+        return { ok: true, movement: dup };
+      }
       return { ok: false, duplicate: true, movement: dup, error: 'Este movimiento ya fue registrado.' };
     }
   }
@@ -610,9 +642,9 @@ export function registerOfficialMovement({
     receiverAccount: cleanAcc,
     txRef: cleanRef,
     uniqueKey,
-    amountCents: Math.round(Number(amountCents) || 0),
+    amountCents: cents,
     currency: String(currency || 'PEN').toUpperCase(),
-    status: status === 'REVERTIDO' ? 'REVERTIDO' : 'ABONADO',
+    status: statusCode,
     receivedAt: Number(receivedAt) || Date.now(),
     reconciledOrderId: '',
     note: String(note || '').trim(),
@@ -631,6 +663,77 @@ export function registerOfficialMovement({
   return { ok: true, movement };
 }
 
+function matchesOfficialMovement(movement, order, reference, config) {
+  if (!reference || !movement || !order || movement.reconciledOrderId) return false;
+  const payment = resolveAuthorizedPaymentDetails(config);
+  const accounts = [payment.yapeNumber, ...(payment.transferVerified ? [payment.backupTransferAccount, payment.backupTransferCci] : [])]
+    .map((account) => String(account || '').replace(/[^\dA-Za-z]/g, ''))
+    .filter(Boolean);
+  return movement.status === 'ABONADO' && movement.txRef?.toUpperCase() === reference &&
+    movement.currency === order.currency && movement.amountCents === order.amountCents &&
+    accounts.includes(movement.receiverAccount);
+}
+
+function closePaymentReview(order, now) {
+  order.receiptFollowUpScheduledAt = 0;
+  if (order.paymentAlert && !order.paymentAlert.closedAt) order.paymentAlert.closedAt = now;
+}
+
+function confirmOrderWithMovement(store, order, movement, { actor, method, origin, now }) {
+  movement.reconciledOrderId = order.id;
+  order.paymentStatus = 'CONFIRMADO';
+  order.matchedMovementId = movement.id;
+  order.reconciledTxRef = movement.txRef;
+  order.validatedBy = actor;
+  order.verificationMethod = method;
+  order.confirmedAt = now;
+  closePaymentReview(order, now);
+  for (const receipt of store.receipts) {
+    if (receipt.jid !== order.jid || receipt.orderId || receipt.ocrStatus !== 'DOS_ORDENES' ||
+        receipt.ocr?.referencia_visible?.toUpperCase() !== movement.txRef?.toUpperCase()) continue;
+    receipt.orderId = order.id;
+    order.receiptIds ||= [];
+    order.receiptIds.push(receipt.id);
+    if (receipt.paymentAlert) receipt.paymentAlert.closedAt = now;
+  }
+  if (order.deliveryStatus === 'SIN_ENVIAR') order.deliveryStatus = 'EN_COLA';
+  addOrderTimeline(order, 'payment_confirmed', `Pago confirmado por ${actor}`, `Ref: ${movement.txRef} · S/ ${(order.amountCents / 100).toFixed(2)}`);
+  pushAudit(store, { type: 'payment_confirmed', orderId: order.id, movementId: movement.id, actor });
+  persistStore(store);
+  recordSalesEvent({
+    kind: 'payment_confirmed', jid: order.jid, messageId: order.id, action: method, at: now,
+    sku: toCatalogSku(order.sku), amountCents: order.amountCents, origin
+  });
+}
+
+export function reconcilePendingReceiptByMovement(movement, config = {}) {
+  const store = loadOrdersStore();
+  const reference = movement?.txRef?.toUpperCase();
+  if (!reference || movement.reconciledOrderId) return null;
+
+  const matchingOrderIds = new Set(store.receipts.filter((receipt) => {
+    if (!['LEGIBLE', 'MULTIPLES_ABONOS', 'PAGO_TARDIO_MAPAS'].includes(receipt.ocrStatus)) return false;
+    if (String(receipt.ocr?.referencia_visible || '').toUpperCase() !== reference) return false;
+    const order = store.orders.find((item) => item.id === receipt.orderId && ['PENDIENTE', 'EN_REVISION'].includes(item.paymentStatus));
+    return order && matchesOfficialMovement(movement, order, reference, config) &&
+      (receipt.ocrAmountCents === null || receipt.ocrAmountCents === order.amountCents) &&
+      (!order.promoExpiresAt || Number(movement.receivedAt) <= order.promoExpiresAt);
+  }).map((receipt) => receipt.orderId));
+  if (matchingOrderIds.size !== 1) return null;
+  if (store.movements.some((entry) => entry.txRef?.toUpperCase() === reference && entry.reconciledOrderId)) return null;
+  const [orderId] = matchingOrderIds;
+  const order = getOrderById(orderId);
+  confirmOrderWithMovement(store, order, movement, {
+    actor: movement.source || 'registro receptor', method: 'registro_receptor', origin: 'bot', now: Date.now()
+  });
+  return order;
+}
+
+export function getReceiptByMessageId(jid, msgId) {
+  if (!msgId) return null;
+  return loadOrdersStore().receipts.find((receipt) => receipt.jid === jid && receipt.msgId === msgId) || null;
+}
+
 export function recordReceiptAndEvaluate({
   jid,
   chatName = '',
@@ -640,35 +743,21 @@ export function recordReceiptAndEvaluate({
   mimeType = 'image/jpeg',
   ocr = {},
   config = {},
-  allowDestinationSuffixes = []
+  allowDestinationSuffixes = [],
+  now = Date.now()
 }) {
-  ensureReceiptsDir();
   const store = loadOrdersStore();
-
-  // Deduplicate repeated receipt screenshots by message ID (Scenario #20: foto_duplicada)
-  if (msgId) {
-    const existingDup = store.receipts.find((r) => r.msgId && r.msgId === msgId && r.jid === jid);
-    if (existingDup) {
-      const existingOrder = existingDup.orderId ? store.orders.find((o) => o.id === existingDup.orderId) : null;
-      return {
-        ok: true,
-        duplicate: true,
-        duplicateReceipt: true,
-        receipt: existingDup,
-        order: existingOrder || null,
-        classification: existingDup.ocrStatus || 'DUPLICADA_MSG',
-        autoConfirmed: false,
-        replyText: ''
-      };
-    }
-  }
-
-  // Save screenshot privately (restricted to operator endpoints)
-  let imageFile = '';
-  if (imageBuffer && Buffer.isBuffer(imageBuffer) && imageBuffer.length > 0) {
-    const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
-    imageFile = `rcpt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
-    fs.writeFileSync(path.join(RECEIPTS_DIR, imageFile), imageBuffer);
+  const imageHash = Buffer.isBuffer(imageBuffer) && imageBuffer.length
+    ? createHash('sha256').update(imageBuffer).digest('hex')
+    : '';
+  const existingReceipt = getReceiptByMessageId(jid, msgId) ||
+    (imageHash && store.receipts.find((receipt) => receipt.jid === jid && receipt.imageHash === imageHash));
+  if (existingReceipt) {
+    return {
+      ok: true, duplicate: true, duplicateReceipt: true, receipt: existingReceipt,
+      order: existingReceipt.orderId ? getOrderById(existingReceipt.orderId) : null,
+      classification: existingReceipt.ocrStatus, autoConfirmed: false, replyText: ''
+    };
   }
 
   const normalizedOcr = {
@@ -693,8 +782,29 @@ export function recordReceiptAndEvaluate({
     normalizedOcr.moneda_visible
   );
 
+  const cleanRef = normalizedOcr.referencia_visible?.toUpperCase() || '';
+  const dupMovement = cleanRef
+    ? store.movements.find((movement) => movement.txRef?.toUpperCase() === cleanRef && movement.reconciledOrderId)
+    : null;
+  const previousOrder = dupMovement ? getOrderById(dupMovement.reconciledOrderId) : null;
+  if (previousOrder?.jid === jid) {
+    return {
+      ok: true, duplicate: true, duplicateReceipt: true, order: previousOrder,
+      classification: 'DUPLICADA', autoConfirmed: false, replyText: ''
+    };
+  }
+
+  // Store receipt images only in the operator area, never in the media library.
+  let imageFile = '';
+  if (imageHash) {
+    ensureReceiptsDir();
+    const ext = mimeType.includes('png') ? 'png' : mimeType.includes('webp') ? 'webp' : 'jpg';
+    imageFile = `rcpt_${now}_${Math.random().toString(36).slice(2, 6)}.${ext}`;
+    fs.writeFileSync(path.join(RECEIPTS_DIR, imageFile), imageBuffer);
+  }
+
   // Determine candidate open order(s) for this chat
-  let openOrders = findOpenOrdersByJid(jid);
+  const openOrders = findOpenOrdersByJid(jid);
   if (openOrders.length >= 2) {
     const rcpt = {
       id: `rcp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -703,7 +813,8 @@ export function recordReceiptAndEvaluate({
       chatName: chatName || maskPhone(phone, jid),
       msgId,
       imageFile,
-      createdAt: Date.now(),
+      imageHash,
+      createdAt: now,
       ocr: normalizedOcr,
       ocrAmountCents,
       ocrStatus: 'DOS_ORDENES',
@@ -736,26 +847,14 @@ export function recordReceiptAndEvaluate({
       !normalizedOcr.estado_visible);
   const isPendingTransfer = /pendiente|programad|en proceso|en transito|en tránsito|por confirmar/.test(estadoStr);
 
-  const now = Date.now();
   const elig = canAccessMapasOffer(jid, config, now);
 
   // If no open order exists yet, create a separate LIBRO_CAPI order (if not paid)
   // or MAPAS_CAPI order ONLY if verified delivered book buyer sent a S/6 / post-promo receipt
   // (including receipts sent after expiry so we can check if the abono occurred inside the 5h window)
   let order = openOrders[0] || null;
-  if (!order) {
-    if (!elig.hasPaidLibro) {
-      const created = createOrReuseOpenOrder({
-        jid,
-        chatName,
-        phone,
-        sku: 'LIBRO_CAPI',
-        paymentMethod: normalizedOcr.tipo || 'yape',
-        config,
-        now
-      });
-      if (created.ok) order = created.order;
-    } else if (elig.eligible && !elig.alreadyBoughtMapas && !isNonPayment && (ocrAmountCents === 600 || elig.mapsOfferAlreadySent)) {
+  if (!order && !isNonPayment && !dupMovement) {
+    if (elig.eligible && !elig.alreadyBoughtMapas && (ocrAmountCents === SKUS.MAPAS_CAPI.amountCents || elig.activeProspectOffer)) {
       const created = createOrReuseOpenOrder({
         jid,
         chatName,
@@ -765,6 +864,17 @@ export function recordReceiptAndEvaluate({
         config,
         now,
         allowAfterExpiryForReview: true
+      });
+      if (created.ok) order = created.order;
+    } else if (!elig.hasPaidLibro && !elig.alreadyBoughtMapas) {
+      const created = createOrReuseOpenOrder({
+        jid,
+        chatName,
+        phone,
+        sku: 'LIBRO_CAPI',
+        paymentMethod: normalizedOcr.tipo || 'yape',
+        config,
+        now
       });
       if (created.ok) order = created.order;
     }
@@ -786,12 +896,6 @@ export function recordReceiptAndEvaluate({
   const ocrClearlyLateForMapas = Boolean(
     mapasPromoExpiresAt > 0 && ocrPaymentTs !== null && ocrPaymentTs > mapasPromoExpiresAt
   );
-
-  // Check duplicate reconciled reference across ALL movements
-  const cleanRef = normalizedOcr.referencia_visible ? normalizedOcr.referencia_visible.toUpperCase() : '';
-  const dupMovement = cleanRef
-    ? store.movements.find((m) => m.txRef && m.txRef.toUpperCase() === cleanRef && m.reconciledOrderId)
-    : null;
 
   // Check destination suffix mismatch ONLY if explicit digits visible & allowlist provided
   const visibleDestDigits = String(normalizedOcr.destino_ultimos_digitos_visibles || '').replace(/[^\d]/g, '');
@@ -833,22 +937,9 @@ export function recordReceiptAndEvaluate({
     reason = `Abono de mapas posterior al vencimiento (${formatPeruDateTime(mapasPromoExpiresAt, now)}). Derivado a revisión humana.`;
     replyText = FIXED_RECEIPT_MESSAGES.PAGO_TARDIO_MAPAS;
   } else if (order) {
-    // Attempt strict deterministic reconciliation against OFFICIAL unreconciled receiver movements
-    const candidates = store.movements.filter(
-      (m) =>
-        !m.reconciledOrderId &&
-        m.status === 'ABONADO' &&
-        m.currency === 'PEN' &&
-        m.amountCents === order.amountCents &&
-        (!cleanRef || !m.txRef || m.txRef.toUpperCase() === cleanRef)
-    );
-
-    const exactRefMatches = cleanRef
-      ? candidates.filter((m) => m.txRef && m.txRef.toUpperCase() === cleanRef)
-      : candidates;
-
-    if (exactRefMatches.length === 1) {
-      const candidateMov = exactRefMatches[0];
+    const candidates = store.movements.filter((movement) => matchesOfficialMovement(movement, order, cleanRef, config));
+    if (candidates.length === 1) {
+      const candidateMov = candidates[0];
       // For Mapas with 5h expiry: verify the official movement timestamp happened BEFORE expiry!
       if (mapasPromoExpiresAt > 0 && Number(candidateMov.receivedAt || 0) > mapasPromoExpiresAt) {
         classification = 'PAGO_TARDIO_MAPAS';
@@ -856,33 +947,19 @@ export function recordReceiptAndEvaluate({
         replyText = FIXED_RECEIPT_MESSAGES.PAGO_TARDIO_MAPAS;
       } else {
         matchedMovement = candidateMov;
-        matchedMovement.reconciledOrderId = order.id;
-        order.paymentStatus = 'CONFIRMADO';
-        order.matchedMovementId = matchedMovement.id;
-        order.reconciledTxRef = matchedMovement.txRef || cleanRef;
-        order.validatedBy = matchedMovement.source || 'registro_receptor';
-        order.verificationMethod = 'registro_receptor';
-        order.confirmedAt = now;
-        order.receiptFollowUpScheduledAt = 0;
-        order.receiptFollowUpSentAt = order.receiptFollowUpSentAt || now;
-        order.deliveryStatus = 'EN_COLA';
+        confirmOrderWithMovement(store, order, matchedMovement, {
+          actor: matchedMovement.source || 'registro receptor', method: 'registro_receptor', origin: 'bot', now
+        });
         autoConfirmed = true;
         classification = 'CONCILIADO_AUTO';
         reason =
           receiptArrivedAfterExpiry && mapasPromoExpiresAt > 0
             ? `Abono realizado dentro de las 5h de vigencia (${matchedMovement.source} · ref ${matchedMovement.txRef || matchedMovement.id}); se conserva S/6.`
             : `Abono único conciliado (${matchedMovement.source} · ref ${matchedMovement.txRef || matchedMovement.id}).`;
-        addOrderTimeline(order, 'payment_confirmed', 'Abono conciliado automáticamente', reason);
-        pushAudit(store, {
-          type: 'order_auto_reconciled',
-          orderId: order.id,
-          movementId: matchedMovement.id,
-          txRef: matchedMovement.txRef
-        });
       }
     } else if (candidates.length > 1) {
       classification = 'MULTIPLES_ABONOS';
-      reason = `Existen ${candidates.length} abonos del mismo monto sin referencia única: requiere revisión humana.`;
+      reason = `Existen ${candidates.length} movimientos con la misma referencia: requiere revisión humana.`;
       replyText = defaultLegibleReply;
     } else if (receiptArrivedAfterExpiry && mapasPromoExpiresAt > 0 && ocrPaymentTs === null) {
       classification = 'PAGO_TARDIO_MAPAS';
@@ -898,6 +975,7 @@ export function recordReceiptAndEvaluate({
     chatName: chatName || maskPhone(phone, jid),
     msgId,
     imageFile,
+    imageHash,
     createdAt: now,
     ocr: normalizedOcr,
     ocrAmountCents,
@@ -911,20 +989,16 @@ export function recordReceiptAndEvaluate({
   if (order) {
     if (!Array.isArray(order.receiptIds)) order.receiptIds = [];
     order.receiptIds.push(rcpt.id);
-    if (!autoConfirmed && order.paymentStatus === 'PENDIENTE') {
+    if (!isNonPayment && !autoConfirmed && order.paymentStatus === 'PENDIENTE') {
       order.paymentStatus = 'EN_REVISION';
     }
-    // Schedule 5-10 min follow-up ONCE from the FIRST valid receipt of this order (repeated screenshots NEVER reset!)
     if (!isNonPayment && !order.firstReceiptAt) {
       order.firstReceiptAt = now;
-      order.receiptFollowUpScheduledAt =
-        now + randomBetweenMs(RECEIPT_FOLLOWUP_DELAY_MIN_MS, RECEIPT_FOLLOWUP_DELAY_MAX_MS);
-      addOrderTimeline(
-        order,
-        'receipt_followup_scheduled',
-        'Seguimiento de revisión programado (5–10 min desde primera captura)',
-        `Programado para ${formatPeruDateTime(order.receiptFollowUpScheduledAt, now)}`
-      );
+      if (!autoConfirmed) {
+        order.receiptFollowUpScheduledAt = now + RECEIPT_FOLLOWUP_DELAY_MIN_MS;
+        addOrderTimeline(order, 'receipt_followup_scheduled', 'Alerta de pago a los 10 minutos de la primera captura',
+          `Programada para ${formatPeruDateTime(order.receiptFollowUpScheduledAt, now)}`);
+      }
     }
     addOrderTimeline(
       order,
@@ -960,7 +1034,8 @@ export function reconcileOrderByOperator({
   source = 'operador',
   receiverAccount = '',
   operatorName = 'Operador Aula Prime',
-  note = ''
+  note = '',
+  autoDeliver = true
 }) {
   const store = loadOrdersStore();
   const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
@@ -968,8 +1043,10 @@ export function reconcileOrderByOperator({
   if (order.paymentStatus === 'CONFIRMADO') {
     return { ok: true, alreadyConfirmed: true, order };
   }
+  if (order.paymentStatus === 'REVERTIDO') return { ok: false, error: 'La orden tiene un reverso registrado.' };
 
   const cleanRef = String(txRef || '').trim().toUpperCase();
+  const cleanAcc = String(receiverAccount || resolveAuthorizedPaymentDetails().yapeNumber).replace(/[^\dA-Za-z]/g, '');
   if (cleanRef) {
     const usedElsewhere = store.movements.find(
       (m) => m.txRef && m.txRef.toUpperCase() === cleanRef && m.reconciledOrderId && m.reconciledOrderId !== order.id
@@ -985,12 +1062,17 @@ export function reconcileOrderByOperator({
   }
 
   // Match existing unreconciled movement by txRef or create operator-verified movement
-  let movement = cleanRef
-    ? store.movements.find((m) => m.txRef && m.txRef.toUpperCase() === cleanRef && !m.reconciledOrderId)
-    : null;
+  const candidates = cleanRef ? store.movements.filter((movement) =>
+    movement.txRef?.toUpperCase() === cleanRef && !movement.reconciledOrderId
+  ) : [];
+  const validCandidates = candidates.filter((movement) => movement.status === 'ABONADO' &&
+    movement.amountCents === order.amountCents && movement.currency === order.currency && movement.receiverAccount === cleanAcc);
+  if (candidates.length && validCandidates.length !== 1) {
+    return { ok: false, error: 'El movimiento registrado debe coincidir con la cuenta receptora, el importe y la moneda del pedido, y figurar abonado.' };
+  }
+  let movement = validCandidates[0] || null;
 
   if (!movement) {
-    const cleanAcc = String(receiverAccount || '934468688').replace(/[^\dA-Za-z]/g, '');
     movement = {
       id: `mov_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       source,
@@ -1006,46 +1088,42 @@ export function reconcileOrderByOperator({
       createdAt: Date.now()
     };
     store.movements.unshift(movement);
-  } else {
-    movement.reconciledOrderId = order.id;
   }
 
-  order.paymentStatus = 'CONFIRMADO';
-  order.matchedMovementId = movement.id;
-  order.reconciledTxRef = movement.txRef;
-  order.validatedBy = operatorName;
-  order.verificationMethod = source || 'operador';
-  order.confirmedAt = Date.now();
-  // Immediately cancel any scheduled "still in review" follow-up so late review notices NEVER fire after payment confirmation!
-  order.receiptFollowUpScheduledAt = 0;
-  order.receiptFollowUpSentAt = order.receiptFollowUpSentAt || order.confirmedAt;
-  if (order.deliveryStatus === 'SIN_ENVIAR') order.deliveryStatus = 'EN_COLA';
-  addOrderTimeline(
-    order,
-    'payment_confirmed',
-    `Pago confirmado por ${operatorName}`,
-    `Ref: ${movement.txRef} · S/ ${(order.amountCents / 100).toFixed(2)}`
-  );
-  pushAudit(store, {
-    type: 'operator_reconciled',
-    orderId: order.id,
-    txRef: movement.txRef,
-    operatorName
+  order.deliveryOnHold = !autoDeliver;
+  confirmOrderWithMovement(store, order, movement, {
+    actor: operatorName, method: source || 'operador', origin: 'operator', now: Date.now()
   });
-  persistStore(store);
   return { ok: true, order, movement };
+}
+
+export function reserveOrderDelivery(orderId, providerId) {
+  const store = loadOrdersStore();
+  const order = getOrderById(orderId);
+  if (!order || order.paymentStatus !== 'CONFIRMADO' || ['ENVIADO', 'ENTREGADO'].includes(order.deliveryStatus)) return null;
+  order.deliveryStatus = 'EN_COLA';
+  order.deliveryOnHold = false;
+  order.deliveryAttemptMsgId ||= providerId;
+  order.deliveryAttemptCount = (Number(order.deliveryAttemptCount) || 0) + 1;
+  order.deliveryLastAttemptAt = Date.now();
+  order.deliveryRetryAt = order.deliveryLastAttemptAt + 60000;
+  persistStore(store);
+  return order;
 }
 
 export function markOrderDeliverySent(orderId, msgId = '', isResend = false) {
   const store = loadOrdersStore();
   const order = store.orders.find((o) => o.id === orderId);
-  if (!order) return null;
+  if (!order || order.paymentStatus !== 'CONFIRMADO') return null;
   if (isResend) {
     order.resendCount = (order.resendCount || 0) + 1;
     addOrderTimeline(order, 'delivery_resent', `Reenvío #${order.resendCount} enviado`, msgId ? `Msg: ${msgId}` : '');
     pushAudit(store, { type: 'delivery_resent', orderId: order.id, resendCount: order.resendCount });
   } else {
+    if (order.deliveryStatus === 'ENTREGADO') return order;
     order.deliveryStatus = 'ENVIADO';
+    order.deliveryAcceptedAt = Date.now();
+    order.deliveryRetryAt = 0;
     if (msgId) order.deliveryMsgId = msgId;
     addOrderTimeline(order, 'delivery_sent', 'Material digital enviado por WhatsApp', msgId ? `Msg: ${msgId}` : '');
     pushAudit(store, { type: 'delivery_sent', orderId: order.id, msgId });
@@ -1074,10 +1152,14 @@ export function scheduleMapasOfferForLibroOrder(order, now = Date.now()) {
 export function markOrderDeliveredByMsgId(msgId) {
   if (!msgId) return null;
   const store = loadOrdersStore();
-  const order = store.orders.find((o) => o.deliveryMsgId === msgId && o.deliveryStatus === 'ENVIADO');
+  const order = store.orders.find((o) => o.paymentStatus === 'CONFIRMADO' &&
+    o.deliveryStatus !== 'ENTREGADO' && (o.deliveryMsgId === msgId || o.deliveryAttemptMsgId === msgId));
   if (!order) return null;
   const now = Date.now();
   order.deliveryStatus = 'ENTREGADO';
+  order.deliveryMsgId = msgId;
+  order.deliveryAcceptedAt ||= now;
+  order.deliveryRetryAt = 0;
   order.deliveredAt = now;
   addOrderTimeline(order, 'delivery_ack', 'WhatsApp confirmó entrega (ENTREGADO)', `Msg: ${msgId}`);
   if (order.sku === 'LIBRO_CAPI' && order.paymentStatus === 'CONFIRMADO' && !order.hasAccessIssue) {
@@ -1091,7 +1173,7 @@ export function markOrderDeliveredByMsgId(msgId) {
 export function markOrderDeliveredManually(orderId, reason = 'Confirmado por operador / cliente') {
   const store = loadOrdersStore();
   const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
-  if (!order) return null;
+  if (!order || order.paymentStatus !== 'CONFIRMADO') return null;
   const now = Date.now();
   order.deliveryStatus = 'ENTREGADO';
   order.deliveredAt = order.deliveredAt || now;
@@ -1108,8 +1190,9 @@ export function markOrderDeliveredManually(orderId, reason = 'Confirmado por ope
 export function markOrderDeliveryError(orderId, errMsg = '') {
   const store = loadOrdersStore();
   const order = store.orders.find((o) => o.id === orderId);
-  if (!order) return null;
+  if (!order || order.paymentStatus !== 'CONFIRMADO' || ['ENVIADO', 'ENTREGADO'].includes(order.deliveryStatus)) return null;
   order.deliveryStatus = 'ERROR';
+  order.deliveryRetryAt = Date.now() + 60000;
   addOrderTimeline(order, 'delivery_error', 'Error en envío de material (pago conservado)', errMsg);
   pushAudit(store, { type: 'delivery_error', orderId: order.id, errMsg });
   persistStore(store);
@@ -1173,7 +1256,7 @@ export function markOrderMapsOfferSent(orderId, { sentAt = Date.now(), expiresAt
 export function markOrderReceiptFollowUpSent(orderId, outcome = '') {
   const store = loadOrdersStore();
   const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
-  if (!order) return null;
+  if (!order || !['PENDIENTE', 'EN_REVISION'].includes(order.paymentStatus)) return null;
   if (!order.receiptFollowUpSentAt) {
     order.receiptFollowUpSentAt = Date.now();
     addOrderTimeline(order, 'receipt_followup_sent', 'Seguimiento de comprobante ejecutado', outcome);
@@ -1181,6 +1264,35 @@ export function markOrderReceiptFollowUpSent(orderId, outcome = '') {
     persistStore(store);
   }
   return order;
+}
+
+function buildPaymentAlert(receivedAt, now) {
+  return {
+    openedAt: now,
+    assignedTo: String(process.env.AULA_PRIME_PAYMENT_QUEUE_OWNER || '').trim() || 'Aula Prime · Pagos',
+    elapsedMsAtOpen: now - receivedAt,
+    closedAt: 0
+  };
+}
+
+export function openDuePaymentReviewAlerts(now = Date.now()) {
+  const store = loadOrdersStore();
+  const overdueOrders = store.orders.filter((order) => !order.paymentAlert && order.firstReceiptAt > 0 &&
+    ['PENDIENTE', 'EN_REVISION'].includes(order.paymentStatus) && now >= order.firstReceiptAt + RECEIPT_FOLLOWUP_DELAY_MIN_MS);
+  const ambiguousReceipts = store.receipts.filter((receipt) => receipt.ocrStatus === 'DOS_ORDENES' &&
+    !receipt.orderId && !receipt.paymentAlert && now >= receipt.createdAt + RECEIPT_FOLLOWUP_DELAY_MIN_MS);
+  for (const order of overdueOrders) {
+    order.paymentAlert = buildPaymentAlert(order.firstReceiptAt, now);
+    addOrderTimeline(order, 'payment_review_alert', 'Alerta de comprobante pendiente', order.paymentAlert.assignedTo);
+    pushAudit(store, { type: 'payment_review_alert', orderId: order.id, assignedTo: order.paymentAlert.assignedTo });
+  }
+  for (const receipt of ambiguousReceipts) {
+    receipt.paymentAlert = buildPaymentAlert(receipt.createdAt, now);
+    pushAudit(store, { type: 'payment_review_alert', receiptId: receipt.id, assignedTo: receipt.paymentAlert.assignedTo });
+  }
+  const alertsOpened = overdueOrders.length + ambiguousReceipts.length;
+  if (alertsOpened) persistStore(store);
+  return alertsOpened;
 }
 
 export function getDueScheduledOrders(now = Date.now()) {
@@ -1193,16 +1305,19 @@ export function getDueScheduledOrders(now = Date.now()) {
       !o.hasAccessIssue &&
       Number(o.mapsOfferScheduledAt) > 0 &&
       !Number(o.mapsOfferSentAt) &&
-      now >= Number(o.mapsOfferScheduledAt)
+      now >= Number(o.mapsOfferScheduledAt) &&
+      now <= Number(o.deliveredAt) + MAPAS_OFFER_DELAY_MAX_MS + 15000
   );
   const dueReceiptFollowUps = store.orders.filter(
     (o) =>
       (o.paymentStatus === 'EN_REVISION' || o.paymentStatus === 'PENDIENTE') &&
       Number(o.receiptFollowUpScheduledAt) > 0 &&
       !Number(o.receiptFollowUpSentAt) &&
-      now >= Number(o.receiptFollowUpScheduledAt)
+      now >= Math.max(Number(o.receiptFollowUpScheduledAt), Number(o.firstReceiptAt) + RECEIPT_FOLLOWUP_DELAY_MIN_MS)
   );
-  return { dueMapasOffers, dueReceiptFollowUps };
+  const dueDeliveries = store.orders.filter((order) => order.paymentStatus === 'CONFIRMADO' && !order.deliveryOnHold &&
+    ['EN_COLA', 'ERROR'].includes(order.deliveryStatus) && now >= (Number(order.deliveryRetryAt) || 0));
+  return { dueMapasOffers, dueReceiptFollowUps, dueDeliveries };
 }
 
 export function getProductStageProjectionByJid(jid) {
@@ -1295,10 +1410,11 @@ export function markOrderAccessIssue(jid, hasIssue = true, detail = '') {
 export function revertOrderPayment(orderId, reason = 'Reverso registrado por operador') {
   const store = loadOrdersStore();
   const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
-  if (!order) return null;
+  if (!order || !['CONFIRMADO', 'REVERTIDO'].includes(order.paymentStatus)) return null;
+  if (order.paymentStatus === 'REVERTIDO') return order;
   order.paymentStatus = 'REVERTIDO';
   order.revertedAt = Date.now();
-  order.receiptFollowUpScheduledAt = 0;
+  closePaymentReview(order, order.revertedAt);
   if (order.matchedMovementId) {
     const mov = store.movements.find((m) => m.id === order.matchedMovementId);
     if (mov) mov.status = 'REVERTIDO';
@@ -1306,6 +1422,10 @@ export function revertOrderPayment(orderId, reason = 'Reverso registrado por ope
   addOrderTimeline(order, 'payment_reverted', 'Pago marcado como REVERTIDO', reason);
   pushAudit(store, { type: 'payment_reverted', orderId: order.id, reason });
   persistStore(store);
+  recordSalesEvent({
+    kind: 'payment_reversed', jid: order.jid, messageId: order.id, at: order.revertedAt,
+    sku: toCatalogSku(order.sku), amountCents: order.amountCents, origin: 'operator'
+  });
   return order;
 }
 
@@ -1376,6 +1496,19 @@ export function getSalesDashboardMetrics(rangeKey = 'today') {
     (o) => o.paymentStatus === 'REVERTIDO' && inRange(o.revertedAt || o.updatedAt || o.createdAt)
   );
   const reviewOrders = store.orders.filter((o) => o.paymentStatus === 'EN_REVISION');
+  const now = Date.now();
+  const paymentAlerts = reviewOrders.filter((order) => order.paymentAlert && !order.paymentAlert.closedAt)
+    .map((order) => ({
+      orderId: order.id, code: order.code, sku: toCatalogSku(order.sku), assignedTo: order.paymentAlert.assignedTo,
+      openedAt: order.paymentAlert.openedAt,
+      elapsedMinutes: Math.floor(Math.max(now - order.firstReceiptAt, order.paymentAlert.elapsedMsAtOpen) / 60000)
+    }));
+  for (const receipt of store.receipts) {
+    if (receipt.orderId || !receipt.paymentAlert || receipt.paymentAlert.closedAt) continue;
+    const alert = receipt.paymentAlert;
+    paymentAlerts.push({ receiptId: receipt.id, assignedTo: alert.assignedTo, openedAt: alert.openedAt,
+      elapsedMinutes: Math.floor(Math.max(now - receipt.createdAt, alert.elapsedMsAtOpen) / 60000) });
+  }
   const pendingDeliveryOrders = store.orders.filter(
     (o) => o.paymentStatus === 'CONFIRMADO' && ['SIN_ENVIAR', 'EN_COLA', 'ERROR'].includes(o.deliveryStatus)
   );
@@ -1481,6 +1614,7 @@ export function getSalesDashboardMetrics(rangeKey = 'today') {
     uniqueBuyersCount: uniqueBuyersSet.size,
     successfulSalesCount: successfulSalesOrders.length,
     reviewOrdersCount: reviewOrders.length,
+    paymentAlerts,
     pendingDeliveryCount: pendingDeliveryOrders.length,
     libroSalesCount: libroSales.length,
     mapasSalesCount: mapasSales.length,

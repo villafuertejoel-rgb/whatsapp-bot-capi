@@ -1,15 +1,18 @@
-import './env.js';
+import { PERSISTENT_ROOT, PROJECT_DATA_DIR, RUNTIME_AUTH_DIR, RUNTIME_DATA_DIR } from './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordControlAudit, maskPhonePartial } from './db.js';
+import { loadCatalog } from './knowledge.js';
+import { DEFAULT_OUTREACH_CONFIG, mergeAulaPrimeOutreachState } from './sales-outreach.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const ROOT_DIR = path.resolve(__dirname, '..');
-export const DATA_DIR = path.join(ROOT_DIR, 'data');
+export const DATA_DIR = RUNTIME_DATA_DIR;
+export const PROJECT_MEDIA_DIR = path.join(PROJECT_DATA_DIR, 'media');
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
-export const AUTH_DIR = path.join(ROOT_DIR, 'auth_info_baileys');
+export const AUTH_DIR = RUNTIME_AUTH_DIR;
 
 export const BLOCKED_PUBLIC_MEDIA_KEYS = new Set([
   'video_capi_original',
@@ -31,6 +34,9 @@ export const MEDIA_FILE_ALIASES = {
   libro_p296: '05_Capi_p296_Frases_para_pedir_comida.jpg',
   tarjetas_p002: 'Capi_Tarjetas_p002.jpg',
   tarjetas_p004: 'Capi_Tarjetas_p004.jpg',
+  tarjetas_reacciones_p002: '01_Tarjetas_p002_Reacciones.jpg',
+  tarjetas_trabajo_p043: '02_Tarjetas_p043_Trabajo.jpg',
+  tarjetas_restaurante_p062: '03_Tarjetas_p062_Restaurante.jpg',
   mapas_p038: 'Muestra_Mapas_p038_Oraciones_Cortas.jpg',
   mapas_p044: 'Muestra_Mapas_p044_Pronombres_Personales.jpg',
   mapas_p110: 'Muestra_Mapas_p110_Preposiciones.jpg',
@@ -72,7 +78,11 @@ export function resolvePrivateLinks(config = {}) {
 
 export function resolveAuthorizedPaymentDetails(config = {}) {
   const pd = config?.privateDelivery || {};
-  const yapeNumber = String(pd.yapeNumber || '934 468 688').trim();
+  const catalogPayment = loadCatalog().pago;
+  const digits = String(catalogPayment.yape_numero || '').replace(/\D/g, '');
+  const yapeNumber = digits.replace(/^(\d{3})(\d{3})(\d{3})$/, '$1 $2 $3');
+  const yapeQrAsset = String(catalogPayment.qr_asset_id || '');
+  const verifiedQrNumber = String(process.env.AULA_PRIME_YAPE_QR_VERIFIED_NUMBER || '').replace(/\D/g, '');
   const yapeHolder = String(pd.yapeHolder || process.env.YAPE_TITULAR_AUTORIZADO || '').trim();
   const backupTransferBank = String(pd.backupTransferBank || process.env.TRANSFERENCIA_BANCO_AUTORIZADO || '').trim();
   const backupTransferHolder = String(pd.backupTransferHolder || yapeHolder || '').trim();
@@ -82,6 +92,8 @@ export function resolveAuthorizedPaymentDetails(config = {}) {
   const backupTransferCci = String(pd.backupTransferCci || process.env.TRANSFERENCIA_CCI_AUTORIZADO || '').trim();
   return {
     yapeNumber,
+    yapeQrAsset,
+    yapeQrVerified: Boolean(digits && digits === verifiedQrNumber),
     yapeHolder,
     yapeHolderConfigured: Boolean(yapeHolder),
     backupTransferBank,
@@ -107,8 +119,11 @@ export function resolveMediaFilePath(mediaFile = '') {
   if (MEDIA_FILE_ALIASES[aliasKey]) {
     clean = MEDIA_FILE_ALIASES[aliasKey];
   }
-  const full = path.join(MEDIA_DIR, clean);
-  return fs.existsSync(full) ? full : '';
+  // Installed catalog files take precedence over later uploads with the same name.
+  const packaged = path.join(PROJECT_MEDIA_DIR, clean);
+  if (fs.statSync(packaged, { throwIfNoEntry: false })?.isFile()) return packaged;
+  const uploaded = path.join(MEDIA_DIR, clean);
+  return fs.statSync(uploaded, { throwIfNoEntry: false })?.isFile() ? uploaded : '';
 }
 
 export function resolveMediaByIdOrFile(idOrFile = '') {
@@ -142,8 +157,8 @@ export function resolveMediaByIdOrFile(idOrFile = '') {
 export function listMediaFiles() {
   ensureMediaDir();
   try {
-    return fs
-      .readdirSync(MEDIA_DIR)
+    const names = new Set([...fs.readdirSync(PROJECT_MEDIA_DIR), ...fs.readdirSync(MEDIA_DIR)]);
+    return [...names]
       .filter((f) => /\.(png|jpe?g|webp|gif|mp4)$/i.test(f))
       .filter((f) => !BLOCKED_PUBLIC_MEDIA_KEYS.has(f.toLowerCase().replace(/\.[^.]+$/, '')))
       .map((f) => ({
@@ -206,6 +221,7 @@ export const DEFAULT_CRM = {
   followUpOptOut: false,
   followUpScheduledAt: 0,
   followUpBlockedByEventAt: 0,
+  outreach: {},
   lastIncomingEventAt: 0,
   lastSamplesSentAt: 0,
   customerGoal: '',
@@ -215,6 +231,9 @@ export const DEFAULT_CRM = {
   botDetectedAt: 0,
   twoWayConfirmedAt: 0,
   lastCustomerMsgAt: 0,
+  lastIncomingMessageId: '',
+  salesQuestion: null,
+  salesOperation: null,
   lastReplyAt: 0
 };
 
@@ -253,6 +272,9 @@ export const DEFAULT_SCHEDULE = {
 };
 
 export const DEFAULT_TRAINING = {
+  tone: 'Cercano, claro y breve. Usa el trato que prefiera la persona.',
+  goal: 'Responde primero lo que pregunta el cliente. Ofrece una muestra si le interesa y entrega el libro únicamente cuando se confirme el pago.',
+  additionalInfo: '',
   qaPairs: [
     {
       id: 'qa_1',
@@ -488,6 +510,12 @@ export const DEFAULT_CONFIG = {
     keywordTriggers: DEFAULT_KEYWORD_RULES,
     quickReplies: [
       {
+        id: 'qr_llamada_aula_prime',
+        title: 'Atención por llamada',
+        shortcut: '/llamada',
+        text: 'Hola, te atiende Aula Prime. ¿Quieres saber cómo es el libro, cuánto cuesta o necesitas ayuda con una compra?'
+      },
+      {
         id: 'qr_1',
         title: 'Saludo inicial',
         shortcut: '/hola',
@@ -506,6 +534,7 @@ export const DEFAULT_CONFIG = {
         text: 'Hola, te escribo brevemente para saber si pudiste revisar la información o si tienes alguna duda en la que pueda ayudarte.'
       }
     ],
+    outreach: DEFAULT_OUTREACH_CONFIG,
     autoFollowUp: {
       enabled: true,
       delayMinutes: 60,
@@ -592,7 +621,7 @@ export function normalizeKeywordRule(raw = {}, idx = 0) {
 }
 
 function normalizeSchedule(raw = {}) {
-  const validModes = ['sleep', 'always', 'keywords_only', 'off'];
+  const validModes = ['sleep', 'always', 'keywords_only', 'off', 'suggest'];
   const cleanTime = (val, fallback) => (/^\d{2}:\d{2}$/.test(String(val || '')) ? String(val) : fallback);
   const days = Array.isArray(raw.days)
     ? [...new Set(raw.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort()
@@ -617,6 +646,9 @@ function normalizeSchedule(raw = {}) {
 
 function normalizeTraining(raw = {}) {
   return {
+    tone: String(raw.tone ?? DEFAULT_TRAINING.tone).trim().slice(0, 800),
+    goal: String(raw.goal ?? DEFAULT_TRAINING.goal).trim().slice(0, 1600),
+    additionalInfo: String(raw.additionalInfo ?? DEFAULT_TRAINING.additionalInfo).trim().slice(0, 1600),
     qaPairs: Array.isArray(raw.qaPairs)
       ? raw.qaPairs
           .map((q, i) => ({
@@ -710,6 +742,8 @@ function mergeConfigWithDefaults(parsed = {}) {
     autoFailover: parsed.autoFailover !== undefined ? Boolean(parsed.autoFailover) : true,
     schedule: normalizeSchedule(parsed.schedule || DEFAULT_SCHEDULE),
     training: normalizeTraining(parsed.training || DEFAULT_TRAINING),
+    trainingRevision: Number(parsed.trainingRevision) || 1,
+    trainingPrevious: parsed.trainingPrevious ? normalizeTraining(parsed.trainingPrevious) : null,
     catalog: Array.isArray(parsed.catalog) ? parsed.catalog : DEFAULT_CONFIG.catalog,
     offers: Array.isArray(parsed.offers) ? parsed.offers : DEFAULT_OFFERS,
     savedToolkits: Array.isArray(parsed.savedToolkits) ? parsed.savedToolkits : [],
@@ -728,6 +762,7 @@ function mergeConfigWithDefaults(parsed = {}) {
       quickReplies: Array.isArray(parsed.salesPlaybook?.quickReplies)
         ? parsed.salesPlaybook.quickReplies
         : DEFAULT_CONFIG.salesPlaybook.quickReplies,
+      outreach: { ...DEFAULT_OUTREACH_CONFIG, ...(parsed.salesPlaybook?.outreach || {}) },
       autoFollowUp: {
         ...DEFAULT_CONFIG.salesPlaybook.autoFollowUp,
         ...(parsed.salesPlaybook?.autoFollowUp || {})
@@ -750,7 +785,12 @@ export function loadConfig() {
       return cachedConfig;
     }
   }
-  cachedConfig = mergeConfigWithDefaults({});
+  let initial = {};
+  if (PERSISTENT_ROOT) {
+    const packaged = path.join(PROJECT_DATA_DIR, 'config.json');
+    if (fs.existsSync(packaged)) initial = JSON.parse(fs.readFileSync(packaged, 'utf8'));
+  }
+  cachedConfig = mergeConfigWithDefaults(initial);
   atomicWriteJson(CONFIG_PATH, cachedConfig);
   return cachedConfig;
 }
@@ -764,6 +804,7 @@ export function saveConfig(partial = {}, meta = {}) {
         keywordTriggers: Array.isArray(partial.salesPlaybook.keywordTriggers)
           ? partial.salesPlaybook.keywordTriggers.map((t, i) => normalizeKeywordRule(t, i)).filter((t) => t.keywords.length > 0)
           : current.salesPlaybook.keywordTriggers,
+        outreach: { ...current.salesPlaybook.outreach, ...(partial.salesPlaybook.outreach || {}) },
         autoFollowUp: {
           ...current.salesPlaybook.autoFollowUp,
           ...(partial.salesPlaybook.autoFollowUp || {})
@@ -778,6 +819,7 @@ export function saveConfig(partial = {}, meta = {}) {
   const nextTraining = partial.training
     ? normalizeTraining({ ...current.training, ...partial.training })
     : current.training;
+  const trainingChanged = JSON.stringify(nextTraining) !== JSON.stringify(current.training);
 
   const nextAntiBan = normalizeAntiBan(
     {
@@ -809,6 +851,8 @@ export function saveConfig(partial = {}, meta = {}) {
     ),
     schedule: nextSchedule,
     training: nextTraining,
+    trainingRevision: current.trainingRevision + Number(trainingChanged),
+    trainingPrevious: trainingChanged ? current.training : current.trainingPrevious,
     salesPlaybook: mergedSalesPlaybook,
     catalog: Array.isArray(partial.catalog) ? partial.catalog : current.catalog,
     offers: Array.isArray(partial.offers) ? partial.offers : current.offers,
@@ -910,6 +954,13 @@ export function evaluateSchedule(config = loadConfig(), now = new Date()) {
     };
   }
 
+  if (sch.mode === 'suggest') {
+    return {
+      mode: 'suggest', activeNow: false, shouldReplyAi: false, shouldRunKeywords: false,
+      isSleepWindow: false, forceActiveNow: false, windowLabel: 'Solo con asesor',
+      statusLabel: 'Sugerir · el asesor decide qué enviar', shortLabel: 'Sugerir'
+    };
+  }
   if (sch.mode === 'always') {
     return {
       mode: 'always',
@@ -1393,13 +1444,23 @@ export function appendMessage(jid, msg, meta = {}) {
     id: msg.id || `msg_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     fromMe: Boolean(msg.fromMe),
     isAi: Boolean(msg.isAi),
+    isSystemDelivery: Boolean(msg.isSystemDelivery),
+    author: msg.fromMe
+      ? (msg.isAi || msg.isSystemDelivery ? 'bot' : msg.author === 'operator' ? 'operator' : 'unknown')
+      : 'customer',
     duringSleep: Boolean(msg.duringSleep),
+    ...(msg.salesAction ? { salesAction: msg.salesAction } : {}),
+    ...(msg.salesBlockId ? { salesBlockId: msg.salesBlockId } : {}),
+    ...(msg.salesStepId ? { salesStepId: msg.salesStepId } : {}),
     senderName: msg.senderName || '',
     text: String(msg.text || ''),
     mediaUrl: msg.mediaUrl || '',
     mediaId: msg.mediaId || '',
     timestamp: msg.timestamp || Date.now(),
-    status: msg.status || (msg.fromMe ? 'sent' : 'received')
+    status: msg.deliveredAt ? 'delivered' : msg.status || (msg.fromMe ? 'sent' : 'received'),
+    ...(msg.deliveredAt ? { deliveredAt: msg.deliveredAt } : {}),
+    ...(msg.adCreative ? { adCreative: msg.adCreative } : {}),
+    ...(msg.adGreetingShown ? { adGreetingShown: true } : {})
   };
 
   chat.messages.push(normalized);
@@ -1410,9 +1471,12 @@ export function appendMessage(jid, msg, meta = {}) {
   chat.lastMessageTime = normalized.timestamp;
 
   if (!normalized.fromMe) {
+    if (meta.adAttribution && Number(meta.adAttribution.at) >= Number(chat.crm.adAttribution?.at || 0)) {
+      chat.crm.adAttribution = meta.adAttribution;
+    }
     chat.unreadCount = (chat.unreadCount || 0) + 1;
-    chat.crm.lastCustomerMsgAt = normalized.timestamp;
-    chat.crm.lastIncomingEventAt = normalized.timestamp;
+    chat.crm.lastCustomerMsgAt = Math.max(normalized.timestamp, chat.crm.lastCustomerMsgAt || 0);
+    chat.crm.lastIncomingEventAt = Math.max(normalized.timestamp, chat.crm.lastIncomingEventAt || 0);
   } else {
     chat.crm.lastReplyAt = normalized.timestamp;
     if (normalized.duringSleep) {
@@ -1422,6 +1486,16 @@ export function appendMessage(jid, msg, meta = {}) {
 
   scheduleSaveChats();
   return { chat, message: normalized, duplicate: false };
+}
+
+export function markMessageDelivered(jid, messageId, at) {
+  const chat = getChatByJid(jid);
+  const message = chat?.messages?.find((item) => item.fromMe && item.id === messageId);
+  if (!message || message.deliveredAt) return null;
+  message.deliveredAt = at;
+  message.status = 'delivered';
+  scheduleSaveChats();
+  return { chat, message };
 }
 
 export function updateChatCrm(jid, patch = {}) {
@@ -1515,6 +1589,9 @@ export function updateChatCrm(jid, patch = {}) {
   if (patch.followUpBlockedByEventAt !== undefined) {
     chat.crm.followUpBlockedByEventAt = Number(patch.followUpBlockedByEventAt) || 0;
   }
+  if (patch.outreach && typeof patch.outreach === 'object') {
+    chat.crm.outreach = mergeAulaPrimeOutreachState(chat.crm.outreach, patch.outreach);
+  }
   if (patch.lastIncomingEventAt !== undefined) {
     chat.crm.lastIncomingEventAt = Number(patch.lastIncomingEventAt) || 0;
   }
@@ -1590,6 +1667,15 @@ export function updateChatCrm(jid, patch = {}) {
   if (patch.lastAnalyzedCustomerMsgAt !== undefined) {
     chat.crm.lastAnalyzedCustomerMsgAt = Number(patch.lastAnalyzedCustomerMsgAt) || 0;
   }
+  if (typeof patch.lastIncomingMessageId === 'string') {
+    chat.crm.lastIncomingMessageId = patch.lastIncomingMessageId;
+  }
+  if (patch.salesQuestion === null || (patch.salesQuestion && ['intro', 'samples', 'payment'].includes(patch.salesQuestion.kind))) {
+    chat.crm.salesQuestion = patch.salesQuestion;
+  }
+  if (patch.salesOperation === null || patch.salesOperation?.incomingId) {
+    chat.crm.salesOperation = patch.salesOperation;
+  }
 
   scheduleSaveChats();
   return chat;
@@ -1609,6 +1695,7 @@ export function getChatSummaries(skuProjectionFn = null) {
         phoneMasked: c.isGroup ? 'Grupo' : maskPhonePartial(c.phone || c.jid),
         isGroup: c.isGroup,
         aiPaused: Boolean(c.aiPaused),
+        aiControlRevision: c.aiControlRevision || 0,
         pauseReason: c.crm?.pauseReason || (c.aiPaused ? 'Pausado por asesor' : ''),
         unreadCount: c.unreadCount || 0,
         lastMessageText: c.lastMessageText || '',
@@ -1889,6 +1976,7 @@ export function getChatByJid(jid) {
 export function markChatRead(jid) {
   const chat = getChatByJid(jid);
   if (!chat) return null;
+  if (!chat.unreadCount) return chat;
   chat.unreadCount = 0;
   scheduleSaveChats();
   return chat;
@@ -1900,6 +1988,8 @@ export function setChatAiPaused(jid, paused, meta = {}) {
   normalizeChatCrm(chat);
   const prevPaused = Boolean(chat.aiPaused);
   const nextPaused = Boolean(paused);
+  const prevReason = chat.crm.pauseReason;
+  const prevTakeover = chat.crm.manualTakeoverAt;
   chat.aiPaused = nextPaused;
   if (nextPaused) {
     chat.crm.pauseReason = String(meta.reason || 'Pausado por asesor').slice(0, 90);
@@ -1909,6 +1999,9 @@ export function setChatAiPaused(jid, paused, meta = {}) {
   } else {
     chat.crm.pauseReason = '';
     chat.crm.manualTakeoverAt = 0;
+  }
+  if (prevPaused !== nextPaused || prevReason !== chat.crm.pauseReason || prevTakeover !== chat.crm.manualTakeoverAt) {
+    chat.aiControlRevision = (Number(chat.aiControlRevision) || 0) + 1;
   }
   if (prevPaused !== nextPaused) {
     recordControlAudit({
