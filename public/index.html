@@ -346,6 +346,7 @@
                   <button type="button" class="link-btn" id="btnUseSuggestedReply">Usar sugerencia</button>
                 </div>
                 <p class="chat-sale-context hidden" id="chatSaleContext"></p>
+                <button type="button" class="btn btn-secondary btn-xs hidden" id="takeCommercialChat">Tomar chat</button>
 
                 <div class="messages-viewport" id="messagesCanvas">
                   <div class="messages-stream" id="messagesList"></div>
@@ -565,6 +566,10 @@
                   </div>
                 </div>
                 <div id="salesDailyChart" class="sales-daily-bars"></div>
+              </div>
+              <div class="panel-card">
+                <h3>Embudo por anuncio</h3>
+                <div id="salesAdFunnel"></div>
               </div>
             </div>
 
@@ -921,8 +926,9 @@
             <!-- Subtab 5.1: Sleep Schedule & Overnight Guard -->
             <div class="subtab-panel active" id="subtab-agent-schedule">
               <dl class="agent-status-strip">
-                <div><dt>Modo del agente</dt><dd id="guardAgentMode">—</dd></div>
+                <div><dt>Modo de atención</dt><dd id="guardAgentMode">—</dd></div>
                 <div><dt>Conexión de WhatsApp</dt><dd id="guardWaStatus">—</dd></div>
+                <div><dt>Agente asignado al canal</dt><dd id="guardChannelAgent">Aula Prime</dd></div>
                 <div><dt>Control del chat</dt><dd id="guardChatControl">Abre una conversación para revisar su control.</dd></div>
               </dl>
               <button type="button" class="btn btn-secondary btn-sm agent-manual-link" id="tryManualReplyBtn">Probar una respuesta manual en Conversaciones</button>
@@ -951,6 +957,10 @@
                     <strong>Pausado</strong>
                   </div>
                   <span>Desactiva todas las respuestas automáticas. Control 100% manual.</span>
+                </button>
+                <button type="button" class="mode-card" data-sch-mode="suggest">
+                  <strong>Sugerir</strong>
+                  <span>El asesor puede pedir un borrador y decide si lo envía.</span>
                 </button>
               </div>
               <input type="hidden" id="schModeInput" value="sleep" />
@@ -1068,6 +1078,7 @@
                       <div>
                         <h3 id="salesScriptTitle">Guion de venta</h3>
                         <p id="trainingRevisionLabel" aria-live="polite">Cargando revisión activa…</p>
+                        <p id="trainingModelLabel"></p>
                       </div>
                     </div>
                     <div class="sales-script-catalog">
@@ -1108,6 +1119,7 @@
                     </div>
                     <button type="button" class="sales-text-button" id="restoreTrainingBtn" hidden>Recuperar revisión anterior</button>
                     <button type="button" class="sales-text-button" id="tryTrainingBtn">Probar este guion</button>
+                    <button type="button" class="sales-text-button" id="loadPracticeDraftBtn">Cargar guion de práctica</button>
                   </section>
                 </div>
 
@@ -1261,10 +1273,14 @@
               <div class="sales-workspace" id="salesWorkspace" data-mobile-pane="test" data-ui>
                 <div class="sales-workspace-heading">
                   <h2>Simulador de ventas</h2>
-                  <button type="button" class="btn btn-secondary btn-sm" data-run-sales-demo>Ver flujo completo</button>
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-secondary btn-sm" id="openSalesPractice">Práctica y resultados</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-run-sales-demo>Ver flujo completo</button>
+                  </div>
                 </div>
                 <div class="sales-mobile-bar">
                   <button type="button" class="sales-text-button" id="sandboxExitBtn">Volver</button>
+                  <button type="button" class="sales-text-button" id="openMobilePractice">Resultados</button>
                   <div class="sales-mobile-switch" role="group" aria-label="Vista del simulador">
                     <button type="button" data-sales-pane="test" aria-pressed="true">Probar</button>
                     <button type="button" data-sales-pane="configure" aria-pressed="false">Configurar</button>
@@ -1341,6 +1357,33 @@
                 </div>
                 </div>
               </div>
+
+              <details class="strategy-accordion commercial-practice" id="commercialPractice">
+                <summary>Práctica automática y resultados</summary>
+                <form class="practice-schedule-form" id="salesPracticeSettings">
+                  <label><input type="checkbox" name="enabled" /> Práctica automática</label>
+                  <label>Hora de Lima <input type="time" name="time" required /></label>
+                  <label>Casos <input type="number" name="cases" min="1" max="12" required /></label>
+                  <label>Máximo de llamadas <input type="number" name="maxCalls" min="0" max="1000" required /></label>
+                  <label>Máximo de tokens <input type="number" name="maxTokens" min="0" max="200000" required /></label>
+                  <button class="btn btn-secondary" type="submit">Guardar horario</button>
+                </form>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-primary" id="executeSalesPractice">Ejecutar práctica</button>
+                  <button type="button" class="btn btn-secondary" id="refreshSalesPractice">Actualizar resultados</button>
+                  <span id="salesPracticeMessage" role="status"></span>
+                </div>
+                <details class="sales-disclosure">
+                  <summary>Medición de proveedores con un caso ficticio</summary>
+                  <form id="practiceProviderForm" class="practice-schedule-form">
+                    <label>Proveedor <select name="provider"><option value="groq">Groq · GPT OSS 120B</option><option value="qwen">Groq · Qwen</option><option value="gemini">Gemini</option><option value="cloudflare">Workers AI</option></select></label>
+                    <button class="btn btn-secondary" type="submit">Medir proveedor</button>
+                  </form>
+                  <ul id="practiceProviderResults"></ul>
+                </details>
+                <div id="salesPracticeResults"></div>
+                <div id="salesPracticeDetail"></div>
+              </details>
 
               <!-- Collapsible Commercial Strategy, Objections, Auto-Followup & Quick Replies -->
               <details class="strategy-accordion">
@@ -1949,5 +1992,6 @@
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="/app.js"></script>
+  <script src="/practice-workspace.js"></script>
 </body>
 </html>

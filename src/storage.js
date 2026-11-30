@@ -621,7 +621,7 @@ export function normalizeKeywordRule(raw = {}, idx = 0) {
 }
 
 function normalizeSchedule(raw = {}) {
-  const validModes = ['sleep', 'always', 'keywords_only', 'off'];
+  const validModes = ['sleep', 'always', 'keywords_only', 'off', 'suggest'];
   const cleanTime = (val, fallback) => (/^\d{2}:\d{2}$/.test(String(val || '')) ? String(val) : fallback);
   const days = Array.isArray(raw.days)
     ? [...new Set(raw.days.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort()
@@ -954,6 +954,13 @@ export function evaluateSchedule(config = loadConfig(), now = new Date()) {
     };
   }
 
+  if (sch.mode === 'suggest') {
+    return {
+      mode: 'suggest', activeNow: false, shouldReplyAi: false, shouldRunKeywords: false,
+      isSleepWindow: false, forceActiveNow: false, windowLabel: 'Solo con asesor',
+      statusLabel: 'Sugerir · el asesor decide qué enviar', shortLabel: 'Sugerir'
+    };
+  }
   if (sch.mode === 'always') {
     return {
       mode: 'always',

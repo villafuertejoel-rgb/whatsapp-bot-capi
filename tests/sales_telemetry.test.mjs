@@ -113,6 +113,7 @@ test('only a linked checkout contributes a unique verified payment per SKU and c
   const emit = (kind, messageId, elapsed, extra = {}) => record({ kind, jid, messageId, at: day + elapsed, ...extra });
   emit('inbound', 'first', 0, { attribution: { adId, clickReference } });
   emit('sent', 'sample_reply', 20, { action: 'samples', origin: 'bot', relatedMessageId: 'first' });
+  emit('delivered', 'sample_reply', 25);
   emit('inbound', 'buyer', 30);
   emit('payment_requested', 'book', 40, { relatedMessageId: 'buyer' });
   emit('payment_confirmed', 'book', 45, { sku: 'LIBRO_CAPI', amountCents: 1000, origin: 'operator' });
@@ -127,7 +128,10 @@ test('only a linked checkout contributes a unique verified payment per SKU and c
   assert.deepEqual(result.cohorts[0], {
     adId, date: '2026-11-28', libroOrders: 1, mapasOrders: 0, libroRevenueCents: 1000, mapasRevenueCents: 0,
     leads: 1, repliedLeads: 1, sampledLeads: 1, requestedOrders: 1, deliveredOrders: 1,
-    revenueCents: 1000, reversedCents: 0, netRevenueCents: 1000, costCents: 750, contributionCents: 250
+    firstDeliveredLeads: 1, returnedLeads: 1,
+    diagnostics: { withoutSend: 0, withoutAck: 0, noReplyAfterAck: 0, delayed: 0, manual: 0, failedAttachment: 0 },
+    revenueCents: 1000, reversedCents: 0, netRevenueCents: 1000, costCents: 750, contributionCents: 250,
+    costPerBuyerCents: 750, returnOnSpend: 1000 / 750
   });
   assert.deepEqual(result.unattributed, { libroOrders: 0, mapasOrders: 1, revenueCents: 600, reversedCents: 600, netRevenueCents: 0 });
 });

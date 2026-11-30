@@ -8,6 +8,7 @@ data/control_audit.json
 data/.sales_telemetry_key
 data/sales_telemetry.jsonl
 data/practice_state.json
+data/sales_practice_runs.json*
 data/knowledge/materiales/
 .env
 *.log

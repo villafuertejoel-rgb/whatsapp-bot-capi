@@ -126,6 +126,16 @@ Para el resumen, `--costos archivo.json` admite un objeto como `{"123456789:2026
 
 Inicia el panel en loopback con `AULA_PRIME_SIMULATION_DATA_DIR` apuntando a una carpeta nueva y abre `http://localhost:3000/#simulador`. Selecciona **Ver flujo completo** o recorre los mensajes a tu ritmo. El simulador usa un emisor de prueba y un directorio aislado por conversación. El historial de prueba se muestra de nuevo al recargar la misma pestaña. **Guardar borrador** guarda el guion en ese navegador y **Activar revisión** aplica el guion al panel abierto y conserva su revisión anterior. Puedes abrir el editor directamente con `#entrenamiento`. El destino de prueba con esa variable rechaza la conexión de WhatsApp.
 
+### Práctica comercial programada
+
+Abre **Agente Comercial → Simulador y Estrategia → Práctica y resultados**. La tanda manual usa el borrador del editor. Para la automática, habilita **Práctica automática** y guarda la hora de Lima. El servidor dispara una tanda por fecha cuando llega la hora y da prioridad al trabajo de WhatsApp pendiente. Si se interrumpe, conserva los casos ya registrados y reintenta los pendientes con su identificador original.
+
+Cada caso usa el motor de WhatsApp con transporte ficticio, sus propios datos y un reloj adelantable para los seguimientos. Los resultados se guardan en el volumen del bot y se replican a Neon cuando está configurado. Compara una propuesta sobre el mismo plan de casos. **Aprobar propuesta** deja constancia de la revisión. **Activar guion aprobado** aplica el cambio a esa instalación. **Recuperar revisión anterior** sigue disponible en Entrenamiento IA.
+
+Las tandas usan perfiles por reglas. Para medir proveedores, configura un máximo de llamadas y tokens y usa **Medición de proveedores con un caso ficticio**. El presupuesto es independiente de las ventas. Un 429 queda registrado y no impide ejecutar las reglas del catálogo. La importación `POST /api/sales-practice/import` espera pares `conversationRef` (identificador anonimizado estable de 64 caracteres hexadecimales) y `scenario` (identificador de un escenario). No pegues historiales, nombres ni números en esta ruta.
+
+Prueba ejecutada: `node --test tests/sales_practice.test.mjs tests/panel_simulation.test.mjs tests/sales_turn.test.mjs tests/sales_outreach.mjs tests/payment_flow.mjs tests/chat_control.test.mjs tests/sales_telemetry.test.mjs`. El planificador requiere un proceso encendido. En Render debe probarse sobre el destino persistente antes de programar la línea activa.
+
 ### Almacenamiento persistente y revinculación en Render
 
 1. Conserva la instancia activa hasta validar una copia de los cambios más recientes. El plan Free pierde los archivos locales al redesplegar. Prepara un servicio con [disco persistente](https://render.com/docs/disks), luego de aprobar su costo, y confirma el punto de montaje antes de trasladar la línea.

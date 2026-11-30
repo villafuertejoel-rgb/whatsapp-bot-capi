@@ -315,7 +315,7 @@ export function detectYapeHolderQuestion(normText = '') {
 
 export function detectPrintOrPdfQuestion(normText = '') {
   if (!normText) return false;
-  return /\b(imprmir|imprimir|se puede imprimir|lo puedo imprimir|es fisico|en papel|formato pdf|ver en el celular|abrir en el celular)\b/.test(
+  return /\b(imprmir|imprimir(?:lo|la)?|es fisico|en papel|(?:es|formato) pdf|ver en el celular|abrir en el celular)\b/.test(
     normText
   );
 }
@@ -361,7 +361,7 @@ export function selectNextMapasSamples(chat = null, asksOtherSamples = false) {
 
 export function detectFollowUpOptOut(normText = '') {
   if (!normText) return false;
-  return /\b(no me escriban|no me escribas|deja de escribir|dejen de escribir|dejen de escribirme|deja de escribirme|no quiero recibir mensajes|no enviar mensajes|no molestes|no molestar|ya no me interesa|no me interesa|no deseo nada|basta de mensajes|no volver a escribir|no escribas mas|numero equivocado|equivocado|no pedi esto|es spam|stop|cancelar mensajes|bloqueado)\b/.test(
+  return /^(?:ya )?no me interesa(?: gracias)?$/.test(normText) || /\b(no me escriban|no me escribas|deja de escribir|dejen de escribir|dejen de escribirme|deja de escribirme|no quiero recibir mensajes|no enviar mensajes|no molestes|no molestar|no deseo nada|basta de mensajes|no volver a escribir|no escribas mas|numero equivocado|equivocado|no pedi esto|es spam|stop|cancelar mensajes|bloqueado)\b/.test(
     normText
   );
 }
@@ -1680,6 +1680,10 @@ export class WhatsAppManager extends EventEmitter {
       });
       return;
     }
+    if (controlCheck.schedule.mode === 'suggest') {
+      exclude('suggest_only');
+      return;
+    }
 
     const normTextEarly = normalizeSimpleText(text);
     const hasCustomerInquiry = isExplicitCustomerInquiry(text) || detectBuyIntent(normTextEarly);
@@ -1957,7 +1961,7 @@ export class WhatsAppManager extends EventEmitter {
     const chat = getChatByJid(chatKeyJid);
     incomingId ||= chat?.messages?.findLast((msg) => !msg.fromMe)?.id || chat?.crm?.lastIncomingMessageId || '';
     if (incomingId) recordSalesEvent({ kind: 'processing', jid: chatKeyJid, messageId: incomingId });
-    if (!chat || !config.botEnabled) {
+    if (!chat || !config.botEnabled || config.schedule?.mode === 'suggest') {
       this.emit('typing', { jid: chatKeyJid, isTyping: false });
       return;
     }
@@ -2898,7 +2902,7 @@ export class WhatsAppManager extends EventEmitter {
     const question = this.pendingSalesQuestion(chat);
     const explicitPurchase = detectBuyIntent(norm) || YAPE_NUMBER_REQUEST.test(norm) ||
       /\b(como (?:puedo )?(?:yapear|pagar|comprarlo)|(?:manda|pasa|envia)(?:me)? (?:el|tu|su) (?:qr|yape)|quiero (?:el libro|adquirirlo)|quiero (?:comprar|pagar|adquirir) los mapas)\b/.test(norm);
-    const declined = /\b(no (?:lo )?(?:quiero (?:pagar|comprar)|voy a comprar)|no me interesa)\b/.test(norm);
+    const declined = /\b(no (?:lo )?(?:quiero (?:pagar|comprar)|voy a comprar)|no me interesa|no deseo nada)\b/.test(norm);
     if (declined && !mentionsMapas) {
       updateChatCrm(chat.jid, {
         stage: chat.crm.stage === 'won' ? 'won' : 'lost',
@@ -2931,6 +2935,7 @@ export class WhatsAppManager extends EventEmitter {
     const asksCardsOnly = detectTarjetasSampleRequest(norm) && !/\b(libro|cinco|5 paginas)\b/.test(norm);
     const specificSample = detectSpecificTopicSample(norm);
     if (!mentionsMapas && (shortYes && question?.kind === 'samples' ||
+        /\b(quiero|kiero) ver como se usa\b/.test(norm) ||
         SAMPLE_REQUEST.test(norm) && (!specificSample || /\b(cinco|5 paginas|el libro)\b/.test(norm)) ||
         asksCardsOnly)) {
       updateChatCrm(chat.jid, {
@@ -2940,15 +2945,27 @@ export class WhatsAppManager extends EventEmitter {
       return send(asksCardsOnly ? 'cards' : 'samples', sampleSteps({ cardsOnly: asksCardsOnly }), { sku: 'LIBRO_CAPI' });
     }
 
-    if (!mentionsMapas && (detectPriceQuery(norm) || /^(?:inf|info|informacion)(?: (?:xfa|por favor))?$/.test(norm))) {
+    const shortInfo = /^(?:inf|info|informacion)(?: (?:xfa|por favor))?$/.test(norm);
+    if (!mentionsMapas && (detectPriceQuery(norm) || shortInfo)) {
       const activeSku = !mentionsBook && openOrders.length === 1 ? openOrders[0].sku : 'LIBRO_CAPI';
       const amount = activeSku === 'MAPAS_CAPI' ? soles(openOrders[0].amountCents) : bookPrice();
       const text = activeSku === 'MAPAS_CAPI'
         ? `${amount} por los Mapas Mentales de Inglés Visual. Son opcionales y se pagan por separado.`
-        : `El libro digital del Profesor Capi y las 200 tarjetas cuestan ${amount} en total. ${SALES_COPY.sampleQuestion}`;
+        : `${shortInfo ? 'Los Apuntes de Capi te ayudan a empezar inglés desde cero con explicaciones en español. ' : ''}El libro digital del Profesor Capi y las 200 tarjetas cuestan ${amount} en total. ${SALES_COPY.sampleQuestion}`;
       if (chat.crm.stage === 'new') updateChatCrm(chat.jid, { stage: 'interested', intentStatus: 'interesado', intentLabel: 'Interesado' });
-      return send('price', [{ block: 'price', text, anchor: true, ...(activeSku === 'LIBRO_CAPI' ? { question: 'samples' } : {}) }],
+      return send(shortInfo ? 'intro' : 'price', [{ block: 'price', text, anchor: true, ...(activeSku === 'LIBRO_CAPI' ? { question: 'samples' } : {}) }],
         { sku: activeSku });
+    }
+
+    if (!mentionsMapas && detectPrintOrPdfQuestion(norm)) {
+      return answer('format', 'El libro es digital en PDF. Puedes abrirlo en el celular o imprimirlo por tu cuenta.');
+    }
+
+    if (/\bpresupuesto\b/.test(norm)) {
+      const advice = config.training?.qaPairs?.find(({ id, enabled }) => id === 'practica_presupuesto' && enabled)?.answer;
+      if (isSafeSalesModelText(advice) && !/\b(yape|yapea|paga|transfiere|compra ahora)\b/i.test(advice)) {
+        return answer('budget', advice);
+      }
     }
 
     const nonGreeting = combinedText.split('\n').map(normalizeSimpleText).filter((text) => !detectBareGreeting(text));
@@ -3173,6 +3190,7 @@ export class WhatsAppManager extends EventEmitter {
       action: opts.salesAction || 'fixed_reply'
     };
     const authorizedToSend = () => {
+      if (loadConfig().schedule?.mode === 'suggest') return false;
       if (opts.guardOrderNotConfirmedId &&
           !['PENDIENTE', 'EN_REVISION'].includes(getOrderById(opts.guardOrderNotConfirmedId)?.paymentStatus)) {
         return false;
@@ -3459,7 +3477,7 @@ export class WhatsAppManager extends EventEmitter {
     const config = loadConfig();
     const chat = getChatByJid(chatKeyJid);
     const aiCreds = resolveAiSettings(config);
-    if (!chat || !config.botEnabled || chat.aiPaused || !aiCreds.apiKey) return;
+    if (!chat || !config.botEnabled || config.schedule?.mode === 'suggest' || chat.aiPaused || !aiCreds.apiKey) return;
     if (!this.sock || this.status !== 'connected') return;
 
     this.emit('typing', { jid: chatKeyJid, isTyping: true });
@@ -3473,7 +3491,7 @@ export class WhatsAppManager extends EventEmitter {
 
       const freshConfig = loadConfig();
       const freshChat = getChatByJid(chatKeyJid);
-      if (!freshConfig.botEnabled || freshChat?.aiPaused) {
+      if (!freshConfig.botEnabled || freshConfig.schedule?.mode === 'suggest' || freshChat?.aiPaused) {
         return;
       }
 
@@ -3506,9 +3524,14 @@ export class WhatsAppManager extends EventEmitter {
         mapasExpired: mapasElig.mapsOfferExpired,
         mapasExpiresLabel: mapasElig.mapsOfferExpiresLabel
       }).catch(() => ({ replyText: SALES_COPY.fallback, crmMeta: null, modelFailed: true }));
-      const newestChat = getChatByJid(chatKeyJid);
-      if (newestChat?.aiPaused || (runtimeOpts.incomingId && newestChat?.crm?.lastIncomingMessageId &&
-        runtimeOpts.incomingId !== newestChat.crm.lastIncomingMessageId)) return;
+      const canSend = () => {
+        const latest = loadConfig();
+        const current = getChatByJid(chatKeyJid);
+        return Boolean(current && latest.botEnabled && latest.schedule?.mode !== 'suggest' && !current.aiPaused &&
+          (!runtimeOpts.incomingId || !current.crm.lastIncomingMessageId ||
+            runtimeOpts.incomingId === current.crm.lastIncomingMessageId));
+      };
+      if (!canSend()) return;
       const modelRejected = Boolean(modelFailed || (replyText && !isSafeSalesModelText(replyText)));
       if (modelRejected) {
         replyText = SALES_COPY.fallback;
@@ -3631,7 +3654,8 @@ export class WhatsAppManager extends EventEmitter {
               mediaAbs: primaryMedia.absPath,
               mediaId: primaryMedia.id,
               mediaUrl: primaryMedia.url,
-              caption: replyText
+              caption: replyText,
+              canSend
             }),
           { config: freshConfig, chatKeyJid, isFirstContact: isFirstBotReply }
         );
@@ -3652,9 +3676,7 @@ export class WhatsAppManager extends EventEmitter {
       } else {
         sent = await this.withGlobalSendSlot(
           () => {
-            const current = getChatByJid(chatKeyJid);
-            if (!current || current.aiPaused || (runtimeOpts.incomingId && current.crm.lastIncomingMessageId &&
-              runtimeOpts.incomingId !== current.crm.lastIncomingMessageId)) return null;
+            if (!canSend()) return null;
             return this.sendTrackedMessage(replyToJid, { text: replyText }, {
               jid: chatKeyJid, relatedMessageId: runtimeOpts.incomingId, action: 'answer', origin: 'bot'
             });
@@ -3718,10 +3740,10 @@ export class WhatsAppManager extends EventEmitter {
               const buf = fs.readFileSync(extra.absPath);
               const extraSent = await this.withGlobalSendSlot(
                 () =>
-                  this.sock.sendMessage(replyToJid, {
+                  canSend() ? this.sock.sendMessage(replyToJid, {
                     image: buf,
                     mimetype: getImageMimeType(extra.absPath)
-                  }),
+                  }) : null,
                 { config: freshConfig, chatKeyJid, seqState: aiSeqState, skipGlobalGap: true }
               );
               if (!extraSent) break;
@@ -3752,7 +3774,7 @@ export class WhatsAppManager extends EventEmitter {
             await this.interruptibleSleep(this.computeAfterMediaPauseMs(), aiSeqState);
             if (!aiSeqState.aborted && aiEpoch === (this.chatTurnEpoch.get(chatKeyJid) || 0)) {
               const sentClose = await this.withGlobalSendSlot(
-                () => this.sock.sendMessage(replyToJid, { text: afterSampleText }),
+                () => canSend() ? this.sock.sendMessage(replyToJid, { text: afterSampleText }) : null,
                 { config: freshConfig, chatKeyJid, seqState: aiSeqState, skipGlobalGap: true }
               );
               if (sentClose) {
@@ -3887,7 +3909,7 @@ export class WhatsAppManager extends EventEmitter {
   async checkAutoFollowUps(now = Date.now()) {
     const config = loadConfig();
     if (this.followUpRunning || this.status !== 'connected' || !this.sock ||
-        !config.botEnabled || !config.salesPlaybook?.autoFollowUp?.enabled) {
+        !config.botEnabled || config.schedule?.mode === 'suggest' || !config.salesPlaybook?.autoFollowUp?.enabled) {
       return { sentCount: 0, skippedCount: 0 };
     }
     this.followUpRunning = true;
@@ -4237,6 +4259,7 @@ export class WhatsAppManager extends EventEmitter {
     if (!this.sock || this.status !== 'connected') return { mapasSent: 0, receiptFollowUps: 0, alertsOpened };
 
     const config = loadConfig();
+    if (config.schedule?.mode === 'suggest') return { mapasSent: 0, receiptFollowUps: 0, alertsOpened };
     let mapasSent = 0;
     let receiptFollowUps = 0;
 

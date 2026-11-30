@@ -1,10 +1,11 @@
 import { parentPort } from 'node:worker_threads';
+import fs from 'node:fs';
 import { setTimeout as wait } from 'node:timers/promises';
 import { WhatsAppManager } from './whatsapp.js';
-import { flushChatsSync, getChatByJid, loadConfig, resolveAuthorizedPaymentDetails, saveConfig } from './storage.js';
+import { appendMessage, flushChatsSync, getChatByJid, loadConfig, resolveAuthorizedPaymentDetails, resolveMediaByIdOrFile, saveConfig, setChatAiPaused } from './storage.js';
 import {
   getOrdersByJid, getSalesDashboardMetrics, openDuePaymentReviewAlerts,
-  reconcilePendingReceiptByMovement, registerOfficialMovement, YAPE_QR_MEDIA_ID
+  reconcilePendingReceiptByMovement, registerOfficialMovement, VIDEO_DEMO_MEDIA_ID, WELCOME_CONTENT_MEDIA_ID, YAPE_QR_MEDIA_ID
 } from './orders.js';
 import { readSalesEvents, summarizeSalesLatency } from './sales-telemetry.js';
 
@@ -97,7 +98,7 @@ const resultReasons = {
   ack: 'Acuse simulado del canal', eligible: 'Comprador verificado en la simulación'
 };
 
-async function run({ action, message, config, simulateSleep, failQr: forceFailure }) {
+async function run({ action, message, config, simulateSleep, failQr: forceFailure, introVariant }) {
   const started = Date.now();
   failQr = forceFailure && action !== 'retry_qr';
   const mode = simulateSleep ? 'sleep' : 'always';
@@ -107,7 +108,7 @@ async function run({ action, message, config, simulateSleep, failQr: forceFailur
     schedule: { ...config.schedule, mode, forceActiveNow: simulateSleep },
     salesPlaybook: {
       ...config.salesPlaybook,
-      autoFollowUp: { ...config.salesPlaybook?.autoFollowUp, enabled: false }
+      autoFollowUp: { ...config.salesPlaybook?.autoFollowUp, enabled: action === 'silence', delayMinutes: 60 }
     }
   });
   const before = getChatByJid(jid);
@@ -117,6 +118,14 @@ async function run({ action, message, config, simulateSleep, failQr: forceFailur
   switch (action) {
     case 'message':
       await receive({ conversation: message });
+      if (!before?.messages.length && introVariant && getChatByJid(jid)?.crm?.salesOperation?.action === 'intro') {
+        const mediaId = introVariant === 'video' ? VIDEO_DEMO_MEDIA_ID : WELCOME_CONTENT_MEDIA_ID;
+        const media = resolveMediaByIdOrFile(mediaId);
+        if (!media) return { ok: false, error: 'No está disponible el adjunto de la variante.' };
+        const payload = { [introVariant === 'video' ? 'video' : 'image']: fs.readFileSync(media.absPath) };
+        const sent = await wa.sendTrackedMessage(jid, payload, { action: 'practice_intro_asset' });
+        appendMessage(jid, { id: sent.key.id, fromMe: true, isAi: true, text: '', mediaId, mediaUrl: media.url });
+      }
       break;
     case 'receipt':
       await sendReceipt();
@@ -135,6 +144,15 @@ async function run({ action, message, config, simulateSleep, failQr: forceFailur
     case 'ack':
       error = acknowledge();
       break;
+    case 'advisor':
+      setChatAiPaused(jid, true, { actor: 'Práctica', reason: 'Asesor simulado' });
+      break;
+    case 'silence': {
+      const last = before?.messages.findLast((item) => item.fromMe);
+      if (last) wa.recordProviderDelivery({ key: { id: last.id, remoteJid: jid, fromMe: true }, update: { status: 3 } });
+      await wa.checkAutoFollowUps(Date.now() + 61 * 60 * 1000);
+      break;
+    }
     case 'eligible':
       if (!latestOrder() || latestOrder()?.paymentStatus === 'PENDIENTE') await sendReceipt();
       error = await confirmOrder();
@@ -166,6 +184,7 @@ async function run({ action, message, config, simulateSleep, failQr: forceFailur
     reason: resultReasons[action] || events.findLast((event) => event.kind === 'sent' && event.action)?.action
       || events.findLast((event) => event.kind === 'excluded')?.reason || 'Respuesta del agente',
     stage: chat?.crm?.stage || 'new',
+    contactDecision: { optedOut: Boolean(chat?.crm?.followUpOptOut), intent: chat?.crm?.intentStatus || '' },
     intendedAttachments: planApplies
       ? (plan?.steps || []).filter(({ asset }) => asset).map(({ asset, block, done }) => ({ asset, block, sent: Boolean(done) }))
       : [],

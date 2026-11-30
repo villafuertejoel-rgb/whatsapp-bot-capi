@@ -8,7 +8,7 @@ const idleLimitMs = 20 * 60 * 1000;
 const turnLimitMs = 90 * 1000;
 const sessions = new Map();
 let starting = 0;
-const actions = new Set(['message', 'receipt', 'wait_payment', 'confirm', 'retry_qr', 'ack', 'eligible']);
+const actions = new Set(['message', 'receipt', 'wait_payment', 'confirm', 'retry_qr', 'ack', 'eligible', 'silence', 'advisor']);
 
 function simulationError(status, message) {
   return Object.assign(new Error(message), { status });
@@ -46,7 +46,7 @@ const cleanupTimer = setInterval(() => {
 }, 60 * 1000);
 cleanupTimer.unref();
 
-async function startSession() {
+async function startSession(offline) {
   if (sessions.size + starting >= 6) throw simulationError(503, 'Hay varias simulaciones abiertas. Reinicia una prueba y vuelve a intentar.');
   starting++;
   const id = randomUUID();
@@ -57,8 +57,9 @@ async function startSession() {
     temporaryRoot = await fs.realpath(os.tmpdir());
     dir = await fs.mkdtemp(path.join(temporaryRoot, 'aula-prime-panel-sim-'));
     worker = new Worker(new URL('./panel-simulation-worker.js', import.meta.url), {
+      execArgv: process.execArgv.filter((arg) => !arg.startsWith('--input-type')),
       env: {
-        ...Object.fromEntries(['GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY'].map((key) => [key, process.env[key] || ''])),
+        ...Object.fromEntries(['GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY'].map((key) => [key, offline ? '' : process.env[key] || ''])),
         AULA_PRIME_SIMULATION_DATA_DIR: dir,
         AULA_PRIME_GROUP_ENABLED: 'false',
         AULA_PRIME_PROSPECT_MAPAS_ENABLED: 'false',
@@ -74,7 +75,7 @@ async function startSession() {
   } finally {
     starting--;
   }
-  const session = { worker, dir, temporaryRoot, lastUsed: Date.now(), busy: false };
+  const session = { worker, dir, temporaryRoot, lastUsed: Date.now(), busy: false, offline };
   sessions.set(id, session);
   worker.on('error', () => {});
   worker.once('exit', () => {
@@ -104,13 +105,13 @@ function runWorkerTurn(worker, turn) {
   });
 }
 
-export async function simulatePanelTurn(body, config) {
+export async function simulatePanelTurn(body, config, { offline = false } = {}) {
   const { action = 'message', session: sessionId } = body || {};
   const message = typeof body?.message === 'string' ? body.message.trim() : '';
   if (!actions.has(action) || action === 'message' && (!message || message.length > 3500)) {
     throw simulationError(400, 'Escribe un mensaje de 1 a 3500 caracteres o elige un caso de prueba.');
   }
-  const id = sessionId || await startSession();
+  const id = sessionId || await startSession(offline);
   const session = sessions.get(id);
   if (!session) throw simulationError(410, 'La simulación caducó. Reinicia el chat.');
   if (session.busy) throw simulationError(409, 'Hay un turno de prueba en curso.');
@@ -129,9 +130,9 @@ export async function simulatePanelTurn(body, config) {
     openaiBaseUrl: config.openaiBaseUrl,
     openaiModel: config.openaiModel,
     fallbackModel: config.fallbackModel,
-    openaiApiKey: config.openaiApiKey,
-    geminiApiKey: config.geminiApiKey,
-    groqApiKey: config.groqApiKey,
+    openaiApiKey: session.offline ? '' : config.openaiApiKey,
+    geminiApiKey: session.offline ? '' : config.geminiApiKey,
+    groqApiKey: session.offline ? '' : config.groqApiKey,
     autoFailover: config.autoFailover,
     temperature: config.temperature,
     maxHistoryMessages: config.maxHistoryMessages,
@@ -142,7 +143,8 @@ export async function simulatePanelTurn(body, config) {
   session.busy = true;
   try {
     const result = await runWorkerTurn(session.worker, {
-      action, message, config: simulationConfig, simulateSleep: body?.simulateSleep === true, failQr: body?.failQr === true
+      action, message, config: simulationConfig, simulateSleep: body?.simulateSleep === true, failQr: body?.failQr === true,
+      introVariant: ['cover', 'video'].includes(body?.introVariant) ? body.introVariant : ''
     });
     return { ...result, session: id };
   } catch (error) {

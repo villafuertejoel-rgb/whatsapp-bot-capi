@@ -12,6 +12,20 @@ body:has(#view-agent.active) .nav-section-title { color: #59687a; }
 body:has(#view-agent.active) :is(button, [role="button"], .btn) { box-shadow: none; }
 #subtab-agent-simulator .strategy-accordion { box-shadow: none; }
 .sales-strategy-actions { margin-top: 12px; }
+.commercial-practice { color: #17364a; }
+.practice-schedule-form { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: end; margin: 16px 0; }
+.practice-schedule-form label { display: grid; gap: 4px; font-weight: 650; }
+.practice-schedule-form input:not([type="checkbox"]) { width: 100%; max-width: 140px; padding: 6px; }
+#salesPracticeResults { margin-top: 16px; }
+#salesPracticeResults ul, .practice-case ol { padding-left: 20px; }
+.practice-proposal, .practice-comparison { margin: 12px 0; padding: 14px; border: 1px solid #d7e5ee; border-radius: 8px; background: #edf7fd; }
+.practice-compare-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+.practice-turn { margin-bottom: 12px; padding: 8px; }
+.practice-response { white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; margin: 4px 0; border-radius: 8px; background: #edf7fd; }
+.practice-response small { display: block; }
+@media (max-width: 560px) {
+  .practice-compare-grid { grid-template-columns: 1fr; }
+}
 
 .sales-workspace-heading,
 .sales-panel-heading,

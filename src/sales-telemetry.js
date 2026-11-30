@@ -294,6 +294,9 @@ export function summarizeAdSales(events, { from = 0, through = Infinity, cohortC
   const orderAttribution = new Map();
   const customerMessages = new Map();
   const providerOrders = new Map();
+  const firstReplies = new Map();
+  const firstReplyIds = new Map();
+  const firstDeliveryByLead = new Map();
   const countedOrders = new Set();
   const countedReversals = new Set();
   const relevantCohorts = new Set();
@@ -308,7 +311,8 @@ export function summarizeAdSales(events, { from = 0, through = Infinity, cohortC
     if (!cohorts.has(key)) {
       cohorts.set(key, {
         adId: touch.attribution.adId, date, leads: new Set(),
-        replied: new Set(), sampled: new Set(), requested: new Set(), delivered: new Set(),
+        replied: new Set(), firstDelivered: new Set(), returned: new Set(), sampled: new Set(), requested: new Set(), delivered: new Set(),
+        delayed: new Set(), manual: new Set(), failedAttachment: new Set(), buyers: new Set(),
         libroOrders: 0, mapasOrders: 0, libroRevenueCents: 0, mapasRevenueCents: 0, reversedCents: 0
       });
     }
@@ -325,6 +329,11 @@ export function summarizeAdSales(events, { from = 0, through = Infinity, cohortC
     if (event.kind === 'inbound' && event.message) {
       const touch = latest.get(event.chat);
       if (touch && event.at - touch.at <= DAY_MS) customerMessages.set(event.message, touch);
+      if (touch?.attribution.adId && inRange(event.at)) {
+        const { key, value } = cohort(touch);
+        const deliveredAt = firstDeliveryByLead.get(key + ':' + event.chat);
+        if (deliveredAt && event.at > deliveredAt) value.returned.add(event.chat);
+      }
     }
     if (event.kind === 'payment_requested' && event.message && event.related && !orderAttribution.has(event.message)) {
       const touch = customerMessages.get(event.related);
@@ -336,12 +345,32 @@ export function summarizeAdSales(events, { from = 0, through = Infinity, cohortC
     if (event.kind === 'sent' && event.origin === 'bot') {
       const touch = customerMessages.get(event.related);
       if (touch?.attribution.adId && inRange(event.at)) {
-        const { value } = cohort(touch);
+        const { key, value } = cohort(touch);
+        const lead = key + ':' + touch.chat;
         value.replied.add(touch.chat);
+        if (!firstReplies.has(lead) && event.message) {
+          firstReplies.set(lead, event.message);
+          firstReplyIds.set(event.message, { value, chat: touch.chat, lead });
+          if (event.at - (touch.providerAt || touch.at) >= 60_000) value.delayed.add(touch.chat);
+        }
         if (event.action === 'samples' || event.action === 'sample') value.sampled.add(touch.chat);
       }
       if (event.action === 'order_delivery' && event.message && event.related) {
         providerOrders.set(event.message, event.related);
+      }
+    }
+    if (event.kind === 'delivered' && inRange(event.at)) {
+      const first = firstReplyIds.get(event.message);
+      if (first) {
+        first.value.firstDelivered.add(first.chat);
+        if (!firstDeliveryByLead.has(first.lead)) firstDeliveryByLead.set(first.lead, event.at);
+      }
+    }
+    const directTouch = latest.get(event.chat);
+    if (directTouch?.attribution.adId && inRange(event.at) && event.at - directTouch.at <= DAY_MS) {
+      if (event.kind === 'sent' && event.origin === 'operator') cohort(directTouch).value.manual.add(event.chat);
+      if (event.kind === 'send_failed' && ['samples', 'cards', 'follow_up_video'].includes(event.action)) {
+        cohort(directTouch).value.failedAttachment.add(event.chat);
       }
     }
     const confirmed = event.kind === 'payment_confirmed';
@@ -363,6 +392,7 @@ export function summarizeAdSales(events, { from = 0, through = Infinity, cohortC
     }
     const { value } = cohort(touch);
     value.leads.add(touch.chat);
+    value.buyers.add(touch.chat);
     value[maps ? 'mapasOrders' : 'libroOrders'] += 1;
     value[maps ? 'mapasRevenueCents' : 'libroRevenueCents'] += event.amountCents;
   }
@@ -381,15 +411,24 @@ export function summarizeAdSales(events, { from = 0, through = Infinity, cohortC
       }))
     } : {}),
     cohorts: [...cohorts.entries()].filter(([key]) => relevantCohorts.has(key)).map(([key, entry]) => {
-      const { leads, replied, sampled, requested, delivered, ...values } = entry;
+      const { leads, replied, firstDelivered, returned, sampled, requested, delivered, delayed, manual, failedAttachment, buyers, ...values } = entry;
       const revenueCents = values.libroRevenueCents + values.mapasRevenueCents;
       const netRevenueCents = revenueCents - values.reversedCents;
       const costs = cohortCosts[key];
       const costsKnown = Number.isSafeInteger(costs) && costs >= 0;
       return {
         ...values, leads: leads.size, repliedLeads: replied.size, sampledLeads: sampled.size,
+        firstDeliveredLeads: firstDelivered.size, returnedLeads: returned.size,
+        diagnostics: {
+          withoutSend: Math.max(0, leads.size - replied.size),
+          withoutAck: Math.max(0, replied.size - firstDelivered.size),
+          noReplyAfterAck: Math.max(0, firstDelivered.size - returned.size),
+          delayed: delayed.size, manual: manual.size, failedAttachment: failedAttachment.size
+        },
         requestedOrders: requested.size, deliveredOrders: delivered.size, revenueCents, netRevenueCents,
-        costCents: costsKnown ? costs : null, contributionCents: costsKnown ? netRevenueCents - costs : null
+        costCents: costsKnown ? costs : null, contributionCents: costsKnown ? netRevenueCents - costs : null,
+        costPerBuyerCents: costsKnown && buyers.size ? Math.round(costs / buyers.size) : null,
+        returnOnSpend: costsKnown && costs > 0 && revenueCents > 0 ? netRevenueCents / costs : null
       };
     }).sort((a, b) => a.date.localeCompare(b.date) || a.adId.localeCompare(b.adId)),
     unattributed: { ...unattributed, netRevenueCents: unattributed.revenueCents - unattributed.reversedCents }

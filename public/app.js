@@ -337,6 +337,7 @@ function renderWaStatus() {
 }
 
 function renderGuardStates() {
+  $('guardChannelAgent').textContent = (state.config?.assistantName || 'Aula Prime') + ' · WhatsApp';
   $('guardWaStatus').textContent = {
     connected: 'WhatsApp conectado', disconnected: 'WhatsApp desconectado',
     qr: 'Esperando escaneo del QR', suspended: 'Cuenta restringida'
@@ -1842,6 +1843,7 @@ function removeTrainingDraft() {
 }
 
 function renderTrainingRevision() {
+  $('trainingModelLabel').textContent = state.config?.openaiModel ? 'Modelo del agente · ' + state.config.openaiModel : '';
   const revision = state.config?.trainingRevision;
   if (!revision) return;
   const working = state.trainingEdited
@@ -3057,6 +3059,7 @@ function renderActiveChat() {
   $('chatAiToggle').disabled = state.pendingChatAiChanges.has(chat.jid);
   $('chatAiPill').classList.toggle('paused', !aiActive);
   $('chatAiPillLabel').textContent = aiActive ? 'Agente IA' : 'Manual';
+  $('takeCommercialChat').classList.toggle('hidden', !aiActive || chat.isGroup);
   renderGuardStates();
 
   const saleContext = $('chatSaleContext');
@@ -3064,14 +3067,18 @@ function renderActiveChat() {
   const currentOrder = orders.find((order) => order.paymentStatus === 'EN_REVISION')
     || orders.find((order) => order.paymentStatus === 'PENDIENTE')
     || orders.find((order) => order.paymentStatus === 'CONFIRMADO');
-  const nextStep = crm.nextAction || (
+  const nextStep = (
     currentOrder?.paymentStatus === 'EN_REVISION' ? 'Revisar el comprobante'
       : currentOrder?.paymentStatus === 'PENDIENTE' ? 'Esperar confirmación del pago'
         : currentOrder?.paymentStatus === 'CONFIRMADO' && !['ENVIADO', 'ENTREGADO'].includes(currentOrder.deliveryStatus)
-          ? 'Enviar el acceso' : ''
+          ? 'Enviar el acceso' : crm.nextAction || ''
   );
-  saleContext.classList.toggle('hidden', chat.isGroup || (!currentOrder && !nextStep));
-  saleContext.textContent = [currentOrder?.productName, STAGE_LABELS[stage], nextStep].filter(Boolean).join(' · ');
+  const clientIntent = crm.followUpOptOut ? 'No contactar'
+    : { sin_respuesta: 'Sin respuesta', rechazada: 'No interesado', intencion_pago: 'Quiere pagar' }[crm.intentStatus];
+  const operationalState = currentOrder?.paymentStatus === 'EN_REVISION' ? 'Comprobante pendiente'
+    : currentOrder?.deliveryStatus === 'ENTREGADO' ? 'Entregado' : clientIntent || STAGE_LABELS[stage];
+  saleContext.classList.toggle('hidden', chat.isGroup);
+  saleContext.textContent = [currentOrder?.productName, operationalState, crm.intentEvidence, nextStep].filter(Boolean).join(' · ');
 
   // Insight bar at top of thread
   const insightBar = $('threadInsightBar');
@@ -3381,6 +3388,10 @@ $('chatAiToggle').addEventListener('change', async (e) => {
     state.pendingChatAiChanges.delete(jid);
     if (state.activeJid === jid) renderActiveChat();
   }
+});
+
+$('takeCommercialChat').addEventListener('click', () => {
+  if ($('chatAiToggle').checked && !$('chatAiToggle').disabled) $('chatAiToggle').click();
 });
 
 $('clearChatBtn').addEventListener('click', async () => {
@@ -3938,6 +3949,20 @@ function formatLimaTimestamp(ts) {
 function renderSalesDashboard(data) {
   if (!data) return;
   lastSalesData = data;
+  const funnel = $('salesAdFunnel');
+  const attribution = data.diagnostics?.attribution;
+  const cohorts = attribution?.cohorts || [];
+  funnel.innerHTML = cohorts.length ? cohorts.map((cohort) => {
+    const loss = cohort.diagnostics || {};
+    const spend = cohort.returnOnSpend == null ? '' : ' · ROAS ' + cohort.returnOnSpend.toFixed(2);
+    const buyerCost = cohort.costPerBuyerCents == null ? '' : ' · Costo por comprador ' + formatSolesFromCents(cohort.costPerBuyerCents);
+    return `<details class="sales-disclosure"><summary>Anuncio ${escapeHtml(cohort.adId)} · ${escapeHtml(cohort.date)}</summary>
+      <p>${cohort.leads} conversaciones → ${cohort.firstDeliveredLeads} primeros mensajes entregados → ${cohort.returnedLeads} respuestas del cliente → ${cohort.sampledLeads} muestras → ${cohort.requestedOrders} pedidos con cobro → ${cohort.libroOrders + cohort.mapasOrders} pagados → ${cohort.deliveredOrders} entregas.</p>
+      <p>${loss.withoutSend || 0} sin envío · ${loss.withoutAck || 0} sin acuse · ${loss.noReplyAfterAck || 0} sin nueva respuesta registrada · ${loss.delayed || 0} demoras de al menos 1 min · ${loss.manual || 0} intervenciones del asesor · ${loss.failedAttachment || 0} chats con adjuntos fallidos.</p>
+      <p>Ingreso atribuido ${formatSolesFromCents(cohort.netRevenueCents)}${buyerCost}${spend}</p></details>`;
+  }).join('') : '<p class="panel-sub">Aún no hay conversaciones con un anuncio confirmado en este periodo.</p>';
+  if (attribution?.unattributed?.netRevenueCents) funnel.insertAdjacentHTML('beforeend',
+    '<p>Abonos con anuncio desconocido · ' + formatSolesFromCents(attribution.unattributed.netRevenueCents) + '</p>');
 
   const badge = $('navReviewBadge');
   if (badge) {

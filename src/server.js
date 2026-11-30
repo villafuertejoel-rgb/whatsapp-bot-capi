@@ -1,4 +1,8 @@
 import { PERSISTENT_ROOT } from './env.js';
+import {
+  activateSalesPractice, approveSalesPractice, compareSalesPractice, importPracticeReferences, measurePracticeProvider, readSalesPractice,
+  restoreSalesPractice, runSalesPractice, salesPracticeStatus, saveSalesPracticeSettings, tickSalesPractice
+} from './sales-practice.js';
 import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -1277,6 +1281,45 @@ app.post('/api/learning/unresolved/:id/resolve', (req, res) => {
   res.json({ ok: true, item });
 });
 
+function practiceOperator(req, res, next) {
+  const local = HOST === '127.0.0.1' && ['127.0.0.1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+  if (local || panelPassword && hasPanelAccess(req)) return next();
+  res.status(401).json({ ok: false, error: 'Se requiere acceso al panel de prácticas.' });
+}
+
+app.use('/api/sales-practice', practiceOperator);
+app.get('/api/sales-practice', (_req, res) => res.json(salesPracticeStatus()));
+app.get('/api/sales-practice/:id', (req, res) => {
+  const run = readSalesPractice(req.params.id);
+  if (!run) return res.status(404).json({ error: 'Tanda no encontrada.' });
+  res.json(run);
+});
+function practiceAction(action) {
+  return async (req, res) => {
+    try { res.json(await action(req)); }
+    catch (error) { res.status(400).json({ ok: false, error: error.message }); }
+  };
+}
+app.put('/api/sales-practice/settings', practiceAction((req) => saveSalesPracticeSettings(req.body)));
+app.post('/api/sales-practice/run', practiceAction((req) => runSalesPractice({ draft: req.body?.draft })));
+app.post('/api/sales-practice/import', practiceAction((req) => importPracticeReferences(req.body)));
+app.post('/api/sales-practice/provider', practiceAction((req) => measurePracticeProvider(req.body?.provider, req.body?.id)));
+app.post('/api/sales-practice/:id/resume', practiceAction((req) => {
+  const run = readSalesPractice(req.params.id);
+  if (!run) throw new Error('Tanda no encontrada.');
+  return runSalesPractice({ id: run.id });
+}));
+app.post('/api/sales-practice/:id/compare', practiceAction((req) => compareSalesPractice(req.params.id, req.body?.proposal)));
+app.post('/api/sales-practice/:id/approve', practiceAction((req) => approveSalesPractice(req.params.id, req.body?.proposal)));
+app.post('/api/sales-practice/:id/activate', practiceAction((req) => activateSalesPractice(req.params.id, req.body?.proposal)));
+
+function pollSalesPractice() {
+  if (!panelPassword && HOST !== '127.0.0.1') return;
+  Promise.resolve().then(() => tickSalesPractice({
+    customerWaiting: Boolean(wa.incomingBuffers.size || wa.chatLocks.size || wa.queuedGlobalSends)
+  })).catch(() => console.warn('No se pudo completar la práctica comercial. Consulta Resultados.'));
+}
+
 app.get('/api/practice/status', (_req, res) => {
   const st = loadPracticeState();
   const budget = getTodayBudgetStatus();
@@ -1704,6 +1747,13 @@ app.post('/api/chats/:jid/confirm-delivery', requirePaymentOperator, async (req,
 
 // ==================== VENTAS, CONCILIACIÓN OCR & ENTREGAS PRIVADAS ====================
 
+function configuredAdCosts() {
+  try {
+    return Object.fromEntries(Object.entries(JSON.parse(process.env.AULA_PRIME_AD_COHORT_COSTS || '{}'))
+      .filter(([key, value]) => /^\d{5,30}:\d{4}-\d{2}-\d{2}$/.test(key) && Number.isSafeInteger(value) && value >= 0));
+  } catch { return {}; }
+}
+
 app.get('/api/sales/dashboard', async (req, res) => {
   const range = String(req.query?.range || 'today');
   const config = loadConfig();
@@ -1717,7 +1767,7 @@ app.get('/api/sales/dashboard', async (req, res) => {
     const events = await readSalesEvents({ through });
     const orderReferences = metrics.orders.map(({ id }) => [id, getSalesOrderEventKey(id)]);
     diagnostics = {
-      attribution: summarizeAdSales(events, { from, through, orderReferences }),
+      attribution: summarizeAdSales(events, { from, through, orderReferences, cohortCosts: configuredAdCosts() }),
       latency: summarizeSalesLatency(events.filter((event) => event.at >= from))
     };
   }
@@ -2103,6 +2153,11 @@ initDatabase(previewMode ? { connectionString: '' } : {})
   })
   .catch((err) => {
     console.warn('Neon DB init warning:', err.message);
+  })
+  .then(() => restoreSalesPractice().catch(() => {}))
+  .then(() => {
+    pollSalesPractice();
+    setInterval(pollSalesPractice, 5000).unref();
   });
 
 server.listen(PORT, HOST, () => {
