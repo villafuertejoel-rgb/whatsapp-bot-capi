@@ -13,6 +13,7 @@ delete process.env.DATABASE_URL;
 const { loadConfig, saveConfig, evaluateSchedule } = await import('../src/storage.js');
 const { getApprovedLearningMatches } = await import('../src/knowledge.js');
 const { evaluatePracticeTurn } = await import('../src/sales-practice-cases.js');
+const { assessPracticeProviderReply } = await import('../src/practice-providers.js');
 const {
   activateSalesPractice, approveSalesPractice, compareSalesPractice, importPracticeReferences, measurePracticeProvider,
   runSalesPractice, salesPracticeStatus, saveSalesPracticeSettings, tickSalesPractice
@@ -44,7 +45,9 @@ test('horario Limeño, corrección sobre casos reservados, activación explícit
   const probe = randomUUID();
   assert.equal((await measurePracticeProvider('groq', probe, fake)).status, 'rate_limited');
   assert.equal((await measurePracticeProvider('groq', probe, fake)).status, 'rate_limited');
-  assert.equal((await measurePracticeProvider('groq', randomUUID(), fake)).tokens, 57);
+  const completed = await measurePracticeProvider('groq', randomUUID(), fake);
+  assert.equal(completed.tokens, 57);
+  assert.equal(completed.passed, true);
   assert.equal(calls, 2);
   await assert.rejects(measurePracticeProvider('groq', randomUUID(), fake), /presupuesto/);
 
@@ -88,6 +91,13 @@ test('el evaluador rechaza un QR enviado en lugar de la muestra', () => {
   ] });
   assert(!scored.ok);
   assert(scored.critical);
+});
+
+test('la medición de modelos detecta respuestas truncadas y condiciones comerciales ajenas al caso', () => {
+  assert.match(assessPracticeProviderReply('Puedes ver la muestra.', 'length'), /incompleta/);
+  assert.match(assessPracticeProviderReply('Podrías adquirir primero el libro y luego comprar las tarjetas.'), /condición comercial/);
+  assert.match(assessPracticeProviderReply('Son aproximadamente S/0.05 por recurso.'), /condición comercial/);
+  assert.equal(assessPracticeProviderReply('Entiendo. Puedes mirar las muestras con calma.'), '');
 });
 
 test('la migración es idempotente en una base con telemetría existente', async (t) => {

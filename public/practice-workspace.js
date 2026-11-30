@@ -35,7 +35,8 @@ async function loadPracticeIndex(fill = false) {
   if (fill) fillPracticeSettings(status.settings);
   $('practiceProviderResults').innerHTML = status.providerTrials.map((trial) => '<li>' +
     escapeHtml(trial.model) + ' · ' + escapeHtml(trial.status) + ' · ' + trial.calls +
-    ' llamada(s) · ' + (trial.tokens ?? '—') + ' tokens</li>').join('');
+    ' llamada(s) · ' + (trial.tokens ?? '—') + ' tokens' +
+    (trial.passed === true ? ' · Superado' : trial.reason ? ' · ' + escapeHtml(trial.reason) : '') + '</li>').join('');
   $('salesPracticeResults').innerHTML = status.runs.length ? '<h3>Tandas guardadas</h3><ul>' +
     status.runs.map((run) => '<li><button type="button" class="sales-text-button" data-practice-run="' + escapeHtml(run.id) + '">' +
       escapeHtml(summarizeRun(run)) + '</button> <span>' +
