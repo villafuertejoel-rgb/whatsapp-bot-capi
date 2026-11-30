@@ -124,7 +124,7 @@ Para el resumen, `--costos archivo.json` admite un objeto como `{"123456789:2026
 
 ### Panel de prueba local
 
-Inicia el panel en loopback con `AULA_PRIME_SIMULATION_DATA_DIR` apuntando a una carpeta nueva y abre `http://localhost:3000/#simulador`. Selecciona **Ver flujo completo** o recorre los mensajes a tu ritmo. El simulador usa un emisor de prueba y un directorio aislado por conversación. **Guardar borrador** guarda en la pestaña. **Activar revisión** aplica el guion al panel abierto y conserva su revisión anterior. El destino de prueba con esa variable rechaza la conexión de WhatsApp.
+Inicia el panel en loopback con `AULA_PRIME_SIMULATION_DATA_DIR` apuntando a una carpeta nueva y abre `http://localhost:3000/#simulador`. Selecciona **Ver flujo completo** o recorre los mensajes a tu ritmo. El simulador usa un emisor de prueba y un directorio aislado por conversación. El historial de prueba se muestra de nuevo al recargar la misma pestaña. **Guardar borrador** guarda el guion en ese navegador y **Activar revisión** aplica el guion al panel abierto y conserva su revisión anterior. Puedes abrir el editor directamente con `#entrenamiento`. El destino de prueba con esa variable rechaza la conexión de WhatsApp.
 
 ### Almacenamiento persistente y revinculación en Render
 

@@ -152,7 +152,29 @@ async function copyText(text, label = 'Copiado al portapapeles.') {
 }
 
 // ==================== NAVIGATION & SUBTABS ====================
-function switchView(viewName) {
+const agentFragments = {
+  'agent-simulator': '#simulador',
+  'agent-training': '#entrenamiento'
+};
+
+function updateAgentFragment(subtabId) {
+  const current = window.location.hash;
+  const next = agentFragments[subtabId] || '';
+  if (current === next || (!next && !Object.values(agentFragments).includes(current))) return;
+  const url = new URL(window.location.href);
+  url.hash = next;
+  window.history.replaceState(window.history.state, '', url);
+}
+
+function openAgentFragment() {
+  const subtab = Object.keys(agentFragments).find((id) => agentFragments[id] === window.location.hash);
+  if (!subtab) return;
+  if (!$('view-agent').classList.contains('active')) switchView('agent', false);
+  if (subtab === 'agent-simulator') setSalesMobilePane('test');
+  activateSubtab('agentSubtabs', subtab);
+}
+
+function switchView(viewName, updateFragment = true) {
   document.querySelectorAll('.view').forEach((v) => v.classList.remove('active'));
   const target = $(`view-${viewName}`);
   if (target) target.classList.add('active');
@@ -164,6 +186,9 @@ function switchView(viewName) {
   const [title, sub] = VIEW_META[viewName] || ['Business Agent', ''];
   $('topbarTitle').textContent = title;
   $('topbarSubtitle').textContent = sub;
+  if (updateFragment) {
+    updateAgentFragment(viewName === 'agent' ? $('agentSubtabs').querySelector('.subtab.active')?.dataset.subtab : '');
+  }
 
   if (viewName === 'pipeline') renderKanban();
   if (viewName === 'sales') fetchSalesDashboard();
@@ -204,6 +229,7 @@ function activateSubtab(groupId, subtabId) {
       syncSelectedOfferToolkit();
     }
   } else if (groupId === 'agentSubtabs') {
+    if (view.classList.contains('active')) updateAgentFragment(subtabId);
     $('saveScheduleBtn').classList.toggle('hidden', subtabId !== 'agent-schedule');
     $('btnNewKeywordRule').classList.toggle('hidden', subtabId !== 'agent-keywords');
     if (subtabId === 'agent-schedule') renderSchedulePanel();
@@ -212,6 +238,7 @@ function activateSubtab(groupId, subtabId) {
       $(inSimulator ? 'simulatorEditorSlot' : 'trainingEditorSlot').append($('salesScriptEditor'));
       $('tryTrainingBtn').hidden = inSimulator;
       renderTrainingHub();
+      if (inSimulator) $('sandboxCanvas').scrollTop = $('sandboxCanvas').scrollHeight;
     }
     if (subtabId === 'agent-keywords') renderKeywordRulesGrid();
   } else if (groupId === 'settingsSubtabs') {
@@ -1574,6 +1601,7 @@ function renderTrainingHub() {
   renderTrainingSourcesList(tr.sources || []);
   $('trTone').value = tr.tone || '';
   $('trGoal').value = tr.goal || '';
+  $('trAdditionalInfo').value = tr.additionalInfo || '';
   $('trDoRules').value = (tr.doRules || []).join('\n');
   $('trDontRules').value = (tr.dontRules || []).join('\n');
   renderTrainingRevision();
@@ -1788,6 +1816,7 @@ function readTrainingFromDom() {
   return {
     tone: $('trTone').value.trim(),
     goal: $('trGoal').value.trim(),
+    additionalInfo: $('trAdditionalInfo').value.trim(),
     qaPairs: readQaPairsFromDom(),
     sources: state.training?.sources || [],
     doRules: $('trDoRules').value.split('\n').map((s) => s.trim()).filter(Boolean),
@@ -1796,6 +1825,21 @@ function readTrainingFromDom() {
 }
 
 const trainingDraftKey = 'aula-prime.training-draft';
+
+function readTrainingDraft() {
+  for (const name of ['localStorage', 'sessionStorage']) {
+    try {
+      const draft = JSON.parse(window[name].getItem(trainingDraftKey));
+      if (draft?.training) return draft;
+    } catch {}
+  }
+}
+
+function removeTrainingDraft() {
+  for (const name of ['localStorage', 'sessionStorage']) {
+    try { window[name].removeItem(trainingDraftKey); } catch {}
+  }
+}
 
 function renderTrainingRevision() {
   const revision = state.config?.trainingRevision;
@@ -1826,10 +1870,10 @@ $('btnAddQaPair').addEventListener('click', () => editTraining());
 $('saveTrainingDraftBtn').addEventListener('click', () => {
   editTraining();
   try {
-    sessionStorage.setItem(trainingDraftKey, JSON.stringify({ training: state.training, base: state.trainingBaseRevision }));
+    localStorage.setItem(trainingDraftKey, JSON.stringify({ training: state.training, base: state.trainingBaseRevision }));
     state.trainingDraftSaved = true;
     renderTrainingRevision();
-    showToast('Borrador guardado en esta pestaña.');
+    showToast('Borrador guardado en este navegador.');
   } catch {
     showToast('El borrador sigue abierto en esta página. El navegador no pudo guardarlo.', 'warn');
   }
@@ -1876,7 +1920,7 @@ $('saveTrainingBtn').addEventListener('click', async () => {
     state.trainingEdited = false;
     state.trainingDraftSaved = false;
     state.trainingBaseRevision = data.config.trainingRevision;
-    try { sessionStorage.removeItem(trainingDraftKey); } catch {}
+    removeTrainingDraft();
     renderTrainingHub();
     showToast('Revisión ' + data.config.trainingRevision + ' activada.');
   } catch (err) {
@@ -2413,14 +2457,12 @@ function populateAllSettings(cfg) {
   if (!state.trainingEdited) {
     state.training = cfg.training || { qaPairs: [], sources: [], doRules: [], dontRules: [] };
     state.trainingBaseRevision = cfg.trainingRevision || 1;
-    try {
-      const draft = JSON.parse(sessionStorage.getItem(trainingDraftKey));
-      if (draft?.training) {
-        state.training = draft.training;
-        state.trainingBaseRevision = draft.base;
-        state.trainingEdited = state.trainingDraftSaved = true;
-      }
-    } catch {}
+    const draft = readTrainingDraft();
+    if (draft) {
+      state.training = draft.training;
+      state.trainingBaseRevision = draft.base || state.trainingBaseRevision;
+      state.trainingEdited = state.trainingDraftSaved = true;
+    }
   }
   state.keywordRules = Array.isArray(cfg.salesPlaybook?.keywordTriggers) ? cfg.salesPlaybook.keywordTriggers : [];
 
@@ -3546,6 +3588,7 @@ $('logoutWaBtn').addEventListener('click', async () => {
 });
 
 // ==================== SIMULADOR COMERCIAL ====================
+const sandboxSnapshotKey = 'aula-prime.simulator';
 const sandboxReasons = {
   price: 'Consulta de precio', intro: 'Información inicial', samples: 'Muestras solicitadas',
   cards: 'Tarjetas solicitadas', payment: 'Datos de Yape', payment_review: 'Pago en revisión',
@@ -3560,7 +3603,9 @@ function setSalesMobilePane(pane) {
 }
 
 function salesAttachment(item, caption) {
-  if (item.qr) return '<span class="sales-qr-example">QR de prueba · sin cobro</span>';
+  if (item.qr) {
+    return '<div class="sales-qr-example"><img src="/api/simulator/qr" width="104" height="104" alt="QR ficticio de Yape"><span>QR de prueba · sin cobro</span></div>';
+  }
   if (!item.mediaUrl?.startsWith('/media/')) return '';
   const url = escapeHtml(item.mediaUrl);
   if (/\.mp4$/i.test(item.mediaUrl)) return '<video src="' + url + '" controls playsinline preload="metadata"></video>';
@@ -3653,6 +3698,16 @@ function renderSandboxOutcome(data = {}) {
   ].filter(Boolean).join(' · ');
 }
 
+function restoreSandboxSnapshot() {
+  try {
+    const snapshot = JSON.parse(sessionStorage.getItem(sandboxSnapshotKey));
+    if (!Array.isArray(snapshot?.history)) return;
+    state.sandboxSession = snapshot.session;
+    state.sandboxHistory = snapshot.history;
+    renderSandboxOutcome(snapshot.outcome);
+  } catch {}
+}
+
 async function runSandboxTurn(action, message = '') {
   const response = await fetch('/api/simulator/turn', {
     method: 'POST',
@@ -3670,14 +3725,19 @@ async function runSandboxTurn(action, message = '') {
   state.sandboxHistory.push(...data.messages);
   renderSandbox();
   renderSandboxOutcome(data);
+  const { messages, session, ...outcome } = data;
+  try {
+    sessionStorage.setItem(sandboxSnapshotKey, JSON.stringify({ session, history: state.sandboxHistory.slice(-200), outcome }));
+  } catch {}
 }
 
 async function resetSandbox() {
   if (state.sandboxSession) {
-    await fetch('/api/simulator/session/' + encodeURIComponent(state.sandboxSession), { method: 'DELETE' });
+    await fetch('/api/simulator/session/' + encodeURIComponent(state.sandboxSession), { method: 'DELETE' }).catch(() => {});
   }
   state.sandboxSession = '';
   state.sandboxHistory = [];
+  try { sessionStorage.removeItem(sandboxSnapshotKey); } catch {}
   renderSandbox();
   renderSandboxOutcome();
 }
@@ -3685,7 +3745,7 @@ async function resetSandbox() {
 async function withSandboxControls(task) {
   if (state.sandboxBusy) return;
   state.sandboxBusy = true;
-  const controls = [...$('salesWorkspace').querySelectorAll('.sales-testing-pane button, #runSalesDemoBtn, #salesScriptEditor textarea, #salesScriptEditor button, #salesScriptEditor input')];
+  const controls = [...$('salesWorkspace').querySelectorAll('.sales-testing-pane button, .sales-workspace-heading button, #salesScriptEditor textarea, #salesScriptEditor button, #salesScriptEditor input')];
   const enabled = controls.filter((control) => !control.disabled);
   enabled.forEach((control) => { control.disabled = true; });
   $('simErrorBanner').classList.add('hidden');
@@ -3730,6 +3790,7 @@ document.querySelectorAll('[data-sandbox-prompt], [data-sandbox-action]').forEac
 document.querySelectorAll('[data-sales-pane]').forEach((button) => {
   button.addEventListener('click', () => setSalesMobilePane(button.dataset.salesPane));
 });
+$('sandboxExitBtn').addEventListener('click', () => activateSubtab('agentSubtabs', 'agent-schedule'));
 
 async function contextualSample() {
   await runSandboxTurn('message', '¿Cuánto cuesta el libro?');
@@ -3741,16 +3802,18 @@ $('sandboxYesBtn').addEventListener('click', () => withSandboxControls(async () 
   await contextualSample();
 }));
 
-$('runSalesDemoBtn').addEventListener('click', () => withSandboxControls(async () => {
-  setSalesMobilePane('test');
-  await resetSandbox();
-  await contextualSample();
-  await runSandboxTurn('message', '¿Cómo pago?');
-  await runSandboxTurn('receipt');
-  await runSandboxTurn('wait_payment');
-  await runSandboxTurn('confirm');
-  await runSandboxTurn('ack');
-}));
+document.querySelectorAll('[data-run-sales-demo]').forEach((button) => {
+  button.addEventListener('click', () => withSandboxControls(async () => {
+    setSalesMobilePane('test');
+    await resetSandbox();
+    await contextualSample();
+    await runSandboxTurn('message', '¿Cómo pago?');
+    await runSandboxTurn('receipt');
+    await runSandboxTurn('wait_payment');
+    await runSandboxTurn('confirm');
+    await runSandboxTurn('ack');
+  }));
+});
 
 async function loadScriptCatalog() {
   try {
@@ -4511,13 +4574,12 @@ socket.on('ai:usage', (usage) => {
 });
 
 // Bootstrap
+restoreSandboxSnapshot();
+renderSandbox();
+window.addEventListener('hashchange', openAgentFragment);
+openAgentFragment();
 fetchConfig();
 fetchSalesDashboard();
 fetchKnowledgeAndPractice();
 fetchControlAuditAndDbStatus();
-renderSandbox();
 loadScriptCatalog();
-if (window.location.hash === '#simulador') {
-  switchView('agent');
-  activateSubtab('agentSubtabs', 'agent-simulator');
-}

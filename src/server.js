@@ -5,6 +5,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
+import QRCode from 'qrcode';
 import sharp from 'sharp';
 import { Server as SocketIOServer } from 'socket.io';
 import {
@@ -653,6 +654,11 @@ app.post('/api/media/upload', async (req, res) => {
 app.get('/api/simulator/catalog', (_req, res) => {
   const { CAPI_LIBRO: book, CAPI_TARJETAS: cards } = loadCatalog().productos;
   res.json({ title: book.titulo, priceCents: book.precio_centimos, cards: cards.tarjetas });
+});
+
+const simulatorQr = QRCode.toBuffer('Aula Prime · Simulación local sin cobro', { width: 192, margin: 2 });
+app.get('/api/simulator/qr', async (_req, res) => {
+  res.type('png').send(await simulatorQr);
 });
 
 app.post('/api/simulator/turn', async (req, res) => {

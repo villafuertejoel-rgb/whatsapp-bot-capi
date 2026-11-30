@@ -274,6 +274,7 @@ export const DEFAULT_SCHEDULE = {
 export const DEFAULT_TRAINING = {
   tone: 'Cercano, claro y breve. Usa el trato que prefiera la persona.',
   goal: 'Responde primero lo que pregunta el cliente. Ofrece una muestra si le interesa y entrega el libro únicamente cuando se confirme el pago.',
+  additionalInfo: '',
   qaPairs: [
     {
       id: 'qa_1',
@@ -647,6 +648,7 @@ function normalizeTraining(raw = {}) {
   return {
     tone: String(raw.tone ?? DEFAULT_TRAINING.tone).trim().slice(0, 800),
     goal: String(raw.goal ?? DEFAULT_TRAINING.goal).trim().slice(0, 1600),
+    additionalInfo: String(raw.additionalInfo ?? DEFAULT_TRAINING.additionalInfo).trim().slice(0, 1600),
     qaPairs: Array.isArray(raw.qaPairs)
       ? raw.qaPairs
           .map((q, i) => ({

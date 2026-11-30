@@ -1154,6 +1154,7 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
     `Estilo comercial: ${styleMap[pb.salesStyle] || styleMap.consultivo}`,
     config.training?.tone ? `Tono de Aula Prime: ${config.training.tone}` : '',
     config.training?.goal ? `Objetivo y reglas de venta: ${config.training.goal}` : '',
+    config.training?.additionalInfo ? `Información adicional del guion: ${config.training.additionalInfo}` : '',
     '',
     '=== CÓMO HABLAR PARA SONAR 100% REAL Y CERCANO (REGLAS DE ORO) ===',
     '1. ESPEJO DE TRATO Y RITMO: Si el cliente te trata de "usted" ("muéstreme", "envíeme", "pase su yape"), respóndele de "usted" con respeto y calidez. Si te trata de "tú" ("pásame", "info xfa", "csto"), respóndele de "tú" cercano y natural.',

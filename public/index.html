@@ -1075,12 +1075,16 @@
                       <button type="button" class="sales-text-button" id="scriptCatalogLink">Ver catálogo</button>
                     </div>
                     <div class="field">
-                      <label for="trTone">Tono</label>
-                      <textarea id="trTone" rows="2" maxlength="800"></textarea>
+                      <label for="trTone">Personalidad</label>
+                      <textarea id="trTone" rows="4" maxlength="800"></textarea>
                     </div>
                     <div class="field">
-                      <label for="trGoal">Objetivo y reglas de venta</label>
-                      <textarea id="trGoal" rows="3" maxlength="1600"></textarea>
+                      <label for="trGoal">Objetivo</label>
+                      <textarea id="trGoal" rows="6" maxlength="1600"></textarea>
+                    </div>
+                    <div class="field">
+                      <label for="trAdditionalInfo">Información adicional</label>
+                      <textarea id="trAdditionalInfo" rows="4" maxlength="1600"></textarea>
                     </div>
                     <details class="sales-disclosure">
                       <summary>Reglas específicas</summary>
@@ -1257,11 +1261,14 @@
               <div class="sales-workspace" id="salesWorkspace" data-mobile-pane="test" data-ui>
                 <div class="sales-workspace-heading">
                   <h2>Simulador de ventas</h2>
-                  <button type="button" class="btn btn-secondary btn-sm" id="runSalesDemoBtn">Ver flujo completo</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-run-sales-demo>Ver flujo completo</button>
                 </div>
-                <div class="sales-mobile-switch" role="group" aria-label="Vista del simulador">
-                  <button type="button" data-sales-pane="configure" aria-pressed="false">Configurar</button>
-                  <button type="button" data-sales-pane="test" aria-pressed="true">Probar</button>
+                <div class="sales-mobile-bar">
+                  <button type="button" class="sales-text-button" id="sandboxExitBtn">Volver</button>
+                  <div class="sales-mobile-switch" role="group" aria-label="Vista del simulador">
+                    <button type="button" data-sales-pane="test" aria-pressed="true">Probar</button>
+                    <button type="button" data-sales-pane="configure" aria-pressed="false">Configurar</button>
+                  </div>
                 </div>
                 <div class="simulator-layout">
                 <div class="sales-editor-slot" id="simulatorEditorSlot"></div>
@@ -1299,12 +1306,13 @@
                     <button type="submit" class="btn btn-primary" id="sendSandboxBtn">Enviar</button>
                   </form>
                 </div>
-                <div class="sales-scenarios" aria-label="Casos de prueba">
+                <div class="sales-scenarios sandbox-scenarios" aria-label="Casos de prueba">
                   <button type="button" data-sandbox-prompt="¿Cuánto cuesta?">Pedir precio</button>
                   <button type="button" data-sandbox-prompt="Quiero muestra">Pedir muestras</button>
                   <button type="button" data-sandbox-prompt="¿Cómo pago?">Pagar con Yape</button>
                   <button type="button" data-sandbox-action="receipt">Comprobante pendiente</button>
                   <button type="button" id="sandboxYesBtn">Probar «sí» contextual</button>
+                  <button type="button" class="sales-demo-mobile" data-run-sales-demo>Ver flujo completo</button>
                 </div>
                 <div class="sales-payment-controls" id="sandboxPaymentControls" hidden>
                   <p id="sandboxPaymentState" aria-live="polite"></p>

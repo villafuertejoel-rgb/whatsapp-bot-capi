@@ -116,7 +116,7 @@ export async function simulatePanelTurn(body, config) {
   if (session.busy) throw simulationError(409, 'Hay un turno de prueba en curso.');
   const draft = body?.training || {};
   const training = { ...config.training };
-  for (const key of ['tone', 'goal']) {
+  for (const key of ['tone', 'goal', 'additionalInfo']) {
     if (typeof draft[key] === 'string') training[key] = draft[key];
   }
   for (const key of ['doRules', 'dontRules', 'qaPairs', 'sources']) {
