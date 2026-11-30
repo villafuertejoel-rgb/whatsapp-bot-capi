@@ -2940,12 +2940,12 @@ export class WhatsAppManager extends EventEmitter {
       return send(asksCardsOnly ? 'cards' : 'samples', sampleSteps({ cardsOnly: asksCardsOnly }), { sku: 'LIBRO_CAPI' });
     }
 
-    if (!mentionsMapas && detectPriceQuery(norm)) {
+    if (!mentionsMapas && (detectPriceQuery(norm) || /^(?:inf|info|informacion)(?: (?:xfa|por favor))?$/.test(norm))) {
       const activeSku = !mentionsBook && openOrders.length === 1 ? openOrders[0].sku : 'LIBRO_CAPI';
       const amount = activeSku === 'MAPAS_CAPI' ? soles(openOrders[0].amountCents) : bookPrice();
       const text = activeSku === 'MAPAS_CAPI'
         ? `${amount} por los Mapas Mentales de Inglés Visual. Son opcionales y se pagan por separado.`
-        : `${amount} en total por el libro digital y las 200 tarjetas incluidas. ${SALES_COPY.sampleQuestion}`;
+        : `El libro digital del Profesor Capi y las 200 tarjetas cuestan ${amount} en total. ${SALES_COPY.sampleQuestion}`;
       if (chat.crm.stage === 'new') updateChatCrm(chat.jid, { stage: 'interested', intentStatus: 'interesado', intentLabel: 'Interesado' });
       return send('price', [{ block: 'price', text, anchor: true, ...(activeSku === 'LIBRO_CAPI' ? { question: 'samples' } : {}) }],
         { sku: activeSku });

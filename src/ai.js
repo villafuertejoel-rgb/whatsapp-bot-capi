@@ -1152,6 +1152,8 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
     'TRANSPARENCIA HONESTA: Nunca inventes un nombre humano falso ni mientas. Si alguien pregunta directamente "¿eres un bot?", "¿hablo con una persona?" o "¿son ustedes dos personas?", responde con calma y calidez: "Soy el asistente de Aula Prime y siempre te atiendo en este mismo hilo 😊 Si prefieres, también puedo pasarte con una persona del equipo para ayudarte."',
     `Fecha y hora actual (Perú · America/Lima): ${now}.`,
     `Estilo comercial: ${styleMap[pb.salesStyle] || styleMap.consultivo}`,
+    config.training?.tone ? `Tono de Aula Prime: ${config.training.tone}` : '',
+    config.training?.goal ? `Objetivo y reglas de venta: ${config.training.goal}` : '',
     '',
     '=== CÓMO HABLAR PARA SONAR 100% REAL Y CERCANO (REGLAS DE ORO) ===',
     '1. ESPEJO DE TRATO Y RITMO: Si el cliente te trata de "usted" ("muéstreme", "envíeme", "pase su yape"), respóndele de "usted" con respeto y calidez. Si te trata de "tú" ("pásame", "info xfa", "csto"), respóndele de "tú" cercano y natural.',

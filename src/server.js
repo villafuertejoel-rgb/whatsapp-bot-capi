@@ -1,4 +1,4 @@
-import './env.js';
+import { PERSISTENT_ROOT } from './env.js';
 import { timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -9,6 +9,7 @@ import sharp from 'sharp';
 import { Server as SocketIOServer } from 'socket.io';
 import {
   MEDIA_DIR,
+  PROJECT_MEDIA_DIR,
   DEFAULT_ANTIBAN,
   BLOCKED_PUBLIC_MEDIA_KEYS,
   ensureMediaDir,
@@ -105,10 +106,11 @@ import {
 } from './whatsapp.js';
 import { initDatabase, getDbStatus, listControlAudit, closeDatabase } from './db.js';
 import {
-  readSalesEvents, recordSalesEvent, summarizeAdSales, summarizeSalesLatency, syncLocalSalesEvents
+  getSalesOrderEventKey, readSalesEvents, recordSalesEvent, summarizeAdSales, summarizeSalesLatency, syncLocalSalesEvents
 } from './sales-telemetry.js';
 import {
   getKnowledgeStats,
+  loadCatalog,
   searchProductKnowledge,
   syncKnowledgeIndexToNeon,
   loadLearningMemory,
@@ -124,22 +126,43 @@ import {
   runEconomicalPracticeSession,
   getVideoAbMetrics
 } from './practice.js';
+import { resetPanelSimulation, simulatePanelTurn } from './panel-simulation.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.resolve(__dirname, '..', 'public');
 
 const PORT = process.env.PORT === '0' ? 0 : Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
+const previewMode = Boolean(process.env.AULA_PRIME_SIMULATION_DATA_DIR);
+const HOST = previewMode ? '127.0.0.1' : process.env.HOST || (process.env.PORT ? '0.0.0.0' : '127.0.0.1');
+const panelPassword = process.env.AULA_PRIME_PANEL_PASSWORD || '';
+const whatsappAutostart = !previewMode && process.env.AULA_PRIME_WA_AUTOSTART !== 'false';
+
+if (PERSISTENT_ROOT && !['127.0.0.1', 'localhost', '::1'].includes(HOST) && !panelPassword) {
+  throw new Error('Configura AULA_PRIME_PANEL_PASSWORD antes de exponer un panel con datos persistentes.');
+}
+
+function hasPanelAccess(req) {
+  if (!panelPassword) return true;
+  const expected = Buffer.from('Basic ' + Buffer.from('aulaprime:' + panelPassword).toString('base64'));
+  const supplied = Buffer.from(req.headers.authorization || '');
+  return supplied.length === expected.length && timingSafeEqual(expected, supplied);
+}
 
 const app = express();
+app.use((req, res, next) => {
+  if (req.path === '/health' || hasPanelAccess(req)) return next();
+  res.set('WWW-Authenticate', 'Basic realm="Aula Prime", charset="UTF-8"');
+  res.status(401).send('Se requiere acceso al panel de Aula Prime.');
+});
 app.use(express.json({ limit: '16mb' }));
 ensureMediaDir();
+if (PROJECT_MEDIA_DIR !== MEDIA_DIR) app.use('/media', express.static(PROJECT_MEDIA_DIR));
 app.use('/media', express.static(MEDIA_DIR));
 app.use(express.static(PUBLIC_DIR));
 
 const server = http.createServer(app);
-const io = new SocketIOServer(server);
+const io = new SocketIOServer(server, { allowRequest: (req, done) => done(null, hasPanelAccess(req)) });
 const wa = new WhatsAppManager();
 
 function requirePaymentOperator(req, res, next) {
@@ -151,7 +174,7 @@ function requirePaymentOperator(req, res, next) {
     return next();
   }
   if (!configured) return res.status(503).json({ ok: false, error: 'Falta configurar el acceso del asesor de pagos.' });
-  const supplied = Buffer.from(req.get('authorization')?.match(/^Bearer (.+)$/i)?.[1] || '');
+  const supplied = Buffer.from(req.get('x-aula-prime-payment-token') || req.get('authorization')?.match(/^Bearer (.+)$/i)?.[1] || '');
   const expected = Buffer.from(configured);
   if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
     return res.status(401).json({ ok: false, code: 'PAYMENT_OPERATOR_AUTH_REQUIRED', error: 'Se requiere la clave del asesor de pagos.' });
@@ -299,21 +322,33 @@ app.get('/api/control/audit', (req, res) => {
   res.json({ ok: true, items: listControlAudit(limit) });
 });
 
+const aiKeyFields = { gemini: 'geminiApiKey', groq: 'groqApiKey', openai: 'openaiApiKey' };
+const privateLinkFields = ['libroLink', 'mapasLink', 'deliveryLink'];
+
+function clientConfig(config) {
+  const response = { ...config, privateDelivery: { ...config.privateDelivery } };
+  const { libroLink, mapasLink } = resolvePrivateLinks(config);
+  response.deliveryLinksConfigured = { libro: Boolean(libroLink), mapas: Boolean(mapasLink) };
+  response.envKeys = {};
+  for (const [provider, field] of Object.entries(aiKeyFields)) {
+    response.envKeys[provider] = Boolean(String(config[field] || process.env[provider.toUpperCase() + '_API_KEY'] || '').trim());
+    delete response[field];
+  }
+  for (const field of privateLinkFields) delete response.privateDelivery[field];
+  return response;
+}
+
 app.get('/api/config', (_req, res) => {
   const cfg = loadConfig();
   const authPay = resolveAuthorizedPaymentDetails(cfg);
+  const exposed = clientConfig(cfg);
   res.json({
-    ...cfg,
-    privateDelivery: { ...cfg.privateDelivery, yapeNumber: authPay.yapeNumber },
+    ...exposed,
+    privateDelivery: { ...exposed.privateDelivery, yapeNumber: authPay.yapeNumber },
     lastActualAiUsage,
     authorizedPaymentMeta: {
       yapeHolderConfigured: authPay.yapeHolderConfigured,
       backupTransferConfigured: authPay.backupTransferConfigured
-    },
-    envKeys: {
-      gemini: Boolean(String(process.env.GEMINI_API_KEY || '').trim()),
-      groq: Boolean(String(process.env.GROQ_API_KEY || '').trim()),
-      openai: Boolean(String(process.env.OPENAI_API_KEY || '').trim())
     }
   });
 });
@@ -321,17 +356,29 @@ app.get('/api/config', (_req, res) => {
 app.put('/api/config', (req, res) => {
   try {
     const body = { ...(req.body || {}) };
+    if (body._expectedTrainingRevision !== undefined && Number(body._expectedTrainingRevision) !== loadConfig().trainingRevision) {
+      return res.status(409).json({ ok: false, error: 'El entrenamiento activo cambió. Recarga el panel antes de activar otra revisión.' });
+    }
+    delete body._expectedTrainingRevision;
     const reason = String(body._auditReason || 'Actualización desde panel').slice(0, 120);
     const actor = String(body._auditActor || 'operador_panel').slice(0, 60);
     delete body._auditReason;
     delete body._auditActor;
+    for (const field of Object.values(aiKeyFields)) {
+      if (typeof body[field] === 'string' && !body[field].trim()) delete body[field];
+    }
+    if (body.privateDelivery && typeof body.privateDelivery === 'object') {
+      for (const field of privateLinkFields) {
+        if (typeof body.privateDelivery[field] === 'string' && !body.privateDelivery[field].trim()) delete body.privateDelivery[field];
+      }
+    }
 
     const updated = saveConfig(body, { actor, reason });
-    const aiSettings = resolveAiSettings(updated);
+    const { apiKey, ...aiSettings } = resolveAiSettings(updated);
     io.emit('config:updated', buildConfigSummary(updated));
     io.emit('crm:analytics', getReconciledAnalytics('all'));
     pushLog({ level: 'success', text: `Configuración guardada (${reason}).` });
-    res.json({ ok: true, config: updated, aiSettings, scheduleStatus: evaluateSchedule(updated) });
+    res.json({ ok: true, config: clientConfig(updated), aiSettings, scheduleStatus: evaluateSchedule(updated) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -602,6 +649,31 @@ app.post('/api/media/upload', async (req, res) => {
 });
 
 // ==================== SANDBOX SIMULATOR (RULES + MENU + SLEEP + AI) ====================
+
+app.get('/api/simulator/catalog', (_req, res) => {
+  const { CAPI_LIBRO: book, CAPI_TARJETAS: cards } = loadCatalog().productos;
+  res.json({ title: book.titulo, priceCents: book.precio_centimos, cards: cards.tarjetas });
+});
+
+app.post('/api/simulator/turn', async (req, res) => {
+  try {
+    res.json(await simulatePanelTurn(req.body, loadConfig()));
+  } catch (error) {
+    res.status(error.status || 500).json({
+      ok: false,
+      error: error.status ? error.message : 'No se pudo iniciar el motor de prueba. Vuelve a intentarlo.'
+    });
+  }
+});
+
+app.delete('/api/simulator/session/:id', async (req, res) => {
+  try {
+    await resetPanelSimulation(req.params.id);
+    res.sendStatus(204);
+  } catch {
+    res.status(500).json({ ok: false, error: 'No se pudo cerrar el chat de prueba.' });
+  }
+});
 
 app.post('/api/sandbox/chat', async (req, res) => {
   try {
@@ -1537,7 +1609,7 @@ app.post('/api/tools/apply', (req, res) => {
     const updated = saveConfig({ salesPlaybook: pb });
     io.emit('config:updated', buildConfigSummary(updated));
     pushLog({ level: 'success', text: `Herramienta aplicada al Agente IA (${action}).` });
-    res.json({ ok: true, config: updated });
+    res.json({ ok: true, config: clientConfig(updated) });
   } catch (err) {
     res.status(400).json({ ok: false, error: err.message });
   }
@@ -1637,8 +1709,9 @@ app.get('/api/sales/dashboard', async (req, res) => {
     const from = Date.parse(`${metrics.rangeStartLima.replace(' ', 'T')}:00-05:00`) || 0;
     const through = Date.now();
     const events = await readSalesEvents({ through });
+    const orderReferences = metrics.orders.map(({ id }) => [id, getSalesOrderEventKey(id)]);
     diagnostics = {
-      attribution: summarizeAdSales(events, { from, through }),
+      attribution: summarizeAdSales(events, { from, through, orderReferences }),
       latency: summarizeSalesLatency(events.filter((event) => event.at >= from))
     };
   }
@@ -1968,12 +2041,14 @@ app.delete('/api/chats/:jid', (req, res) => {
 });
 
 app.post('/api/whatsapp/reconnect', async (_req, res) => {
+  if (previewMode) return res.status(409).json({ ok: false, error: 'WhatsApp está deshabilitado en la vista previa.' });
   pushLog({ level: 'info', text: 'Reiniciando conexión con WhatsApp...' });
   wa.start();
   res.json({ ok: true });
 });
 
 app.post('/api/whatsapp/logout', async (_req, res) => {
+  if (previewMode) return res.status(409).json({ ok: false, error: 'WhatsApp está deshabilitado en la vista previa.' });
   pushLog({ level: 'warn', text: 'Cerrando sesión de WhatsApp y generando nuevo QR...' });
   await wa.logoutAndReset();
   res.json({ ok: true });
@@ -2007,7 +2082,7 @@ process.on('SIGTERM', async () => {
 });
 
 // Initialize optional Neon Postgres + migrations + knowledge sync without blocking local startup
-initDatabase()
+initDatabase(previewMode ? { connectionString: '' } : {})
   .then(async (dbRes) => {
     if (dbRes.connected) {
       pushLog({ level: 'success', text: `Neon Postgres conectado y migraciones aplicadas (${dbRes.migrations.join(', ')}).` });
@@ -2037,5 +2112,6 @@ server.listen(PORT, HOST, () => {
   console.log('======================================================');
   console.log('');
   recordSalesEvent({ kind: 'connection', action: 'process_started', origin: 'provider' });
-  wa.start();
+  if (whatsappAutostart) wa.start();
+  else wa.statusMessage = previewMode ? 'Vista previa local · WhatsApp desconectado' : 'Listo para vincular desde Configuración → WhatsApp';
 });

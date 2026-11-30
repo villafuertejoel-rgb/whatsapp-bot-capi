@@ -139,7 +139,7 @@ test('una solicitud directa envía cinco páginas y tres tarjetas ordenadas en d
 test('Sí deseo acepta muestras; el sí siguiente acepta datos de pago para el SKU del libro', async () => {
   const sim = makeSimulation();
   await sim.turn('¿Cuánto cuesta?', 'precio');
-  assert.match(sim.sent[0].text, /^S\/10/);
+  assert.match(sim.sent[0].text, /Profesor Capi.*200 tarjetas.*S\/10 en total/);
   await sim.turn('Sí deseo', 'acepta-muestras');
   assert.equal(sim.sent.filter((message) => message.type === 'image').length, 8);
   assert.equal(findOpenOrdersByJid(sim.jid).length, 0);
@@ -300,7 +300,7 @@ test('el primer envío fijo cumple el objetivo con la temporización normal y tr
     await sim.receive('¿Cuánto cuesta?', `latencia-normal-${index}`);
     await sim.settle(20_000);
     assert.equal(sim.sent.length, 1);
-    assert.match(sim.sent[0].text, /^S\/10/);
+    assert.match(sim.sent[0].text, /Profesor Capi.*200 tarjetas.*S\/10 en total/);
   }));
   const timeline = await readSalesEvents({ from: startedAt });
   const { fixedFirstSend } = summarizeSalesLatency(timeline).stages;

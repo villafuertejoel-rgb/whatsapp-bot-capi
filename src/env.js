@@ -7,7 +7,6 @@ const __dirname = path.dirname(__filename);
 const ENV_PATH = path.resolve(__dirname, '..', '.env');
 const simulationDirectory = process.env.AULA_PRIME_SIMULATION_DATA_DIR;
 export const PROJECT_DATA_DIR = path.resolve(__dirname, '..', 'data');
-export const RUNTIME_DATA_DIR = simulationDirectory ? path.resolve(simulationDirectory) : PROJECT_DATA_DIR;
 
 let loaded = false;
 
@@ -38,3 +37,16 @@ export function loadLocalEnv() {
 }
 
 loadLocalEnv();
+
+export const PERSISTENT_ROOT = !simulationDirectory && process.env.AULA_PRIME_PERSISTENT_ROOT?.trim()
+  ? path.resolve(process.env.AULA_PRIME_PERSISTENT_ROOT.trim())
+  : '';
+
+if (PERSISTENT_ROOT && !fs.statSync(PERSISTENT_ROOT, { throwIfNoEntry: false })?.isDirectory()) {
+  throw new Error('AULA_PRIME_PERSISTENT_ROOT debe apuntar a un volumen montado y existente.');
+}
+
+export const RUNTIME_DATA_DIR = simulationDirectory ? path.resolve(simulationDirectory)
+  : PERSISTENT_ROOT ? path.join(PERSISTENT_ROOT, 'data') : PROJECT_DATA_DIR;
+export const RUNTIME_AUTH_DIR = simulationDirectory ? path.join(RUNTIME_DATA_DIR, 'auth_info_baileys')
+  : path.join(PERSISTENT_ROOT || path.dirname(PROJECT_DATA_DIR), 'auth_info_baileys');

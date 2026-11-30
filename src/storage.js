@@ -1,4 +1,4 @@
-import { PROJECT_DATA_DIR, RUNTIME_DATA_DIR } from './env.js';
+import { PERSISTENT_ROOT, PROJECT_DATA_DIR, RUNTIME_AUTH_DIR, RUNTIME_DATA_DIR } from './env.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,8 +10,9 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 export const ROOT_DIR = path.resolve(__dirname, '..');
 export const DATA_DIR = RUNTIME_DATA_DIR;
-export const MEDIA_DIR = path.join(PROJECT_DATA_DIR, 'media');
-export const AUTH_DIR = path.join(ROOT_DIR, 'auth_info_baileys');
+export const PROJECT_MEDIA_DIR = path.join(PROJECT_DATA_DIR, 'media');
+export const MEDIA_DIR = path.join(DATA_DIR, 'media');
+export const AUTH_DIR = RUNTIME_AUTH_DIR;
 
 export const BLOCKED_PUBLIC_MEDIA_KEYS = new Set([
   'video_capi_original',
@@ -118,8 +119,11 @@ export function resolveMediaFilePath(mediaFile = '') {
   if (MEDIA_FILE_ALIASES[aliasKey]) {
     clean = MEDIA_FILE_ALIASES[aliasKey];
   }
-  const full = path.join(MEDIA_DIR, clean);
-  return fs.existsSync(full) ? full : '';
+  // Installed catalog files take precedence over later uploads with the same name.
+  const packaged = path.join(PROJECT_MEDIA_DIR, clean);
+  if (fs.statSync(packaged, { throwIfNoEntry: false })?.isFile()) return packaged;
+  const uploaded = path.join(MEDIA_DIR, clean);
+  return fs.statSync(uploaded, { throwIfNoEntry: false })?.isFile() ? uploaded : '';
 }
 
 export function resolveMediaByIdOrFile(idOrFile = '') {
@@ -153,8 +157,8 @@ export function resolveMediaByIdOrFile(idOrFile = '') {
 export function listMediaFiles() {
   ensureMediaDir();
   try {
-    return fs
-      .readdirSync(MEDIA_DIR)
+    const names = new Set([...fs.readdirSync(PROJECT_MEDIA_DIR), ...fs.readdirSync(MEDIA_DIR)]);
+    return [...names]
       .filter((f) => /\.(png|jpe?g|webp|gif|mp4)$/i.test(f))
       .filter((f) => !BLOCKED_PUBLIC_MEDIA_KEYS.has(f.toLowerCase().replace(/\.[^.]+$/, '')))
       .map((f) => ({
@@ -268,6 +272,8 @@ export const DEFAULT_SCHEDULE = {
 };
 
 export const DEFAULT_TRAINING = {
+  tone: 'Cercano, claro y breve. Usa el trato que prefiera la persona.',
+  goal: 'Responde primero lo que pregunta el cliente. Ofrece una muestra si le interesa y entrega el libro únicamente cuando se confirme el pago.',
   qaPairs: [
     {
       id: 'qa_1',
@@ -639,6 +645,8 @@ function normalizeSchedule(raw = {}) {
 
 function normalizeTraining(raw = {}) {
   return {
+    tone: String(raw.tone ?? DEFAULT_TRAINING.tone).trim().slice(0, 800),
+    goal: String(raw.goal ?? DEFAULT_TRAINING.goal).trim().slice(0, 1600),
     qaPairs: Array.isArray(raw.qaPairs)
       ? raw.qaPairs
           .map((q, i) => ({
@@ -732,6 +740,8 @@ function mergeConfigWithDefaults(parsed = {}) {
     autoFailover: parsed.autoFailover !== undefined ? Boolean(parsed.autoFailover) : true,
     schedule: normalizeSchedule(parsed.schedule || DEFAULT_SCHEDULE),
     training: normalizeTraining(parsed.training || DEFAULT_TRAINING),
+    trainingRevision: Number(parsed.trainingRevision) || 1,
+    trainingPrevious: parsed.trainingPrevious ? normalizeTraining(parsed.trainingPrevious) : null,
     catalog: Array.isArray(parsed.catalog) ? parsed.catalog : DEFAULT_CONFIG.catalog,
     offers: Array.isArray(parsed.offers) ? parsed.offers : DEFAULT_OFFERS,
     savedToolkits: Array.isArray(parsed.savedToolkits) ? parsed.savedToolkits : [],
@@ -773,7 +783,12 @@ export function loadConfig() {
       return cachedConfig;
     }
   }
-  cachedConfig = mergeConfigWithDefaults({});
+  let initial = {};
+  if (PERSISTENT_ROOT) {
+    const packaged = path.join(PROJECT_DATA_DIR, 'config.json');
+    if (fs.existsSync(packaged)) initial = JSON.parse(fs.readFileSync(packaged, 'utf8'));
+  }
+  cachedConfig = mergeConfigWithDefaults(initial);
   atomicWriteJson(CONFIG_PATH, cachedConfig);
   return cachedConfig;
 }
@@ -802,6 +817,7 @@ export function saveConfig(partial = {}, meta = {}) {
   const nextTraining = partial.training
     ? normalizeTraining({ ...current.training, ...partial.training })
     : current.training;
+  const trainingChanged = JSON.stringify(nextTraining) !== JSON.stringify(current.training);
 
   const nextAntiBan = normalizeAntiBan(
     {
@@ -833,6 +849,8 @@ export function saveConfig(partial = {}, meta = {}) {
     ),
     schedule: nextSchedule,
     training: nextTraining,
+    trainingRevision: current.trainingRevision + Number(trainingChanged),
+    trainingPrevious: trainingChanged ? current.training : current.trainingPrevious,
     salesPlaybook: mergedSalesPlaybook,
     catalog: Array.isArray(partial.catalog) ? partial.catalog : current.catalog,
     offers: Array.isArray(partial.offers) ? partial.offers : current.offers,

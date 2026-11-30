@@ -205,7 +205,11 @@ export function createSalesTelemetry({ directory = DATA_DIR, secret, query, cloc
     return [...events.values()].sort((a, b) => a.at - b.at);
   }
 
-  return { record, read, syncLocal, noteDelivery, deliveryAt: (messageId) => earlyDelivery.get(fingerprint('message', messageId)) || null };
+  return {
+    record, read, syncLocal, noteDelivery,
+    messageKey: (messageId) => fingerprint('message', messageId),
+    deliveryAt: (messageId) => earlyDelivery.get(fingerprint('message', messageId)) || null
+  };
 }
 
 const telemetry = createSalesTelemetry({ query: dbQuery });
@@ -214,6 +218,7 @@ export const readSalesEvents = telemetry.read;
 export const syncLocalSalesEvents = telemetry.syncLocal;
 export const recordSalesDelivery = telemetry.noteDelivery;
 export const getObservedDeliveryAt = telemetry.deliveryAt;
+export const getSalesOrderEventKey = telemetry.messageKey;
 
 function limaDate(at) {
   return new Date(at - LIMA_OFFSET).toISOString().slice(0, 10);
@@ -284,7 +289,7 @@ export function summarizeSalesLatency(events) {
   };
 }
 
-export function summarizeAdSales(events, { from = 0, through = Infinity, cohortCosts = {} } = {}) {
+export function summarizeAdSales(events, { from = 0, through = Infinity, cohortCosts = {}, orderReferences = [] } = {}) {
   const latest = new Map();
   const orderAttribution = new Map();
   const customerMessages = new Map();
@@ -369,6 +374,12 @@ export function summarizeAdSales(events, { from = 0, through = Infinity, cohortC
   }
 
   return {
+    ...(orderReferences.length ? {
+      orderAds: Object.fromEntries(orderReferences.flatMap(([orderId, eventId]) => {
+        const touch = orderAttribution.get(eventId);
+        return touch?.attribution.adId ? [[orderId, touch.attribution.adId]] : [];
+      }))
+    } : {}),
     cohorts: [...cohorts.entries()].filter(([key]) => relevantCohorts.has(key)).map(([key, entry]) => {
       const { leads, replied, sampled, requested, delivered, ...values } = entry;
       const revenueCents = values.libroRevenueCents + values.mapasRevenueCents;

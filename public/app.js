@@ -37,9 +37,11 @@ const state = {
   schedule: null,
   scheduleStatus: null,
   training: { qaPairs: [], sources: [], doRules: [], dontRules: [] },
+  trainingEdited: false,
+  trainingDraftSaved: false,
+  trainingBaseRevision: 0,
   keywordRules: [],
   mediaFiles: [],
-  sandboxSentRuleIds: [],
   analytics: {
     totalLeads: 0,
     unreadTotal: 0,
@@ -69,7 +71,8 @@ const state = {
   typingByJid: {},
   logs: [],
   sandboxHistory: [],
-  sandboxPendingMenuRuleId: '',
+  sandboxSession: '',
+  sandboxBusy: false,
   crmPanelOpen: true
 };
 
@@ -202,12 +205,14 @@ function activateSubtab(groupId, subtabId) {
     }
   } else if (groupId === 'agentSubtabs') {
     $('saveScheduleBtn').classList.toggle('hidden', subtabId !== 'agent-schedule');
-    $('saveTrainingBtn').classList.toggle('hidden', subtabId !== 'agent-training');
     $('btnNewKeywordRule').classList.toggle('hidden', subtabId !== 'agent-keywords');
-    $('resetSandboxBtn').classList.toggle('hidden', subtabId !== 'agent-simulator');
-    $('savePlaybookBtn').classList.toggle('hidden', subtabId !== 'agent-simulator');
     if (subtabId === 'agent-schedule') renderSchedulePanel();
-    if (subtabId === 'agent-training') renderTrainingHub();
+    if (['agent-training', 'agent-simulator'].includes(subtabId)) {
+      const inSimulator = subtabId === 'agent-simulator';
+      $(inSimulator ? 'simulatorEditorSlot' : 'trainingEditorSlot').append($('salesScriptEditor'));
+      $('tryTrainingBtn').hidden = inSimulator;
+      renderTrainingHub();
+    }
     if (subtabId === 'agent-keywords') renderKeywordRulesGrid();
   } else if (groupId === 'settingsSubtabs') {
     $('saveAiBtn').classList.toggle('hidden', subtabId !== 'settings-ai');
@@ -301,7 +306,22 @@ function renderWaStatus() {
 
   renderSetupStrip();
   renderScheduleIndicators();
+  renderGuardStates();
 }
+
+function renderGuardStates() {
+  $('guardWaStatus').textContent = {
+    connected: 'WhatsApp conectado', disconnected: 'WhatsApp desconectado',
+    qr: 'Esperando escaneo del QR', suspended: 'Cuenta restringida'
+  }[state.wa.status] || 'Conectando…';
+  $('guardAgentMode').textContent = state.scheduleStatus?.statusLabel || 'Cargando modo del agente…';
+  const chat = state.activeChatData;
+  $('guardChatControl').textContent = chat
+    ? (chat.aiPaused ? chat.crm?.pauseReason || 'Pausado por asesor' : 'Agente habilitado para este chat')
+    : 'Abre una conversación para revisar su control.';
+}
+
+$('tryManualReplyBtn').addEventListener('click', () => switchView('chats'));
 
 function renderSetupStrip() {
   const waOk = state.wa.status === 'connected';
@@ -1361,6 +1381,7 @@ function renderScheduleTimeline() {
 }
 
 function renderSchedulePanel() {
+  renderGuardStates();
   const sch = state.schedule || state.config?.schedule || {
     mode: 'sleep',
     startTime: '22:00',
@@ -1551,8 +1572,11 @@ function renderTrainingHub() {
 
   renderQaPairsEditor(tr.qaPairs || []);
   renderTrainingSourcesList(tr.sources || []);
+  $('trTone').value = tr.tone || '';
+  $('trGoal').value = tr.goal || '';
   $('trDoRules').value = (tr.doRules || []).join('\n');
   $('trDontRules').value = (tr.dontRules || []).join('\n');
+  renderTrainingRevision();
 }
 
 function renderQaPairsEditor(items = []) {
@@ -1762,6 +1786,8 @@ $('btnLearnFromChats').addEventListener('click', async () => {
 
 function readTrainingFromDom() {
   return {
+    tone: $('trTone').value.trim(),
+    goal: $('trGoal').value.trim(),
     qaPairs: readQaPairsFromDom(),
     sources: state.training?.sources || [],
     doRules: $('trDoRules').value.split('\n').map((s) => s.trim()).filter(Boolean),
@@ -1769,22 +1795,94 @@ function readTrainingFromDom() {
   };
 }
 
+const trainingDraftKey = 'aula-prime.training-draft';
+
+function renderTrainingRevision() {
+  const revision = state.config?.trainingRevision;
+  if (!revision) return;
+  const working = state.trainingEdited
+    ? (state.trainingDraftSaved ? ' · Probando borrador guardado' : ' · Probando cambios del borrador')
+    : '';
+  $('trainingRevisionLabel').textContent = 'Revisión activa ' + revision + working;
+  $('restoreTrainingBtn').hidden = !state.config.trainingPrevious;
+}
+
+function editTraining(training = readTrainingFromDom()) {
+  if (!state.trainingEdited) state.trainingBaseRevision = state.config?.trainingRevision;
+  state.trainingEdited = true;
+  state.trainingDraftSaved = false;
+  state.training = training;
+  renderTrainingRevision();
+}
+
+$('salesScriptEditor').addEventListener('input', (event) => {
+  if (event.target.matches('textarea, input')) editTraining();
+});
+$('qaPairsList').addEventListener('click', (event) => {
+  if (event.target.closest('button')) editTraining();
+});
+$('btnAddQaPair').addEventListener('click', () => editTraining());
+
+$('saveTrainingDraftBtn').addEventListener('click', () => {
+  editTraining();
+  try {
+    sessionStorage.setItem(trainingDraftKey, JSON.stringify({ training: state.training, base: state.trainingBaseRevision }));
+    state.trainingDraftSaved = true;
+    renderTrainingRevision();
+    showToast('Borrador guardado en esta pestaña.');
+  } catch {
+    showToast('El borrador sigue abierto en esta página. El navegador no pudo guardarlo.', 'warn');
+  }
+});
+
+$('restoreTrainingBtn').addEventListener('click', () => {
+  const previous = state.config?.trainingPrevious;
+  if (!previous) return;
+  editTraining(structuredClone(previous));
+  state.trainingBaseRevision = state.config.trainingRevision;
+  renderTrainingHub();
+  showToast('Revisión anterior lista para probar.');
+});
+
+$('scriptCatalogLink').addEventListener('click', () => {
+  switchView('offers');
+  activateSubtab('offersSubtabs', 'offers-catalog');
+});
+
+$('tryTrainingBtn').addEventListener('click', () => {
+  activateSubtab('agentSubtabs', 'agent-simulator');
+  setSalesMobilePane('test');
+});
+
 $('saveTrainingBtn').addEventListener('click', async () => {
+  if (!state.config?.trainingRevision) return;
   const training = readTrainingFromDom();
+  const button = $('saveTrainingBtn');
+  button.disabled = true;
   try {
     const res = await fetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ training })
+      body: JSON.stringify({
+        training,
+        _expectedTrainingRevision: state.trainingBaseRevision || state.config.trainingRevision,
+        _auditReason: 'Activación de revisión del guion de venta'
+      })
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Error guardando entrenamiento');
-    state.config = data.config;
+    state.config = { ...state.config, ...data.config };
     state.training = data.config.training;
+    state.trainingEdited = false;
+    state.trainingDraftSaved = false;
+    state.trainingBaseRevision = data.config.trainingRevision;
+    try { sessionStorage.removeItem(trainingDraftKey); } catch {}
     renderTrainingHub();
-    showToast('Entrenamiento IA guardado correctamente.');
+    showToast('Revisión ' + data.config.trainingRevision + ' activada.');
   } catch (err) {
     showToast(err.message, 'error');
+  } finally {
+    button.disabled = false;
   }
 });
 
@@ -2312,7 +2410,18 @@ function populateAllSettings(cfg) {
   state.offers = Array.isArray(cfg.offers) ? cfg.offers : [];
   state.savedToolkits = Array.isArray(cfg.savedToolkits) ? cfg.savedToolkits : [];
   if (isCurrentControl) state.schedule = cfg.schedule || state.schedule;
-  state.training = cfg.training || { qaPairs: [], sources: [], doRules: [], dontRules: [] };
+  if (!state.trainingEdited) {
+    state.training = cfg.training || { qaPairs: [], sources: [], doRules: [], dontRules: [] };
+    state.trainingBaseRevision = cfg.trainingRevision || 1;
+    try {
+      const draft = JSON.parse(sessionStorage.getItem(trainingDraftKey));
+      if (draft?.training) {
+        state.training = draft.training;
+        state.trainingBaseRevision = draft.base;
+        state.trainingEdited = state.trainingDraftSaved = true;
+      }
+    } catch {}
+  }
   state.keywordRules = Array.isArray(cfg.salesPlaybook?.keywordTriggers) ? cfg.salesPlaybook.keywordTriggers : [];
 
   const provider = ['gemini', 'groq', 'openai'].includes(cfg.aiProvider) ? cfg.aiProvider : 'gemini';
@@ -2441,7 +2550,6 @@ function collectFullConfigPayload() {
     businessInfo: $('cfgBusinessInfo').value,
     systemRules: $('cfgSystemRules').value,
     schedule: readScheduleFromDom(),
-    training: readTrainingFromDom(),
     catalog: readCatalogFromDom(),
     offers: state.offers,
     salesPlaybook: {
@@ -2907,6 +3015,21 @@ function renderActiveChat() {
   $('chatAiToggle').disabled = state.pendingChatAiChanges.has(chat.jid);
   $('chatAiPill').classList.toggle('paused', !aiActive);
   $('chatAiPillLabel').textContent = aiActive ? 'Agente IA' : 'Manual';
+  renderGuardStates();
+
+  const saleContext = $('chatSaleContext');
+  const orders = state.activeChatOrders;
+  const currentOrder = orders.find((order) => order.paymentStatus === 'EN_REVISION')
+    || orders.find((order) => order.paymentStatus === 'PENDIENTE')
+    || orders.find((order) => order.paymentStatus === 'CONFIRMADO');
+  const nextStep = crm.nextAction || (
+    currentOrder?.paymentStatus === 'EN_REVISION' ? 'Revisar el comprobante'
+      : currentOrder?.paymentStatus === 'PENDIENTE' ? 'Esperar confirmación del pago'
+        : currentOrder?.paymentStatus === 'CONFIRMADO' && !['ENVIADO', 'ENTREGADO'].includes(currentOrder.deliveryStatus)
+          ? 'Enviar el acceso' : ''
+  );
+  saleContext.classList.toggle('hidden', chat.isGroup || (!currentOrder && !nextStep));
+  saleContext.textContent = [currentOrder?.productName, STAGE_LABELS[stage], nextStep].filter(Boolean).join(' · ');
 
   // Insight bar at top of thread
   const insightBar = $('threadInsightBar');
@@ -3073,14 +3196,14 @@ function askPaymentOperatorToken() {
 
 async function paymentOperatorFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
-  if (paymentOperatorToken) headers.set('Authorization', `Bearer ${paymentOperatorToken}`);
+  if (paymentOperatorToken) headers.set('X-Aula-Prime-Payment-Token', paymentOperatorToken);
   const response = await fetch(url, { ...options, headers });
   if (response.status !== 401) return response;
   const challenge = await response.clone().json().catch(() => ({}));
   if (challenge.code !== 'PAYMENT_OPERATOR_AUTH_REQUIRED') return response;
   paymentOperatorToken = await askPaymentOperatorToken();
   if (!paymentOperatorToken) return response;
-  headers.set('Authorization', `Bearer ${paymentOperatorToken}`);
+  headers.set('X-Aula-Prime-Payment-Token', paymentOperatorToken);
   return fetch(url, { ...options, headers });
 }
 
@@ -3149,9 +3272,9 @@ function buildMessageBubbleHtml(m) {
   const side = m.fromMe ? 'out' : 'in';
   let author = '';
   if (m.fromMe && m.isAi) {
-    author = `<div class="msg-author ai">${escapeHtml(m.senderName || 'Agente Comercial')}</div>`;
+    author = '<div class="msg-author ai">Agente</div>';
   } else if (m.fromMe) {
-    author = `<div class="msg-author">${escapeHtml(m.author === 'operator' ? (m.senderName || 'Asesor del panel') : 'Sin identificar')}</div>`;
+    author = `<div class="msg-author">${m.author === 'operator' ? 'Asesor' : 'Origen sin identificar'}</div>`;
   } else if (!m.fromMe && m.senderName) {
     author = `<div class="msg-author">${escapeHtml(m.senderName)}</div>`;
   }
@@ -3406,8 +3529,14 @@ $('newChatForm').addEventListener('submit', async (e) => {
 
 // ==================== QR ACTIONS ====================
 $('reconnectWaBtn').addEventListener('click', async () => {
-  await fetch('/api/whatsapp/reconnect', { method: 'POST' });
-  showToast('Reiniciando conexión con WhatsApp...');
+  try {
+    const response = await fetch('/api/whatsapp/reconnect', { method: 'POST' });
+    const data = await response.json();
+    if (!response.ok || !data.ok) throw new Error(data.error || 'No se pudo iniciar la conexión.');
+    showToast('Conectando WhatsApp…');
+  } catch (error) {
+    showToast(error.message, 'warn');
+  }
 });
 
 $('logoutWaBtn').addEventListener('click', async () => {
@@ -3416,158 +3545,224 @@ $('logoutWaBtn').addEventListener('click', async () => {
   showToast('Sesión cerrada. Generando nuevo QR...', 'warn');
 });
 
-// ==================== LIVE SALES SIMULATOR ====================
-function renderSandbox() {
-  renderMessages($('sandboxMessages'), $('sandboxCanvas'), state.sandboxHistory);
+// ==================== SIMULADOR COMERCIAL ====================
+const sandboxReasons = {
+  price: 'Consulta de precio', intro: 'Información inicial', samples: 'Muestras solicitadas',
+  cards: 'Tarjetas solicitadas', payment: 'Datos de Yape', payment_review: 'Pago en revisión',
+  order_status: 'Estado del pedido', audio: 'Consulta sobre audio', decline: 'El cliente declinó'
+};
+
+function setSalesMobilePane(pane) {
+  $('salesWorkspace').dataset.mobilePane = pane;
+  document.querySelectorAll('[data-sales-pane]').forEach((button) => {
+    button.setAttribute('aria-pressed', String(button.dataset.salesPane === pane));
+  });
 }
 
-async function sendSandboxMessage(text) {
-  const clean = String(text || '').trim();
-  if (!clean) return;
+function salesAttachment(item, caption) {
+  if (item.qr) return '<span class="sales-qr-example">QR de prueba · sin cobro</span>';
+  if (!item.mediaUrl?.startsWith('/media/')) return '';
+  const url = escapeHtml(item.mediaUrl);
+  if (/\.mp4$/i.test(item.mediaUrl)) return '<video src="' + url + '" controls playsinline preload="metadata"></video>';
+  return '<a class="sales-attachment" href="' + url + '" target="_blank" rel="noopener" aria-label="Abrir ' +
+    escapeHtml(caption) + '"><img src="' + url + '" alt="' + escapeHtml(caption) + '" loading="lazy"><span>' +
+    escapeHtml(caption) + '</span></a>';
+}
 
-  $('simErrorBanner').classList.add('hidden');
-  state.sandboxHistory.push({
-    fromMe: false,
-    isAi: false,
-    senderName: 'Cliente de prueba',
-    text: clean,
-    timestamp: Date.now()
+function salesBubble(item, extra = '') {
+  return '<div class="sales-example-message' + (item.fromMe ? '' : ' customer') + '" aria-label="' +
+    (item.fromMe ? 'Respuesta de Capi' : 'Mensaje del cliente') + '">' + formatWhatsAppText(item.text) + extra + '</div>';
+}
+
+function renderSampleBlock(block, messages) {
+  const book = block === 'libro';
+  const label = book ? 'Páginas del libro' : 'Tarjetas del bono';
+  const attachments = messages.filter(({ mediaUrl }) => mediaUrl);
+  let count = 0;
+  let content = '';
+  let images = '';
+  for (const item of messages) {
+    if (item.mediaUrl) {
+      images += salesAttachment(item, (book ? 'Página ' : 'Tarjeta ') + (++count));
+      if (!item.text) continue;
+    }
+    if (images) {
+      content += '<div class="sales-attachment-grid">' + images + '</div>';
+      images = '';
+    }
+    if (item.text) content += salesBubble(item);
+  }
+  if (images) content += '<div class="sales-attachment-grid">' + images + '</div>';
+  return '<section class="sales-message-block" data-sample-block="' + block + '" aria-label="' + label + '"><h3>' +
+    label + ' <small>' + attachments.length + (attachments.length === 1 ? ' imagen' : ' imágenes') +
+    '</small></h3>' + content + '</section>';
+}
+
+function renderSandbox() {
+  const history = state.sandboxHistory;
+  const messages = $('sandboxMessages');
+  if (!history.length) {
+    messages.innerHTML = '<p class="sales-empty">Escribe un mensaje como cliente o elige un caso de prueba.</p>';
+    return;
+  }
+  let html = '';
+  let index = 0;
+  while (index < history.length) {
+    const item = history[index];
+    if (item.block === 'libro' || item.block === 'tarjetas') {
+      const start = index++;
+      while (history[index]?.block === item.block) index++;
+      html += renderSampleBlock(item.block, history.slice(start, index));
+      continue;
+    }
+    html += salesBubble(item, salesAttachment(item, 'Adjunto de prueba'));
+    index++;
+  }
+  messages.innerHTML = html;
+  $('sandboxCanvas').scrollTop = $('sandboxCanvas').scrollHeight;
+}
+
+function renderSandboxOutcome(data = {}) {
+  $('sbSource').textContent = sandboxReasons[data.reason] || data.reason || '—';
+  $('sbStageBadge').textContent = STAGE_LABELS[data.stage] || STAGE_LABELS.new;
+  const attachments = data.intendedAttachments || [];
+  const sent = attachments.filter((item) => item.sent).length;
+  const grouped = ['libro', 'tarjetas'].map((block) => attachments.filter((item) => item.block === block).length);
+  $('sbAttachments').textContent = attachments.length
+    ? grouped.some(Boolean)
+      ? grouped[0] + ' páginas · ' + grouped[1] + ' tarjetas (' + sent + ' enviados)'
+      : sent + ' de ' + attachments.length + ' enviados'
+    : '—';
+  const phases = [['receipt', 'recepción'], ['queue', 'cola'], ['processing', 'decisión y envío'], ['delivery', 'acuse']];
+  const measurements = phases.filter(([key]) => data.timing?.[key]?.count)
+    .map(([key, label]) => label + ' ' + data.timing[key].p95Ms + ' ms');
+  $('sbLatency').textContent = data.latencyMs === undefined ? '—' : data.latencyMs + ' ms' +
+    (measurements.length ? ' · ' + measurements.join(' · ') : '');
+  $('sandboxRetryBtn').hidden = !data.canRetry;
+  const payment = data.payment;
+  $('sandboxPaymentControls').hidden = !payment;
+  $('sandboxWaitPayBtn').hidden = payment?.status !== 'EN_REVISION' || payment.waitMinutes !== null;
+  $('sandboxConfirmBtn').hidden = payment?.status !== 'EN_REVISION';
+  $('sandboxAckBtn').hidden = payment?.delivery !== 'ENVIADO';
+  const paymentLabel = {
+    PENDIENTE: 'Pago pendiente', EN_REVISION: 'Comprobante en revisión', CONFIRMADO: 'Pago confirmado'
+  }[payment?.status];
+  const deliveryLabel = { ENVIADO: 'Enlace enviado', ENTREGADO: 'Entregado · acuse simulado' }[payment?.delivery];
+  $('sandboxPaymentState').textContent = [
+    paymentLabel, deliveryLabel, payment?.waitMinutes != null ? payment.waitMinutes + ' min · ' + payment.owner : ''
+  ].filter(Boolean).join(' · ');
+}
+
+async function runSandboxTurn(action, message = '') {
+  const response = await fetch('/api/simulator/turn', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action, message, session: state.sandboxSession,
+      training: state.config ? readTrainingFromDom() : undefined,
+      simulateSleep: $('simSleepModeCheck').checked,
+      failQr: $('simFailQrCheck').checked
+    })
   });
+  const data = await response.json();
+  if (data.session) state.sandboxSession = data.session;
+  if (!response.ok || !data.ok) throw new Error(data.error || 'El chat de prueba no pudo responder.');
+  state.sandboxHistory.push(...data.messages);
   renderSandbox();
+  renderSandboxOutcome(data);
+}
+
+async function resetSandbox() {
+  if (state.sandboxSession) {
+    await fetch('/api/simulator/session/' + encodeURIComponent(state.sandboxSession), { method: 'DELETE' });
+  }
+  state.sandboxSession = '';
+  state.sandboxHistory = [];
+  renderSandbox();
+  renderSandboxOutcome();
+}
+
+async function withSandboxControls(task) {
+  if (state.sandboxBusy) return;
+  state.sandboxBusy = true;
+  const controls = [...$('salesWorkspace').querySelectorAll('.sales-testing-pane button, #runSalesDemoBtn, #salesScriptEditor textarea, #salesScriptEditor button, #salesScriptEditor input')];
+  const enabled = controls.filter((control) => !control.disabled);
+  enabled.forEach((control) => { control.disabled = true; });
+  $('simErrorBanner').classList.add('hidden');
   $('sandboxTyping').classList.remove('hidden');
-
   try {
-    const res = await fetch('/api/sandbox/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: clean,
-        history: state.sandboxHistory.slice(0, -1),
-        simulateSleep: Boolean($('simSleepModeCheck')?.checked),
-        simulateMapasEligible: Boolean($('simMapasEligCheck')?.checked),
-        pendingMenuRuleId: state.sandboxPendingMenuRuleId || '',
-        sentRuleIds: state.sandboxSentRuleIds || [],
-        config: collectFullConfigPayload()
-      })
-    });
-    const data = await res.json();
-    if (!data.ok) throw new Error(data.error || 'No se pudo generar respuesta');
-
-    state.sandboxPendingMenuRuleId = data.nextPendingMenuRuleId || '';
-    if (Array.isArray(data.nextSentRuleIds)) {
-      state.sandboxSentRuleIds = data.nextSentRuleIds;
-    }
-    const bubbles = Array.isArray(data.replies) && data.replies.length ? data.replies : [data.reply];
-    const mediaUrls = Array.isArray(data.mediaUrls) && data.mediaUrls.length
-      ? data.mediaUrls
-      : (data.mediaUrl ? [data.mediaUrl] : []);
-    const senderLabel =
-      data.source === 'keyword_rule' || data.source === 'menu_option'
-        ? (data.matchedRuleName || 'Regla automática')
-        : (state.config?.assistantName || 'Agente Comercial');
-
-    bubbles.forEach((bText, idx) => {
-      state.sandboxHistory.push({
-        fromMe: true,
-        isAi: true,
-        senderName: senderLabel,
-        text: bText,
-        mediaUrl: idx === 0 ? (mediaUrls[0] || '') : '',
-        mediaId: idx === 0 ? (data.mediaId || '') : '',
-        timestamp: Date.now()
-      });
-    });
-    // Render additional sample images (e.g. CAPI_P048, CAPI_P059) right below in sequence
-    for (let j = 1; j < mediaUrls.length; j++) {
-      state.sandboxHistory.push({
-        fromMe: true,
-        isAi: true,
-        senderName: 'Muestra del libro',
-        text: '',
-        mediaUrl: mediaUrls[j],
-        mediaId: decodeURIComponent(mediaUrls[j].split('/').pop() || '').replace(/\.[^.]+$/, ''),
-        timestamp: Date.now()
-      });
-    }
-    renderSandbox();
-
-    const sec = data.latencyMs ? `${(data.latencyMs / 1000).toFixed(1)}s` : '';
-    const modelLabel =
-      data.source === 'keyword_rule' || data.source === 'menu_option'
-        ? 'Regla local · 0 tokens'
-        : data.failoverUsed
-          ? `Respaldo: ${data.modelUsed} · ${sec}`
-          : `${data.modelUsed || 'IA'} · ${sec}`;
-    $('simModelPill').textContent = modelLabel;
-    $('sbLatency').textContent = modelLabel;
-    if ($('sbSource')) {
-      $('sbSource').textContent =
-        data.source === 'menu_option'
-          ? `Menú interactivo (${data.matchedRuleName})`
-          : data.source === 'keyword_rule'
-            ? `Regla exacta (${data.matchedRuleName})`
-            : data.source === 'ai_guide'
-              ? `IA + Guía (${data.matchedRuleName})`
-              : 'Agente IA entrenado';
-    }
-
-    if (data.crmMeta) {
-      const st = data.crmMeta.stage || 'new';
-      const sc = data.crmMeta.intentScore || 0;
-      $('sbScoreVal').textContent = `${sc}%`;
-      $('sbScoreBar').style.width = `${sc}%`;
-      $('sbScoreBar').style.background = sc >= 70 ? 'var(--accent)' : sc >= 40 ? '#d97706' : '#9ca3af';
-      $('sbStageBadge').innerHTML = `<span class="stage-pill ${st}">${STAGE_LABELS[st] || st}</span>`;
-      if (data.crmMeta.interest) $('sbInterest').textContent = data.crmMeta.interest;
-      $('sbObjection').textContent = data.crmMeta.objection || 'Ninguna';
-      $('sbHuman').textContent = data.crmMeta.needsHuman ? 'Requiere asesor humano' : 'Agente atendiendo';
-    }
-  } catch (err) {
-    $('simErrorText').textContent = err.message;
+    await task();
+  } catch (error) {
+    $('simErrorText').textContent = error.message;
     $('simErrorBanner').classList.remove('hidden');
-    showToast(err.message, 'error');
   } finally {
     $('sandboxTyping').classList.add('hidden');
+    enabled.forEach((control) => { control.disabled = false; });
+    state.sandboxBusy = false;
   }
 }
 
-$('sandboxForm').addEventListener('submit', (e) => {
-  e.preventDefault();
-  const inp = $('sandboxInput');
-  const text = inp.value.trim();
-  if (!text) return;
-  inp.value = '';
-  autoResizeTextarea(inp);
-  sendSandboxMessage(text);
+$('sandboxForm').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const input = $('sandboxInput');
+  const message = input.value.trim();
+  if (!message) return;
+  withSandboxControls(async () => {
+    await runSandboxTurn('message', message);
+    input.value = '';
+    autoResizeTextarea(input);
+    input.focus();
+  });
 });
-
-$('sandboxInput').addEventListener('input', (e) => autoResizeTextarea(e.target));
-$('sandboxInput').addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey) {
-    e.preventDefault();
+$('sandboxInput').addEventListener('input', (event) => autoResizeTextarea(event.target));
+$('sandboxInput').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
     $('sandboxForm').requestSubmit();
   }
 });
-
-$('resetSandboxBtn').addEventListener('click', () => {
-  state.sandboxHistory = [];
-  state.sandboxPendingMenuRuleId = '';
-  state.sandboxSentRuleIds = [];
-  $('simErrorBanner').classList.add('hidden');
-  $('sbScoreVal').textContent = '0%';
-  $('sbScoreBar').style.width = '0%';
-  if ($('sbSource')) $('sbSource').textContent = '—';
-  $('sbStageBadge').innerHTML = '<span class="stage-pill new">Nuevo</span>';
-  $('sbInterest').textContent = '—';
-  $('sbObjection').textContent = 'Ninguna';
-  $('sbHuman').textContent = 'Agente atendiendo';
-  $('sbLatency').textContent = '—';
-  renderSandbox();
+$('resetSandboxBtn').addEventListener('click', () => withSandboxControls(resetSandbox));
+document.querySelectorAll('[data-sandbox-prompt], [data-sandbox-action]').forEach((button) => {
+  button.addEventListener('click', () => withSandboxControls(() =>
+    runSandboxTurn(button.dataset.sandboxAction || 'message', button.dataset.sandboxPrompt)
+  ));
+});
+document.querySelectorAll('[data-sales-pane]').forEach((button) => {
+  button.addEventListener('click', () => setSalesMobilePane(button.dataset.salesPane));
 });
 
-document.querySelectorAll('[data-sandbox-prompt]').forEach((btn) => {
-  btn.addEventListener('click', () => sendSandboxMessage(btn.dataset.sandboxPrompt));
-});
+async function contextualSample() {
+  await runSandboxTurn('message', '¿Cuánto cuesta el libro?');
+  await runSandboxTurn('message', 'Sí');
+}
+
+$('sandboxYesBtn').addEventListener('click', () => withSandboxControls(async () => {
+  await resetSandbox();
+  await contextualSample();
+}));
+
+$('runSalesDemoBtn').addEventListener('click', () => withSandboxControls(async () => {
+  setSalesMobilePane('test');
+  await resetSandbox();
+  await contextualSample();
+  await runSandboxTurn('message', '¿Cómo pago?');
+  await runSandboxTurn('receipt');
+  await runSandboxTurn('wait_payment');
+  await runSandboxTurn('confirm');
+  await runSandboxTurn('ack');
+}));
+
+async function loadScriptCatalog() {
+  try {
+    const response = await fetch('/api/simulator/catalog');
+    if (!response.ok) throw new Error();
+    const data = await response.json();
+    $('scriptCatalogTitle').textContent = data.title;
+    $('scriptCatalogDetails').textContent = formatSolesFromCents(data.priceCents) + ' · ' + data.cards + ' tarjetas incluidas';
+  } catch {
+    $('scriptCatalogDetails').textContent = 'Consulta la oferta en el catálogo.';
+  }
+}
 
 // ==================== ACTIVITY LOGS ====================
 function renderLogs() {
@@ -3782,8 +3977,8 @@ function renderSalesDashboard(data) {
   const pd = state.config?.privateDelivery || {};
   if ($('privYapeNum')) $('privYapeNum').value = pd.yapeNumber || '934 468 688';
   if ($('privYapeHolder')) $('privYapeHolder').value = pd.yapeHolder || '';
-  if ($('privLibroLink')) $('privLibroLink').value = pd.libroLink || pd.deliveryLink || '';
-  if ($('privMapasLink')) $('privMapasLink').value = pd.mapasLink || '';
+  if ($('privLibroLink')) $('privLibroLink').placeholder = data.privateConfigSummary?.libroLinkSet ? 'Configurado · escribe uno nuevo para reemplazarlo' : 'https://drive.google.com/…';
+  if ($('privMapasLink')) $('privMapasLink').placeholder = data.privateConfigSummary?.mapasLinkSet ? 'Configurado · escribe uno nuevo para reemplazarlo' : 'https://drive.google.com/…';
   if ($('privBankName')) $('privBankName').value = pd.backupTransferBank || '';
   if ($('privBankHolder')) $('privBankHolder').value = pd.backupTransferHolder || '';
   if ($('privBankAccount')) $('privBankAccount').value = pd.backupTransferAccount || '19102058676069';
@@ -3807,6 +4002,16 @@ function renderSalesOrdersTable(orders = []) {
 
   const payClass = (s) => (s === 'CONFIRMADO' ? 'ok' : s === 'REVERTIDO' ? 'err' : 'warn');
   const delClass = (s) => (s === 'ENTREGADO' ? 'ok' : s === 'ENVIADO' ? 'info' : s === 'ERROR' ? 'err' : 'warn');
+  const paymentLabel = { CONFIRMADO: 'Pago confirmado', EN_REVISION: 'En revisión', PENDIENTE: 'Pago pendiente', REVERTIDO: 'Pago revertido' };
+  const deliveryLabel = (order) => {
+    if (order.deliveryStatus === 'ENTREGADO') {
+      if (order.timeline?.some((event) => event.type === 'delivery_ack')) return 'Entregado · acuse de WhatsApp';
+      if (order.timeline?.some((event) => event.type === 'delivery_confirmed')) return 'Entrega verificada por asesor';
+      return 'Entrega registrada';
+    }
+    return { ENVIADO: 'Enlace enviado', EN_COLA: 'En cola', SIN_ENVIAR: 'Pendiente de envío', ERROR: 'Error de envío' }[order.deliveryStatus] || '—';
+  };
+  const orderAds = lastSalesData?.diagnostics?.attribution?.orderAds || {};
 
   tbody.innerHTML = filtered
     .map(
@@ -3815,10 +4020,11 @@ function renderSalesOrdersTable(orders = []) {
         <td><strong>${escapeHtml(o.code)}</strong><div style="font-size:11px;color:var(--ink-muted)">${escapeHtml(o.reconciledTxRef || 'Sin ref.')}</div></td>
         <td>${formatLimaTimestamp(o.confirmedAt || o.createdAt)}</td>
         <td>${escapeHtml(o.chatName)}<div style="font-size:11px;color:var(--ink-muted)">${escapeHtml(o.phoneMasked || '')}</div></td>
-        <td>${escapeHtml(o.sku === 'MAPAS_CAPI' ? 'Mapas Visuales (301p)' : 'Libro Capi + 200 tarj.')}</td>
+        <td>${escapeHtml(o.sku === 'MAPAS_CAPI' ? 'Mapas Visuales (301p)' : 'Libro Capi + 200 tarj.')}
+          ${orderAds[o.id] ? `<div class="panel-sub">Anuncio ${escapeHtml(orderAds[o.id])}</div>` : ''}</td>
         <td><strong>${formatSolesFromCents(o.amountCents)}</strong></td>
-        <td><span class="status-badge ${payClass(o.paymentStatus)}">${escapeHtml(o.paymentStatus)}</span></td>
-        <td><span class="status-badge ${delClass(o.deliveryStatus)}">${escapeHtml(o.deliveryStatus)}</span></td>
+        <td><span class="status-badge ${payClass(o.paymentStatus)}">${escapeHtml(paymentLabel[o.paymentStatus] || '—')}</span></td>
+        <td><span class="status-badge ${delClass(o.deliveryStatus)}">${escapeHtml(deliveryLabel(o))}</span></td>
         <td>
           <div class="btn-row">
             ${
@@ -3906,10 +4112,13 @@ function renderSalesReceiptsQueue(receipts = [], orders = [], alerts = []) {
     return;
   }
 
-  box.innerHTML = receipts
+  const alertFor = (receipt) => alerts.find((item) => item.receiptId === receipt.id || (receipt.orderId && item.orderId === receipt.orderId));
+  box.innerHTML = [...receipts]
+    .sort((a, b) => Number(Boolean(alertFor(b))) - Number(Boolean(alertFor(a))) || a.createdAt - b.createdAt)
     .map((r) => {
       const ord = orders.find((o) => o.id === r.orderId);
-      const alert = alerts.find((item) => item.receiptId === r.id || (r.orderId && item.orderId === r.orderId));
+      const alert = alertFor(r);
+      const age = alert?.elapsedMinutes ?? Math.max(0, Math.floor((Date.now() - Number(r.createdAt || Date.now())) / 60000));
       const o = r.ocr || {};
       const imgHtml = r.imageFile
         ? `<img src="/api/sales/receipt-image/${encodeURIComponent(r.imageFile)}" alt="Captura" />`
@@ -3923,7 +4132,7 @@ function renderSalesReceiptsQueue(receipts = [], orders = [], alerts = []) {
               <span class="status-badge ${r.ocrStatus === 'LEGIBLE' ? 'info' : 'warn'}">${escapeHtml(r.ocrStatus)}</span>
             </div>
             <div class="panel-sub" style="margin-top:4px;">${escapeHtml(r.reason || '')}</div>
-            ${alert ? `<p class="status-badge warn">Pago pendiente · ${escapeHtml(String(alert.elapsedMinutes))} min · ${escapeHtml(alert.assignedTo)}</p>` : ''}
+            <p class="status-badge ${alert ? 'warn' : 'info'}">${age} min · ${escapeHtml(alert?.assignedTo || 'Por asignar')}</p>
             <div class="ocr-kv-grid">
               <div class="ocr-kv-item"><span>Tipo</span><strong>${escapeHtml(o.tipo || '—')}</strong></div>
               <div class="ocr-kv-item"><span>Importe OCR</span><strong>${escapeHtml(o.importe_visible || 'No legible')}</strong></div>
@@ -3976,7 +4185,7 @@ function renderSalesReceiptsQueue(receipts = [], orders = [], alerts = []) {
 async function fetchSalesDashboard() {
   try {
     const range = $('salesRangeSelect')?.value || 'today';
-    const res = await fetch(`/api/sales/dashboard?range=${encodeURIComponent(range)}`);
+    const res = await fetch(`/api/sales/dashboard?range=${encodeURIComponent(range)}&includeAttribution=1`);
     const data = await res.json();
     if (data.ok) renderSalesDashboard(data);
   } catch (err) {
@@ -4307,3 +4516,8 @@ fetchSalesDashboard();
 fetchKnowledgeAndPractice();
 fetchControlAuditAndDbStatus();
 renderSandbox();
+loadScriptCatalog();
+if (window.location.hash === '#simulador') {
+  switchView('agent');
+  activateSubtab('agentSubtabs', 'agent-simulator');
+}
