@@ -35,7 +35,7 @@ import {
   resolvePrivateLinks,
   resolveAuthorizedPaymentDetails
 } from './storage.js';
-import { generateAIReply, analyzeReceiptImageWithGemini, resolveAiSettings } from './ai.js';
+import { generateAIReply, analyzeReceiptImageWithGemini, transcribeVoiceNoteWithGroq, resolveAiSettings } from './ai.js';
 import {
   WELCOME_CONTENT_MEDIA_FILE,
   WELCOME_CONTENT_MEDIA_ID,
@@ -1812,8 +1812,22 @@ export class WhatsAppManager extends EventEmitter {
       return;
     }
 
+    // Handle incoming WhatsApp voice notes via Groq Whisper (answers audio notes like a real human!)
+    if (unwrapped?.audioMessage && schedule.shouldRunKeywords) {
+      const voiceHandled = await this.handleIncomingVoiceNote({
+        rawMsg,
+        chat,
+        remoteJid,
+        senderName,
+        config,
+        timestamp,
+        incomingId: message.id
+      });
+      if (voiceHandled) return;
+    }
+
     if (!isTextual) {
-      // Non-textual event (audio, sticker, contact, location, video without caption): cancel pending silence follow-up!
+      // Non-textual event (audio without transcript, sticker, contact, location, video without caption): cancel pending silence follow-up!
       this.recordIncomingCustomerEvent(chat.jid, timestamp, 'contenido_no_textual');
       this.emit('chats-updated');
       return;
@@ -1899,6 +1913,51 @@ export class WhatsAppManager extends EventEmitter {
       }
     }
     return { imageBuffer, mimeType, ocr };
+  }
+
+  async handleIncomingVoiceNote({ rawMsg, chat, remoteJid, senderName, config, timestamp, incomingId }) {
+    const unwrapped = unwrapMessage(rawMsg.message);
+    const audioMsg = unwrapped?.audioMessage;
+    if (!audioMsg) return false;
+    const durationSec = Number(audioMsg.seconds || 0);
+    if (durationSec > 180) return false;
+
+    let audioBuffer = null;
+    try {
+      audioBuffer = await downloadMediaMessage(
+        rawMsg,
+        'buffer',
+        {},
+        { logger: pino({ level: 'silent' }), reuploadRequest: this.sock?.updateMediaMessage }
+      );
+    } catch {
+      return false;
+    }
+    if (!audioBuffer || !Buffer.isBuffer(audioBuffer) || audioBuffer.length === 0) return false;
+
+    const transcription = await transcribeVoiceNoteWithGroq({
+      config,
+      audioBuffer,
+      mimeType: audioMsg.mimetype || 'audio/ogg'
+    });
+    if (!transcription.ok || !transcription.text) return false;
+
+    this.recordIncomingCustomerEvent(chat.jid, timestamp, 'nota_de_voz_transcrita');
+    appendMessage(chat.jid, {
+      id: `${incomingId || Date.now()}_transcript`,
+      fromMe: false,
+      isAi: false,
+      sender: senderName || chat.name,
+      text: `[Nota de voz transcrita]: ${transcription.text}`,
+      timestamp: Date.now()
+    });
+    this.emit('log', {
+      level: 'info',
+      text: `Nota de voz transcrita (${transcription.modelUsed}) para "${chat.name}".`
+    });
+    this.emit('chats-updated');
+    this.scheduleBufferedTurn(chat.jid, remoteJid, transcription.text, senderName || chat.name, config, incomingId);
+    return true;
   }
 
   noteSalesIncoming(jid, incomingId, timestamp) {
