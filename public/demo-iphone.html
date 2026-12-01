@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="es-PE">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Demo iPhone WhatsApp · Aula Prime</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top left, #eaf6ff 0%, #dcecfb 45%, #eef4fa 100%);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+      color: #142d4f;
+      display: grid;
+      place-items: center;
+      padding: 20px 14px;
+    }
+    .demo-shell {
+      width: min(100%, 960px);
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(320px, 400px);
+      gap: 28px;
+      align-items: center;
+    }
+    .demo-info {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .pill {
+      align-self: flex-start;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: #fff;
+      border: 1px solid #c9dff3;
+      color: #1c628d;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    h1 { margin: 0; font-size: clamp(1.6rem, 3vw, 2.25rem); line-height: 1.12; color: #142d4f; }
+    p { margin: 0; color: #445e78; line-height: 1.55; }
+    .meta-card {
+      background: #fff;
+      border: 1px solid #d7e6f5;
+      border-radius: 16px;
+      padding: 14px 16px;
+      display: grid;
+      gap: 8px;
+      font-size: 13px;
+    }
+    .meta-row { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed #e2ecf5; padding-bottom: 6px; }
+    .meta-row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      height: 40px; padding: 0 16px; border-radius: 10px; font-size: 13.5px; font-weight: 700;
+      text-decoration: none; border: 1px solid transparent; cursor: pointer;
+    }
+    .btn-primary { background: #142d4f; color: #fff; }
+    .btn-secondary { background: #fff; color: #142d4f; border-color: #c5daf0; }
+    .iphone {
+      width: 100%;
+      height: min(86vh, 740px);
+      min-height: 540px;
+      border-radius: 44px;
+      padding: 11px;
+      background: #0f172a;
+      box-shadow: 0 28px 65px rgba(15, 23, 42, 0.28);
+      display: flex;
+      flex-direction: column;
+    }
+    .screen {
+      flex: 1;
+      border-radius: 34px;
+      overflow: hidden;
+      background: #efeae2;
+      display: flex;
+      flex-direction: column;
+    }
+    .status-bar {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 20px 4px; background: #075e54; color: #fff; font-size: 11.5px; font-weight: 700;
+    }
+    .notch { width: 92px; height: 18px; border-radius: 999px; background: #090d16; }
+    .wa-header {
+      display: flex; align-items: center; gap: 10px; padding: 8px 14px 11px;
+      background: #075e54; color: #fff;
+    }
+    .wa-avatar {
+      width: 38px; height: 38px; border-radius: 50%; object-fit: cover; background: #fff; border: 1.5px solid rgba(255,255,255,.35);
+    }
+    .wa-title { flex: 1; min-width: 0; }
+    .wa-title strong { display: block; font-size: 14px; line-height: 1.2; }
+    .wa-title span { font-size: 11.5px; color: #d1fae5; }
+    .wa-reset {
+      border: 0; background: rgba(255,255,255,.15); color: #fff; border-radius: 999px;
+      padding: 5px 10px; font-size: 11px; font-weight: 700; cursor: pointer;
+    }
+    .wa-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background-image: radial-gradient(rgba(20,45,79,.06) 1px, transparent 1px);
+      background-size: 15px 15px;
+    }
+    .bubble {
+      max-width: 86%;
+      padding: 8px 11px 6px;
+      border-radius: 13px;
+      font-size: 13.2px;
+      line-height: 1.42;
+      box-shadow: 0 1px 2px rgba(0,0,0,.09);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .bubble-in { align-self: flex-start; background: #fff; color: #111b21; border-top-left-radius: 4px; }
+    .bubble-out { align-self: flex-end; background: #dcf8c6; color: #111b21; border-top-right-radius: 4px; }
+    .bubble img { width: 100%; max-height: 200px; object-fit: contain; border-radius: 8px; margin-bottom: 6px; background: #f8fafc; }
+    .bubble video { width: 100%; max-height: 200px; border-radius: 8px; margin-bottom: 6px; }
+    .bubble-time { display: block; text-align: right; font-size: 10px; color: #667781; margin-top: 3px; }
+    .wa-chips {
+      display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 10px;
+      background: #f6f8fa; border-top: 1px solid #e2e8f0;
+    }
+    .wa-chips button {
+      border: 1px solid #cbd5e1; background: #fff; color: #142d4f; border-radius: 999px;
+      padding: 5px 10px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+    }
+    .wa-chips button:hover { background: #eaf6ff; border-color: #267aae; }
+    .wa-composer {
+      display: flex; gap: 8px; padding: 8px 10px; background: #f0f2f5;
+    }
+    .wa-composer input {
+      flex: 1; min-width: 0; height: 38px; border: 1px solid #cbd5e1; border-radius: 999px;
+      padding: 0 13px; font-size: 13.2px; background: #fff;
+    }
+    .wa-composer button {
+      height: 38px; padding: 0 15px; border: 0; border-radius: 999px;
+      background: #075e54; color: #fff; font-size: 13px; font-weight: 700; cursor: pointer;
+    }
+    .wa-composer button:disabled { opacity: .6; cursor: wait; }
+    @media (max-width: 820px) {
+      .demo-shell { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main class="demo-shell">
+    <section class="demo-info">
+      <span class="pill">DEMO EN VIVO · MOTOR REAL DE WHATSAPP</span>
+      <h1>Prueba tu Agente en una pantalla real de iPhone WhatsApp</h1>
+      <p>Esta vista usa exactamente el mismo motor, flujo de muestras (5 páginas + 3 tarjetas), Yape y cerebro modular de 9 bloques que tu bot real, pero en una sesión 100% aislada (no escribe a clientes reales).</p>
+
+      <div class="meta-card">
+        <div class="meta-row"><span>Estado del motor</span><strong id="metaState">Listo</strong></div>
+        <div class="meta-row"><span>Etapa CRM detectada</span><strong id="metaStage">Nuevo</strong></div>
+        <div class="meta-row"><span>Última latencia</span><strong id="metaLatency">—</strong></div>
+        <div class="meta-row"><span>Adjuntos enviados</span><strong id="metaMedia">0</strong></div>
+      </div>
+
+      <div class="btn-row">
+        <a class="btn btn-primary" href="/#simulador">Volver al Panel del Bot</a>
+        <button type="button" class="btn btn-secondary" id="btnDownloadStandalone">Descargar HTML para Netlify</button>
+      </div>
+    </section>
+
+    <section class="iphone" aria-label="Simulador WhatsApp en iPhone">
+      <div class="screen">
+        <div class="status-bar">
+          <span id="phoneClock">9:41</span>
+          <div class="notch" aria-hidden="true"></div>
+          <span>5G 100%</span>
+        </div>
+        <div class="wa-header">
+          <img class="wa-avatar" src="/media/Muestra_Capi_p018_Conoce_al_Profesor_Capi.jpg" alt="" />
+          <div class="wa-title">
+            <strong>Aula Prime · Profesor Capi</strong>
+            <span id="waStatus">En línea · Responde al instante</span>
+          </div>
+          <button type="button" class="wa-reset" id="btnResetDemo">Reiniciar</button>
+        </div>
+
+        <div class="wa-messages" id="waMessages" role="log" aria-live="polite">
+          <div class="bubble bubble-in">¡Hola! 😊 Escribe como un cliente real o toca una opción abajo para ver cómo atiende el bot.<span class="bubble-time">Ahora</span></div>
+        </div>
+
+        <div class="wa-chips" id="waChips">
+          <button type="button" data-msg="Hola, quiero info del libro">Hola, quiero info</button>
+          <button type="button" data-msg="Quiero muestra">Quiero muestra (5+3)</button>
+          <button type="button" data-msg="Sí">Sí (contextual)</button>
+          <button type="button" data-msg="¿A qué número yapeo?">Pagar con Yape</button>
+          <button type="button" data-msg="Estoy en cero, me da vergüenza empezar">Estoy desde cero</button>
+        </div>
+
+        <form class="wa-composer" id="waForm">
+          <input id="waInput" type="text" placeholder="Escribe como cliente..." autocomplete="off" maxlength="1000" />
+          <button type="submit" id="waSendBtn">Enviar</button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const waMessages = document.getElementById('waMessages');
+    const waStatus = document.getElementById('waStatus');
+    const waInput = document.getElementById('waInput');
+    const waSendBtn = document.getElementById('waSendBtn');
+    const metaState = document.getElementById('metaState');
+    const metaStage = document.getElementById('metaStage');
+    const metaLatency = document.getElementById('metaLatency');
+    const metaMedia = document.getElementById('metaMedia');
+    let sessionId = '';
+    let renderedIds = new Set();
+    let busy = false;
+
+    const updateClock = () => {
+      document.getElementById('phoneClock').textContent = new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', hour12: false });
+    };
+    updateClock();
+    setInterval(updateClock, 30000);
+
+    function appendBubble(fromMe, text, mediaUrl = '') {
+      const div = document.createElement('div');
+      div.className = 'bubble ' + (fromMe ? 'bubble-in' : 'bubble-out');
+      if (mediaUrl) {
+        if (/\.mp4($|\?)/i.test(mediaUrl)) {
+          const v = document.createElement('video');
+          v.src = mediaUrl;
+          v.controls = true;
+          v.playsInline = true;
+          div.appendChild(v);
+        } else {
+          const img = document.createElement('img');
+          img.src = mediaUrl;
+          img.alt = 'Adjunto enviado por el bot';
+          div.appendChild(img);
+        }
+      }
+      if (text) {
+        const span = document.createElement('span');
+        span.textContent = text;
+        div.appendChild(span);
+      }
+      const tm = document.createElement('span');
+      tm.className = 'bubble-time';
+      tm.textContent = new Date().toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', hour12: false }) + (fromMe ? '' : ' ✓✓');
+      div.appendChild(tm);
+      waMessages.appendChild(div);
+      waMessages.scrollTop = waMessages.scrollHeight;
+    }
+
+    async function sendTurn(text) {
+      const clean = String(text || '').trim();
+      if (!clean || busy) return;
+      busy = true;
+      waInput.value = '';
+      waSendBtn.disabled = true;
+      waStatus.textContent = 'Escribiendo...';
+      metaState.textContent = 'Procesando turno...';
+      appendBubble(false, clean);
+      const t0 = performance.now();
+      try {
+        const res = await fetch('/api/panel-simulation', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'message', message: clean, session: sessionId || undefined })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || 'Error en simulación');
+        sessionId = data.session || sessionId;
+        const elapsed = Math.round(data.latencyMs || (performance.now() - t0));
+        metaLatency.textContent = elapsed + ' ms';
+        metaStage.textContent = data.stage || data.chat?.crm?.stage || 'Interesado';
+        const msgs = Array.isArray(data.messages) ? data.messages : [];
+        let mediaCount = 0;
+        for (const m of msgs) {
+          if (m.mediaUrl) mediaCount++;
+          if (!m.fromMe) continue;
+          const key = m.id || (m.timestamp + ':' + m.text + ':' + (m.mediaUrl || ''));
+          if (renderedIds.has(key)) continue;
+          renderedIds.add(key);
+          appendBubble(true, m.text || '', m.mediaUrl || '');
+        }
+        metaMedia.textContent = String(mediaCount);
+        metaState.textContent = 'Respondido (' + (data.source || 'motor real') + ')';
+      } catch (err) {
+        metaState.textContent = 'Error: ' + err.message;
+        appendBubble(true, 'No se pudo completar este turno de prueba: ' + err.message);
+      } finally {
+        waStatus.textContent = 'En línea · Responde al instante';
+        waSendBtn.disabled = false;
+        busy = false;
+      }
+    }
+
+    document.getElementById('waForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      sendTurn(waInput.value);
+    });
+    document.getElementById('waChips').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-msg]');
+      if (btn) sendTurn(btn.dataset.msg);
+    });
+    document.getElementById('btnResetDemo').addEventListener('click', async () => {
+      if (sessionId) {
+        await fetch('/api/panel-simulation/reset', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session: sessionId })
+        }).catch(() => {});
+      }
+      sessionId = '';
+      renderedIds = new Set();
+      waMessages.innerHTML = '<div class="bubble bubble-in">¡Hola! 😊 Sesión reiniciada. Escribe como un cliente real para probar.<span class="bubble-time">Ahora</span></div>';
+      metaState.textContent = 'Reiniciado';
+      metaStage.textContent = 'Nuevo';
+      metaLatency.textContent = '—';
+      metaMedia.textContent = '0';
+    });
+    document.getElementById('btnDownloadStandalone').addEventListener('click', async () => {
+      const res = await fetch('/api/skills/export-demo-html', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      const data = await res.json();
+      if (!data.ok || !data.html) return;
+      const blob = new Blob([data.html], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = data.filename || 'demo-whatsapp-iphone.html';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  </script>
+</body>
+</html>

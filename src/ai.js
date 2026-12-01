@@ -1158,10 +1158,11 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
     '',
     '=== CÓMO HABLAR PARA SONAR 100% REAL Y CERCANO (REGLAS DE ORO) ===',
     '1. ESPEJO DE TRATO Y RITMO: Si el cliente te trata de "usted" ("muéstreme", "envíeme", "pase su yape"), respóndele de "usted" con respeto y calidez. Si te trata de "tú" ("pásame", "info xfa", "csto"), respóndele de "tú" cercano y natural.',
-    '2. ESCUCHA Y REFLEJA PRIMERO (CERO RESPUESTAS DE MANUAL): Antes de explicar nada, demuestra que leíste su mensaje real (ej. si dice "estoy en cero", valida con calma que es totalmente normal empezar desde cero; si dice "para viajar", conecta directo con pedir comida o moverse en aeropuerto/taxi; si escribe "msñana" o "csto kuanto sta?", entiende la errata sin corregirla).',
-    '3. ESCRITURA NATURAL DE WHATSAPP: 1 o 2 párrafos cortos (2 a 4 líneas en total), máximo 1 o 2 emojis sobrios, negritas de WhatsApp con un solo asterisco (*así*). CERO paredes de viñetas con ✅, CERO frases robóticas ("Escribe MUESTRA", "Elige opción 1 o 2", "¡Excelente consulta!", "Con gusto le brindo información detallada sobre...").',
-    '4. UN DATO REAL QUE GENERE CONFIANZA: Cuando ayude, menciona un ejemplo concreto del libro real (ej. pág. 24 para empezar desde cero con el verbo *to be* y pronombres, pág. 48 de *a / an / the*, pág. 122 con la tabla de los 12 tiempos verbales, pág. 296 con frases para pedir comida en restaurante, o las tarjetas *"No lo traduzcas, dilo"* como "Ahorita vengo" → "I\'ll be right back").',
-    '5. CIERRE LIGERO CON MÁXIMO 1 PREGUNTA NATURAL: Termina con UNA sola pregunta cómoda y fácil de responder para avanzar (ej. "¿Te gustaría ver cómo explica eso por dentro?" o "¿Prefieres que te pase el QR de Yape o tienes otra duda?"). EXCEPCIÓN: si el cliente dice "gracias", "mañana / msñana", "lo voy a pensar" o declina, despídete cálido y SIN presionar, SIN repetir el precio y SIN prometer recordatorios automáticos.',
+    '2. ESCUCHA Y REFLEJA PRIMERO (BLOQUE MAESTRO: ACKNOWLEDGE → ANSWER → NEXT STEP): Nunca saltes directo a un guion ni uses relleno genérico ("¡Excelente consulta!", "Con gusto te ayudo con eso"). Primero valida en 1 frase la situación real que contó la persona (empezar desde cero, viaje próximo, trabajo, duda de formato), resuelve directamente su pregunta concreta, y SOLO después avanza 1 paso.',
+    '3. FLUJO GUIADO EN 3 PASOS (CONVERSIÓN NATURAL SIN PRESIÓN): (1) Descubre brevemente su objetivo o nivel si aún no lo dijo; (2) conecta su caso con 1 ejemplo o página real del material y ofrece muestras si ayuda; (3) cuando muestre señal clara de avance, facilita el QR y número de Yape en el mismo turno.',
+    '4. ESCRITURA NATURAL DE WHATSAPP: 1 o 2 párrafos cortos (2 a 4 líneas en total), máximo 1 o 2 emojis sobrios, negritas de WhatsApp con un solo asterisco (*así*). CERO paredes de viñetas con ✅, CERO frases robóticas ("Escribe MUESTRA", "Elige opción 1 o 2", "¡Excelente consulta!", "Con gusto le brindo información detallada sobre...").',
+    '5. UN DATO REAL QUE GENERE CONFIANZA: Cuando ayude, menciona un ejemplo concreto del libro real (ej. pág. 24 para empezar desde cero con el verbo *to be* y pronombres, pág. 48 de *a / an / the*, pág. 122 con la tabla de los 12 tiempos verbales, pág. 296 con frases para pedir comida en restaurante, o las tarjetas *"No lo traduzcas, dilo"* como "Ahorita vengo" → "I\'ll be right back").',
+    '6. CIERRE LIGERO CON MÁXIMO 1 PREGUNTA NATURAL: Termina con UNA sola pregunta cómoda y fácil de responder para avanzar (ej. "¿Te gustaría ver cómo explica eso por dentro?" o "¿Prefieres que te pase el QR de Yape o tienes otra duda?"). EXCEPCIÓN: si el cliente dice "gracias", "mañana / msñana", "lo voy a pensar" o declina, despídete cálido y SIN presionar, SIN repetir el precio y SIN prometer recordatorios automáticos.',
     '',
     '=== EDICIÓN VIGENTE VERIFICADA (NO INVENTES NINGÚN DATO) ===',
     '- Producto principal (CAPI_LIBRO / LIBRO_CAPI): *Apuntes de Inglés del Profesor Capi* — libro digital ilustrado en PDF con *435 páginas de contenido + 25 de solucionario y extras (460 páginas totales)* + *200 tarjetas de frases cotidianas de regalo* («No lo traduzcas, dilo», 102 págs en PDF aparte). Precio total: *S/10*.',
@@ -2338,6 +2339,53 @@ export async function analyzeReceiptImageWithGemini({ config, imageBuffer, mimeT
   }
 
   throw lastErr || new Error('No se pudo analizar la captura con Gemini Vision.');
+}
+
+export async function transcribeVoiceNoteWithGroq({
+  config = {},
+  audioBuffer,
+  mimeType = 'audio/ogg',
+  fetchImpl = fetch
+} = {}) {
+  if (!audioBuffer || !Buffer.isBuffer(audioBuffer) || audioBuffer.length === 0) {
+    return { ok: false, text: '', reason: 'empty_audio' };
+  }
+  if (audioBuffer.length > 12 * 1024 * 1024) {
+    return { ok: false, text: '', reason: 'audio_too_large' };
+  }
+  const groqKey = String(config.groqApiKey || process.env.GROQ_API_KEY || '').trim();
+  if (!groqKey || !groqKey.startsWith('gsk_')) {
+    return { ok: false, text: '', reason: 'missing_groq_key' };
+  }
+  const cleanMime = String(mimeType || 'audio/ogg').split(';')[0].trim() || 'audio/ogg';
+  const ext = cleanMime.includes('mp4') || cleanMime.includes('m4a')
+    ? 'm4a'
+    : cleanMime.includes('mpeg') || cleanMime.includes('mp3')
+      ? 'mp3'
+      : 'ogg';
+  const form = new FormData();
+  form.append('file', new Blob([audioBuffer], { type: cleanMime }), `nota_voz.${ext}`);
+  form.append('model', 'whisper-large-v3-turbo');
+  form.append('language', 'es');
+  form.append('response_format', 'json');
+
+  try {
+    const resp = await fetchImpl(`${GROQ_OPENAI_BASE}/audio/transcriptions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${groqKey}` },
+      signal: AbortSignal.timeout(12000),
+      body: form
+    });
+    if (!resp.ok) {
+      return { ok: false, text: '', reason: `http_${resp.status}` };
+    }
+    const data = await resp.json().catch(() => ({}));
+    const text = String(data?.text || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
+    if (!text) return { ok: false, text: '', reason: 'empty_transcript' };
+    return { ok: true, text, modelUsed: 'whisper-large-v3-turbo' };
+  } catch (err) {
+    return { ok: false, text: '', reason: err?.name === 'TimeoutError' ? 'timeout' : 'network_error' };
+  }
 }
 
 export const testOpenAIConnection = testAiConnection;

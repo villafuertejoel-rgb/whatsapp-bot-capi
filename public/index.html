@@ -1237,6 +1237,49 @@
                   </div>
                 </div>
               </div>
+
+              <!-- Toolkit del Video: Investigador Web, Prompt 9 Bloques, Demo iPhone, Exportador GHL y Protocolo Anti-Abandono -->
+              <div class="panel-card" style="margin-top:16px;" id="videoSkillsToolkit">
+                <div class="panel-head compact">
+                  <div>
+                    <h3>Toolkit Pro del Bot (9 Bloques · Investigador Web · Demo iPhone · GHL · Anti-Abandono)</h3>
+                    <p class="panel-sub">Funciones aplicadas a WhatsApp: empatía primero + flujo 3 pasos, transcripción de notas de voz (Whisper), demo en iPhone y exportador sin exponer claves.</p>
+                  </div>
+                  <div class="btn-row">
+                    <a class="btn btn-primary btn-xs" href="/demo-iphone" target="_blank" rel="noreferrer">Abrir Demo iPhone</a>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btnExportDemoHtml">Descargar HTML Netlify</button>
+                  </div>
+                </div>
+
+                <div class="two-col-layout" style="margin-top:14px;">
+                  <div class="stack-col">
+                    <div class="field">
+                      <label for="skillResearchUrl">Skill 1 · Investigar negocio o web (extrae servicios, CTA, Top 5 FAQs y pregunta de compromiso)</label>
+                      <div class="input-action-row">
+                        <input type="text" id="skillResearchUrl" placeholder="https://tunegocio.com (o pega texto abajo)" />
+                        <button type="button" class="btn btn-secondary btn-sm" id="btnRunBusinessResearch">Investigar</button>
+                      </div>
+                    </div>
+                    <div class="field">
+                      <textarea id="skillResearchText" rows="2" placeholder="Opcional: pega aquí info o servicios de un negocio para generar sus FAQs y brief de venta..."></textarea>
+                    </div>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-primary btn-xs hidden" id="btnImportResearchFaqs">Importar Top FAQs al bot</button>
+                      <span id="skillResearchStatus" class="panel-sub"></span>
+                    </div>
+                    <div id="skillResearchOutput" class="editor-stack" style="margin-top:8px;"></div>
+                  </div>
+
+                  <div class="stack-col">
+                    <div class="btn-row" style="margin-bottom:8px;">
+                      <button type="button" class="btn btn-secondary btn-xs" id="btnLoadNineBlocks">Ver 9 Bloques</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btnCopyGhlPrompt">Copiar formato GHL (3 campos)</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btnShowAntiGhosting">Protocolo Anti-Abandono 4 pasos</button>
+                    </div>
+                    <div id="skillBlueprintOutput" class="editor-stack" style="max-height:260px;overflow-y:auto;"></div>
+                  </div>
+                </div>
+              </div>
             </div>
 
             <!-- Subtab 5.3: Sendy Pro / ManyChat Keyword Automation & Interactive Menus -->
@@ -1274,6 +1317,7 @@
                 <div class="sales-workspace-heading">
                   <h2>Simulador de ventas</h2>
                   <div class="btn-row">
+                    <a class="btn btn-secondary btn-sm" href="/demo-iphone" target="_blank" rel="noreferrer">Demo iPhone</a>
                     <button type="button" class="btn btn-secondary btn-sm" id="openSalesPractice">Práctica y resultados</button>
                     <button type="button" class="btn btn-secondary btn-sm" data-run-sales-demo>Ver flujo completo</button>
                   </div>
@@ -1993,5 +2037,6 @@
   <script src="/socket.io/socket.io.js"></script>
   <script src="/app.js"></script>
   <script src="/practice-workspace.js"></script>
+  <script src="/video-skills-ui.js"></script>
 </body>
 </html>

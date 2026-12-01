@@ -42,6 +42,14 @@ import {
   normalizeKeywordRule
 } from './storage.js';
 import {
+  buildNineBlockPromptBlueprint,
+  exportToGoHighLevelFormat,
+  buildAntiGhostingProtocol,
+  calculatePerformanceRoi,
+  researchBusinessForBot,
+  generateStandaloneIphoneDemoHtml
+} from './video-skills.js';
+import {
   generateAIReply,
   analyzeReceiptImageWithGemini,
   analyzeChatConversation,
@@ -2108,6 +2116,85 @@ app.post('/api/whatsapp/logout', async (_req, res) => {
   pushLog({ level: 'warn', text: 'Cerrando sesión de WhatsApp y generando nuevo QR...' });
   await wa.logoutAndReset();
   res.json({ ok: true });
+});
+
+app.get('/demo-iphone', (_req, res) => {
+  res.sendFile(path.join(PUBLIC_DIR, 'demo-iphone.html'));
+});
+
+app.get('/api/skills/blueprint', (_req, res) => {
+  const config = loadConfig();
+  res.json({
+    ok: true,
+    blueprint: buildNineBlockPromptBlueprint(config),
+    ghl: exportToGoHighLevelFormat(config),
+    antiGhosting: buildAntiGhostingProtocol(config)
+  });
+});
+
+app.post('/api/skills/research-business', async (req, res) => {
+  try {
+    const config = loadConfig();
+    const result = await researchBusinessForBot({
+      url: req.body?.url || '',
+      rawText: req.body?.rawText || '',
+      businessName: req.body?.businessName || '',
+      config
+    });
+    let importedFaqs = 0;
+    if (req.body?.applyFaqs === true && Array.isArray(result.demoBuildSpec?.faqs) && result.demoBuildSpec.faqs.length) {
+      const existing = Array.isArray(config.training?.qaPairs) ? config.training.qaPairs : [];
+      const seenQ = new Set(existing.map((q) => String(q.question || '').toLowerCase().trim()));
+      const additions = [];
+      for (const f of result.demoBuildSpec.faqs) {
+        const key = String(f.question || '').toLowerCase().trim();
+        if (!key || seenQ.has(key)) continue;
+        seenQ.add(key);
+        additions.push({
+          id: `qa_res_${Date.now()}_${additions.length}`,
+          question: f.question,
+          answer: f.answer,
+          enabled: true
+        });
+      }
+      if (additions.length) {
+        const updated = saveConfig(
+          { training: { ...config.training, qaPairs: [...existing, ...additions] } },
+          { actor: 'skill_research_business', reason: `Importadas ${additions.length} FAQs desde investigación web` }
+        );
+        io.emit('config:updated', buildConfigSummary(updated));
+        importedFaqs = additions.length;
+      }
+    }
+    res.json({ ok: true, research: result, importedFaqs });
+  } catch (err) {
+    res.status(400).json({ ok: false, error: err.message });
+  }
+});
+
+app.post('/api/skills/export-ghl', (_req, res) => {
+  const config = loadConfig();
+  res.json({ ok: true, ghl: exportToGoHighLevelFormat(config) });
+});
+
+app.post('/api/skills/export-demo-html', (req, res) => {
+  const config = loadConfig();
+  const html = generateStandaloneIphoneDemoHtml(config, {
+    apiEndpoint: req.body?.apiEndpoint || ''
+  });
+  const slug = String(config.businessName || 'aula-prime')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'demo';
+  res.json({
+    ok: true,
+    filename: `demo-whatsapp-iphone-${slug}.html`,
+    html
+  });
+});
+
+app.post('/api/skills/roi', (req, res) => {
+  res.json({ ok: true, roi: calculatePerformanceRoi(req.body || {}) });
 });
 
 app.get('/api/logs', (_req, res) => {
