@@ -224,6 +224,7 @@ function buildConfigSummary(config) {
   const aiSettings = resolveAiSettings(config);
   return {
     botEnabled: config.botEnabled,
+    botMode: config.botMode || 'direct_sales',
     revision: config.revision || 1,
     autoFailover: config.autoFailover !== false,
     aiProvider: aiSettings.provider,
@@ -303,6 +304,7 @@ app.get('/api/status', (_req, res) => {
   res.json({
     whatsapp: wa.getState(),
     botEnabled: config.botEnabled,
+    botMode: config.botMode || 'direct_sales',
     revision: config.revision || 1,
     autoFailover: config.autoFailover !== false,
     aiProvider: aiSettings.provider,
@@ -336,12 +338,12 @@ app.get('/api/control/audit', (req, res) => {
 });
 
 const aiKeyFields = { gemini: 'geminiApiKey', groq: 'groqApiKey', openai: 'openaiApiKey' };
-const privateLinkFields = ['libroLink', 'mapasLink', 'deliveryLink'];
+const privateLinkFields = ['libroLink', 'mapasLink', 'packWebLink', 'deliveryLink'];
 
 function clientConfig(config) {
   const response = { ...config, privateDelivery: { ...config.privateDelivery } };
-  const { libroLink, mapasLink } = resolvePrivateLinks(config);
-  response.deliveryLinksConfigured = { libro: Boolean(libroLink), mapas: Boolean(mapasLink) };
+  const { libroLink, mapasLink, packWebLink } = resolvePrivateLinks(config);
+  response.deliveryLinksConfigured = { libro: Boolean(libroLink), mapas: Boolean(mapasLink), packWeb: Boolean(packWebLink) };
   response.envKeys = {};
   for (const [provider, field] of Object.entries(aiKeyFields)) {
     response.envKeys[provider] = Boolean(String(config[field] || process.env[provider.toUpperCase() + '_API_KEY'] || '').trim());

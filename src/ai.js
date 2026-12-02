@@ -1245,7 +1245,22 @@ export function buildSalesSystemPrompt(config, includeCrmTag = true, runtimeOpts
   const objBlock = buildObjectionsSection(config);
   if (objBlock) sections.push(objBlock, '');
 
+  const effectiveMode = runtimeOpts.effectiveMode || config.botMode || 'direct_sales';
   sections.push(
+    '=== MODO EFECTIVO DE ESTA CONVERSACIÓN ===',
+    effectiveMode === 'web_support'
+      ? [
+          '- Modo activo: ATENCIÓN DESDE LA WEB (Pack Completo de 4 archivos PDF por S/50 PEN en un solo pago).',
+          '- Los 4 archivos del pack web son: 1) Libro Apuntes de Inglés con el Profesor Capi (460 páginas), 2) Inglés Visual · Mapas Mentales (301 páginas), 3) Guía Express · Inglés esencial en 7 días (12 páginas), 4) «No lo traduzcas, dilo · 200 tarjetas de frases» (102 páginas). NUNCA menciones nombres técnicos de archivo como ".pdf(1).pdf".',
+          '- Si el cliente tiene una duda sobre el pack web, respóndela con claridad y pregunta «¿Quieres pagarlo con Yape o te ayudo con alguna otra duda?».',
+          ...(runtimeOpts.webOrderRef ? [`- Referencia web asociada a este chat: ${runtimeOpts.webOrderRef}. Conserva su importe y estado del servidor.`] : [])
+        ].join('\n')
+      : [
+          '- Modo activo: VENTAS DIRECTAS POR WHATSAPP.',
+          '- REGLA ESTRICTA DE SALUDO: En un saludo o consulta general («Hola, quiero info», «info»), explica el beneficio y ofrece mostrar páginas de muestra SIN mencionar monto (ni S/10 ni S/50) y SIN enviar QR.',
+          '- Solo indica el precio vigente del canal directo (S/10 por el libro de 460 págs + 200 tarjetas) cuando el cliente pregunte el precio o exprese que quiere comprar. Reserva el QR únicamente para quien pide comprar o pagar.'
+        ].join('\n'),
+    '',
     '=== REGLAS DE CONVERSACIÓN EN WHATSAPP ===',
     config.systemRules || [
       '- Responde en español peruano cálido y natural (2–4 líneas, 1–2 emojis, *negrita* de un asterisco).',
@@ -1402,7 +1417,7 @@ export function extractCrmMeta(rawReply = '', userMessage = '') {
       }
       if (!cleanText.trim() || hasSilenceToken) {
         cleanText =
-          '¡Hola! Con gusto te cuento 😊 Los *Apuntes de Inglés del Profesor Capi* son un libro digital ilustrado en PDF (*435 páginas de contenido + 25 de solucionario y extras*, 460 páginas en total) pensado para avanzar desde lo básico de forma visual, e incluye de regalo *200 tarjetas de frases cotidianas* («No lo traduzcas, dilo»). Todo por *S/10*.\n\n¿Te gustaría ver unas páginas por dentro o prefieres que te pase el QR de Yape?';
+          '¡Hola! 😊 Los Apuntes de Inglés del Profesor Capi te ayudan a empezar desde cero, con explicaciones en español y ejercicios ilustrados. ¿Te muestro unas páginas para que veas cómo es por dentro?';
       }
     }
   }
@@ -1481,6 +1496,8 @@ export async function generateAIReply({
   mapasEligible = false,
   mapasExpired = false,
   mapasExpiresLabel = '',
+  effectiveMode = '',
+  webOrderRef = '',
   productSnippets = null,
   approvedCases = null,
   thinkingLevel = ''
@@ -1540,6 +1557,8 @@ export async function generateAIReply({
       mapasEligible,
       mapasExpired,
       mapasExpiresLabel,
+      effectiveMode,
+      webOrderRef,
       productSnippets: resolvedSnippets,
       approvedCases: resolvedApprovedCases
     }),

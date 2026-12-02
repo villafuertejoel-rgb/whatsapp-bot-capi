@@ -11,7 +11,8 @@ const KINDS = new Set([
 const ORIGINS = new Set(['customer', 'bot', 'operator', 'unknown', 'provider']);
 const FIXED_ACTIONS = new Set([
   'intro', 'welcome', 'info', 'price', 'samples', 'payment', 'payment_details',
-  'order_status', 'receipt_acknowledgment', 'audio'
+  'order_status', 'receipt_acknowledgment', 'audio', 'callback_request',
+  'web_duda', 'web_yape', 'web_disambiguate'
 ]);
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LIMA_OFFSET = 5 * 60 * 60 * 1000;
@@ -115,7 +116,7 @@ export function createSalesTelemetry({ directory = DATA_DIR, secret, query, cloc
         id, kind: input.kind, at: time, chat, message, related, action, reason, attempt,
         providerAt: timestamp(input.providerAt),
         origin: ORIGINS.has(input.origin) ? input.origin : null,
-        sku: ['LIBRO_CAPI', 'MAPAS_CAPI', 'CAPI_LIBRO', 'CAPI_MAPAS'].includes(input.sku) ? input.sku : null,
+        sku: ['LIBRO_CAPI', 'MAPAS_CAPI', 'PACK_WEB', 'CAPI_LIBRO', 'CAPI_MAPAS'].includes(input.sku) ? input.sku : null,
         amountCents: Number.isSafeInteger(input.amountCents) && input.amountCents > 0 ? input.amountCents : null,
         attribution: adId || click ? { adId, click, sourceApp } : null
       };

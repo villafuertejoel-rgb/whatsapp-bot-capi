@@ -1,5 +1,6 @@
 {
   "botEnabled": true,
+  "botMode": "direct_sales",
   "aiProvider": "groq",
   "openaiApiKey": "",
   "geminiApiKey": "",
@@ -84,13 +85,24 @@
     "mode": "always",
     "startTime": "22:00",
     "endTime": "08:00",
-    "days": [0, 1, 2, 3, 4, 5, 6],
+    "days": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6
+    ],
     "forceActiveNow": false,
     "sleepInstruction": "Habla con la misma calidez humana y claridad de Aula Prime. Apoya con los *Apuntes de Inglés del Profesor Capi* (*435 páginas de contenido + 25 de solucionario y extras*, 460 páginas en PDF) + *200 tarjetas de regalo* por *S/10*. Si pide pagar, comparte el QR de Yape (`pago_qr_yape`); si pide muestras, muestra las 5 páginas verificadas.",
-    "excludePersonalChats": true,
+    "excludePersonalChats": false,
     "excludedPhones": []
   },
   "training": {
+    "tone": "Cercano, claro y breve. Usa el trato que prefiera la persona.",
+    "goal": "Responde primero lo que pregunta el cliente. Ofrece una muestra si le interesa y entrega el libro únicamente cuando se confirme el pago.",
+    "additionalInfo": "",
     "qaPairs": [
       {
         "id": "qa_who",
@@ -217,7 +229,6 @@
   "privateDelivery": {
     "enabled": true,
     "yapeNumber": "934 468 688",
-    "yapeHolder": "",
     "backupTransferAccount": "",
     "backupTransferBank": "",
     "backupTransferHolder": "",
@@ -227,7 +238,9 @@
     "messageTemplate": "✅ *Pago confirmado. ¡Gracias por comprar en Aula Prime!*",
     "deliveryLink": "",
     "libroLink": "",
-    "mapasLink": ""
+    "mapasLink": "",
+    "packWebLink": "",
+    "yapeHolder": ""
   },
   "salesPlaybook": {
     "salesStyle": "consultivo",
@@ -257,7 +270,23 @@
       {
         "id": "kw_handoff",
         "name": "Prioridad 1: Afirmación de pago sin captura, reclamo o asesor",
-        "keywords": ["ya pague", "ya pagué", "ya yapee", "ya yapeé", "ya transferi", "ya transferí", "yapeado", "recibieron mi pago", "ya confirme mi pago", "pasame el enlace", "dame el enlace", "reclamo", "hablar con un asesor", "hablar con asesor", "hablar con alguien"],
+        "keywords": [
+          "ya pague",
+          "ya pagué",
+          "ya yapee",
+          "ya yapeé",
+          "ya transferi",
+          "ya transferí",
+          "yapeado",
+          "recibieron mi pago",
+          "ya confirme mi pago",
+          "pasame el enlace",
+          "dame el enlace",
+          "reclamo",
+          "hablar con un asesor",
+          "hablar con asesor",
+          "hablar con alguien"
+        ],
         "keyword": "ya pague",
         "matchType": "contains",
         "actionType": "ai_guide",
@@ -269,6 +298,8 @@
         "mediaId": "",
         "mediaFile": "",
         "mediaFiles": [],
+        "afterMediaText": "",
+        "mediaIntervalMs": 9000,
         "response": "Si afirma que ya pagó o transfirió sin enviar captura, pídele con amabilidad la captura del comprobante por este chat para verificar el abono (NUNCA confirmes pago ni envíes enlaces). Si pide asesor o tiene reclamo, marca needsHuman=true.",
         "menuOptions": [],
         "enabled": true
@@ -276,8 +307,21 @@
       {
         "id": "kw_who_are_you",
         "name": "Transparencia: quién responde / bot / dos personas",
-        "keywords": ["quien responde", "quien me escribe", "con quien hablo", "eres un bot", "eres bot", "eres un robot", "eres ia", "eres persona", "eres humano", "hablo con una persona", "son dos personas", "dos personas"],
-        "keyword": "eres un bot",
+        "keywords": [
+          "quien responde",
+          "quien me escribe",
+          "con quien hablo",
+          "eres un bot",
+          "eres bot",
+          "eres un robot",
+          "eres ia",
+          "eres persona",
+          "eres humano",
+          "hablo con una persona",
+          "son dos personas",
+          "dos personas"
+        ],
+        "keyword": "quien responde",
         "matchType": "contains",
         "actionType": "ai_guide",
         "when": "always",
@@ -288,6 +332,8 @@
         "mediaId": "",
         "mediaFile": "",
         "mediaFiles": [],
+        "afterMediaText": "",
+        "mediaIntervalMs": 9000,
         "response": "Responde con calidez y transparencia que eres el asistente de Aula Prime, siempre en este mismo hilo, y ofrece pasar con una persona del equipo si lo prefiere.",
         "menuOptions": [],
         "enabled": true
@@ -295,7 +341,27 @@
       {
         "id": "kw_yape_qr",
         "name": "Pago con QR de Yape (pago_qr_yape · S/10)",
-        "keywords": ["pasame el qr", "dame el qr", "enviame el qr", "mandame el qr", "pase su yape", "pasame tu yape", "qr de yape", "codigo qr", "quiero pagar", "como pago", "como puedo pagar", "como lo compro", "quiero comprar", "lo quiero comprar", "lo compro", "ya quiero comprar", "datos de pago", "datos de yape", "quiero el qr"],
+        "keywords": [
+          "pasame el qr",
+          "dame el qr",
+          "enviame el qr",
+          "mandame el qr",
+          "pase su yape",
+          "pasame tu yape",
+          "qr de yape",
+          "codigo qr",
+          "quiero pagar",
+          "como pago",
+          "como puedo pagar",
+          "como lo compro",
+          "quiero comprar",
+          "lo quiero comprar",
+          "lo compro",
+          "ya quiero comprar",
+          "datos de pago",
+          "datos de yape",
+          "quiero el qr"
+        ],
         "keyword": "pasame el qr",
         "matchType": "contains",
         "actionType": "ai_guide",
@@ -306,7 +372,11 @@
         "sendOncePerChat": false,
         "mediaId": "pago_qr_yape",
         "mediaFile": "Aula_Prime_QR_Yape.png",
-        "mediaFiles": ["Aula_Prime_QR_Yape.png"],
+        "mediaFiles": [
+          "Aula_Prime_QR_Yape.png"
+        ],
+        "afterMediaText": "",
+        "mediaIntervalMs": 9000,
         "response": "Confirma que es un comprador humano decidido. Indica el total (*S/10* por el libro de 460 págs + las 200 tarjetas), adjunta `pago_qr_yape` en sendImages, y pídele enviar su comprobante por aquí para verificar el abono y entregarle el material. Marca orderIntent=LIBRO_CAPI.",
         "menuOptions": [],
         "enabled": true
@@ -314,7 +384,23 @@
       {
         "id": "kw_muestra",
         "name": "5 Muestras verificadas del libro (p24, p48, p59, p122, p296)",
-        "keywords": ["muestra", "quiero ver por dentro", "ver por dentro", "como se ve por dentro", "como es por dentro", "ver unas paginas", "ver una pagina", "mostrar una pagina", "muestrame una pagina", "ver una muestra", "ver paginas", "ver el interior", "las cinco", "las 5 paginas", "5 muestras"],
+        "keywords": [
+          "muestra",
+          "quiero ver por dentro",
+          "ver por dentro",
+          "como se ve por dentro",
+          "como es por dentro",
+          "ver unas paginas",
+          "ver una pagina",
+          "mostrar una pagina",
+          "muestrame una pagina",
+          "ver una muestra",
+          "ver paginas",
+          "ver el interior",
+          "las cinco",
+          "las 5 paginas",
+          "5 muestras"
+        ],
         "keyword": "muestra",
         "matchType": "contains",
         "actionType": "ai_guide",
@@ -341,7 +427,18 @@
       {
         "id": "kw_price",
         "name": "Consulta directa de precio / costo (S/10)",
-        "keywords": ["cuanto cuesta", "cuanto esta", "cuanto vale", "kuanto sta", "cual es el precio", "precio", "costo", "csto", "valor del libro", "oferta"],
+        "keywords": [
+          "cuanto cuesta",
+          "cuanto esta",
+          "cuanto vale",
+          "kuanto sta",
+          "cual es el precio",
+          "precio",
+          "costo",
+          "csto",
+          "valor del libro",
+          "oferta"
+        ],
         "keyword": "cuanto cuesta",
         "matchType": "contains",
         "actionType": "ai_guide",
@@ -352,15 +449,28 @@
         "sendOncePerChat": false,
         "mediaId": "libro_precio",
         "mediaFile": "Libro_Precio_S10.jpg",
-        "mediaFiles": ["Libro_Precio_S10.jpg"],
-        "response": "Responde directo en este mismo turno que el libro digital ilustrado (*435 páginas de contenido + 25 de solucionario y extras*, 460 págs) más las *200 tarjetas de regalo* cuestan *S/10 en total*. No fuerces video. Pregunta si desea ver unas páginas por dentro o el QR de Yape.",
+        "mediaFiles": [
+          "Libro_Precio_S10.jpg"
+        ],
+        "afterMediaText": "",
+        "mediaIntervalMs": 9000,
+        "response": "Responde en la primera frase el precio vigente del libro digital ilustrado (460 páginas) más las 200 tarjetas de regalo (*S/10 en total*) y ofrece mostrar unas páginas si lo desea. Reserva el QR únicamente para quien pide comprar o pagar.",
         "menuOptions": [],
         "enabled": true
       },
       {
         "id": "kw_what_includes",
         "name": "Qué incluye el libro (5 páginas reales, 0 tarjetas/mapas no pedidos)",
-        "keywords": ["que incluye", "qué incluye", "que trae", "qué trae", "que contiene", "qué contiene", "que viene", "qué viene"],
+        "keywords": [
+          "que incluye",
+          "qué incluye",
+          "que trae",
+          "qué trae",
+          "que contiene",
+          "qué contiene",
+          "que viene",
+          "qué viene"
+        ],
         "keyword": "que incluye",
         "matchType": "contains",
         "actionType": "ai_guide",
@@ -378,6 +488,8 @@
           "04_Capi_p122_Tabla_12_tiempos_verbales.jpg",
           "05_Capi_p296_Frases_para_pedir_comida.jpg"
         ],
+        "afterMediaText": "",
+        "mediaIntervalMs": 9000,
         "response": "Explica con naturalidad qué incluye el libro (435 páginas de contenido + 25 de solucionario y extras + 200 tarjetas de frases de regalo) y adjunta las 5 páginas reales del libro (0 vistas de tarjetas ni mapas salvo que las pida).",
         "menuOptions": [],
         "enabled": true
@@ -385,8 +497,20 @@
       {
         "id": "kw_ad_entry",
         "name": "Entrada general desde anuncio o consulta de información",
-        "keywords": ["hola quiero informacion sobre los apuntes de ingles del profesor capi", "apuntes de ingles del profesor capi", "profesor capi", "capi", "libro de ingles", "quiero el libro", "apuntes", "info xfa", "info", "informacion", "inf"],
-        "keyword": "apuntes de ingles del profesor capi",
+        "keywords": [
+          "hola quiero informacion sobre los apuntes de ingles del profesor capi",
+          "apuntes de ingles del profesor capi",
+          "profesor capi",
+          "capi",
+          "libro de ingles",
+          "quiero el libro",
+          "apuntes",
+          "info xfa",
+          "info",
+          "informacion",
+          "inf"
+        ],
+        "keyword": "hola quiero informacion sobre los apuntes de ingles del profesor capi",
         "matchType": "contains",
         "actionType": "ai_guide",
         "when": "schedule",
@@ -394,16 +518,14 @@
         "stage": "interested",
         "pauseAndHandoff": false,
         "sendOncePerChat": true,
-        "mediaId": "libro_p024",
-        "mediaFile": "01_Capi_p024_Pronombres_personales.jpg",
+        "mediaId": "libro_que_incluye",
+        "mediaFile": "Libro_Que_Incluye.jpg",
         "mediaFiles": [
-          "01_Capi_p024_Pronombres_personales.jpg",
-          "02_Capi_p048_Articulos_ilustrados.jpg",
-          "03_Capi_p059_Adjetivos_ilustrados.jpg",
-          "04_Capi_p122_Tabla_12_tiempos_verbales.jpg",
-          "05_Capi_p296_Frases_para_pedir_comida.jpg"
+          "Libro_Que_Incluye.jpg"
         ],
-        "response": "Saluda con calidez humana y presenta los Apuntes de Inglés del Profesor Capi (libro ilustrado de 460 páginas + 200 tarjetas) sin lanzar precio prematuro salvo que lo hayan preguntado. Si el canal permite imágenes, comparte las 5 páginas reales verificadas.",
+        "afterMediaText": "",
+        "mediaIntervalMs": 9000,
+        "response": "Saluda con calidez y presenta el beneficio de los Apuntes de Inglés del Profesor Capi ofreciendo ver páginas de muestra. NUNCA menciones monto ni envíes QR en el saludo o consulta general.",
         "menuOptions": [],
         "enabled": true
       }
@@ -447,6 +569,7 @@
       }
     ],
     "outreach": {
+      "followUpVideoEnabled": false,
       "groupEnabled": false,
       "prospectMapsEnabled": false
     },
@@ -457,5 +580,8 @@
       "samplesMessage": "¡Hola! 😊 ¿Qué te parecieron las páginas que te pasé? Si tienes alguna duda sobre el contenido o cómo se abre en el celular, dime con confianza.\n\nSi ya te animaste, el libro de 460 páginas y las *200 tarjetas de regalo* cuestan *S/10 en total* y te puedo pasar el QR de Yape. 📘",
       "samplesMediaFile": "Aula_Prime_QR_Yape.png"
     }
-  }
+  },
+  "trainingRevision": 1,
+  "trainingPrevious": null,
+  "revision": 30
 }

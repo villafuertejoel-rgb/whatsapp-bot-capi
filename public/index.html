@@ -421,6 +421,25 @@
                   <div class="intent-sub" id="crmNextActionText">Ejecuta el análisis para detectar interés y próximo paso.</div>
                 </div>
 
+                <div class="intent-card" id="crmRouteContextCard" style="margin-top:10px;">
+                  <div class="intent-row">
+                    <span>Origen</span>
+                    <strong id="crmOriginText">WhatsApp directo</strong>
+                  </div>
+                  <div class="intent-row" style="margin-top:6px;">
+                    <span>Motivo</span>
+                    <strong id="crmReasonText">Consulta general</strong>
+                  </div>
+                  <div class="intent-row" style="margin-top:6px;">
+                    <span>Modo efectivo</span>
+                    <strong id="crmEffectiveModeText">Ventas directas por WhatsApp</strong>
+                  </div>
+                  <div class="intent-row hidden" id="crmWebRefRow" style="margin-top:6px;">
+                    <span>Pedido web</span>
+                    <strong id="crmWebRefText">—</strong>
+                  </div>
+                </div>
+
                 <div class="prop-group">
                   <div class="prop-field">
                     <label for="crmStageSelect">Etapa</label>
@@ -912,25 +931,57 @@
           <div class="page-body">
             <div class="page-toolbar">
               <div class="subtabs" id="agentSubtabs">
-                <button class="subtab active" data-subtab="agent-schedule">Horario y Guardia</button>
+                <button class="subtab active" data-subtab="agent-schedule">Configuración</button>
                 <button class="subtab" data-subtab="agent-training">Entrenamiento IA</button>
                 <button class="subtab" data-subtab="agent-keywords">Palabras Clave y Flujos</button>
                 <button class="subtab" data-subtab="agent-simulator">Simulador y Estrategia</button>
               </div>
               <div class="toolbar-actions">
-                <button class="btn btn-primary" id="saveScheduleBtn">Guardar horario</button>
+                <button class="btn btn-primary" id="saveScheduleBtn">Guardar configuración</button>
                 <button class="btn btn-primary hidden" id="btnNewKeywordRule">Nueva regla</button>
               </div>
             </div>
 
-            <!-- Subtab 5.1: Sleep Schedule & Overnight Guard -->
+            <!-- Subtab 5.1: Bot Mode, Configuration & Overnight Guard -->
             <div class="subtab-panel active" id="subtab-agent-schedule">
               <dl class="agent-status-strip">
+                <div><dt>Modo del bot</dt><dd id="guardBotMode">Ventas directas por WhatsApp</dd></div>
                 <div><dt>Modo de atención</dt><dd id="guardAgentMode">—</dd></div>
                 <div><dt>Conexión de WhatsApp</dt><dd id="guardWaStatus">—</dd></div>
                 <div><dt>Agente asignado al canal</dt><dd id="guardChannelAgent">Aula Prime</dd></div>
                 <div><dt>Control del chat</dt><dd id="guardChatControl">Abre una conversación para revisar su control.</dd></div>
               </dl>
+
+              <div class="panel-card" id="botModeCard" style="margin-bottom:16px;">
+                <div class="panel-head compact">
+                  <div>
+                    <h3>Modo del bot</h3>
+                    <p class="panel-sub">Aplica a consultas nuevas sin origen identificado. Los enlaces de la web entran en <strong>Atención desde la web</strong> incluso con modo predeterminado de ventas directas, y cambiarlo conserva la pausa del asesor y los pedidos iniciados.</p>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;">
+                    <span class="tag-pill accent" id="botModeActivePill">Ventas directas</span>
+                    <button type="button" class="btn btn-primary btn-sm" id="saveBotModeBtn">Guardar modo</button>
+                  </div>
+                </div>
+                <div class="mode-cards-grid" id="botModeGrid" style="margin-top:12px;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));">
+                  <button type="button" class="mode-card active" data-bot-mode="direct_sales" aria-pressed="true">
+                    <div class="mode-card-top">
+                      <strong>Ventas directas por WhatsApp</strong>
+                      <span class="tag-pill accent">Predeterminado</span>
+                    </div>
+                    <span>Anuncio que abre WhatsApp o consulta al número sin referencia web. Explica el beneficio, ofrece muestras y responde el precio al pedirlo o al comprar.</span>
+                  </button>
+                  <button type="button" class="mode-card" data-bot-mode="web_support" aria-pressed="false">
+                    <div class="mode-card-top">
+                      <strong>Atención desde la web</strong>
+                      <span class="tag-pill">Pack web · S/50</span>
+                    </div>
+                    <span>Anuncio que lleva a la landing y luego a WhatsApp por «Tengo una duda» o «Pagar con Yape». Atiende el pack de 4 PDF y verifica la referencia del pedido.</span>
+                  </button>
+                </div>
+                <input type="hidden" id="cfgBotModeInput" value="direct_sales" />
+              </div>
+
               <button type="button" class="btn btn-secondary btn-sm agent-manual-link" id="tryManualReplyBtn">Probar una respuesta manual en Conversaciones</button>
               <div class="mode-cards-grid" id="scheduleModeGrid">
                 <button type="button" class="mode-card active" data-sch-mode="sleep">
