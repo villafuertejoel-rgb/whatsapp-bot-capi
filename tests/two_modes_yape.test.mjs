@@ -362,6 +362,50 @@ test('8. Comprobante en revisión, confirmación duplicada (entrega única de 4 
   assert.equal(getOrdersByJid(flowSim.jid).filter((o) => o.paymentStatus === 'CONFIRMADO').length, 1);
 });
 
+test('9. Nuevos mensajes web: Yape checkout S/50, fallback estático sin ref y «Ya pagué con Mercado Pago» sin doble cobro', async () => {
+  const fakeWebOrders = new Map([
+    ['AP-MP5001AA', { found: true, reference: 'AP-MP5001AA', sku: 'PACK_WEB', amountCents: 5000, currency: 'PEN', status: 'pending' }],
+    ['AP-MP5002BB', { found: true, reference: 'AP-MP5002BB', sku: 'PACK_WEB', amountCents: 5000, currency: 'PEN', status: 'pending' }]
+  ]);
+
+  // A) Nuevo mensaje checkout Yape con referencia real
+  const yapeRefSim = makeSimulation({
+    botMode: 'direct_sales',
+    webOrderLookup: (ref) => fakeWebOrders.get(ref) || { found: false, reference: ref }
+  });
+  const yRefOuts = await yapeRefSim.turn('Hola, vengo del checkout de Aula Prime. Quiero pagar S/50 por el pack del Profesor Capi con Yape. Mi pedido es AP-MP5001AA.');
+  assert.equal(yRefOuts.length, 2);
+  assert.match(yRefOuts[0].text, /S\/50/u);
+  assert.match(yRefOuts[0].text, /934 468 688/u);
+  assert.equal(yapeRefSim.chat().crm.effectiveMode, 'web_support');
+  assert.equal(yapeRefSim.chat().crm.webOrderRef, 'AP-MP5001AA');
+
+  // B) Enlace fijo estático de Yape sin servidor -> entrega QR + número Yape en el mismo turno
+  const staticYapeSim = makeSimulation({ botMode: 'direct_sales' });
+  const stOuts = await staticYapeSim.turn('Hola, vengo de la web de Aula Prime. Quiero pagar S/50 por el pack del Profesor Capi con Yape.');
+  assert.equal(stOuts.length, 2);
+  assert.match(stOuts[0].text, /S\/50/u);
+  assert.match(stOuts[0].text, /934 468 688/u);
+  assert.equal(stOuts[1].type, 'image');
+  assert.equal(findOpenOrdersByJid(staticYapeSim.jid)[0].sku, 'PACK_WEB');
+  assert.equal(findOpenOrdersByJid(staticYapeSim.jid)[0].amountCents, 5000);
+
+  // C) «Ya pagué con Mercado Pago» -> marca EN_REVISION, pide número de operación y NO manda QR ni cobra de nuevo
+  const mpPaidSim = makeSimulation({
+    botMode: 'direct_sales',
+    webOrderLookup: (ref) => fakeWebOrders.get(ref) || { found: false, reference: ref }
+  });
+  const mpOuts = await mpPaidSim.turn('Hola, ya pagué el pack por Mercado Pago. Mi pedido es AP-MP5002BB. ¿Me ayudan a confirmar el acceso?');
+  assert.equal(mpOuts.length, 1);
+  assert.equal(mpOuts[0].type, 'text');
+  assert.match(mpOuts[0].text, /AP-MP5002BB/u);
+  assert.match(mpOuts[0].text, /n[uú]mero de operaci[oó]n/iu);
+  assert.doesNotMatch(mpOuts[0].text, /934 468 688/u);
+  assert.equal(mpPaidSim.chat().crm.needsHuman, true);
+  assert.equal(mpPaidSim.chat().crm.conversationReason, 'web_mp_en_revision');
+  assert.equal(getOrdersByJid(mpPaidSim.jid)[0].paymentStatus, 'EN_REVISION');
+});
+
 test.after(() => {
   for (const wa of managers) {
     clearInterval(wa.followUpTimer);

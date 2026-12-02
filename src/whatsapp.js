@@ -3064,7 +3064,50 @@ export class WhatsAppManager extends EventEmitter {
       });
       this.emit('chats-updated');
 
+      const isMercadoPagoClaim = Boolean(webIngress?.channel === 'mercadopago' && claimsAlreadyPaid);
+
       if (!refCandidate) {
+        if (isMercadoPagoClaim) {
+          const created = createOrReuseOpenOrder({
+            jid: chat.jid,
+            chatName: chat.name,
+            phone: chat.phone,
+            sku: 'PACK_WEB',
+            config,
+            customAmountCents: 5000,
+            sourceChannel: 'web'
+          });
+          if (created.ok && created.order) {
+            markOrderPaymentInReview(created.order.id, 'Cliente indicó que pagó el pack por Mercado Pago sin código de pedido');
+            this.emit('orders-updated');
+          }
+          updateChatCrm(chat.jid, {
+            conversationReason: 'web_mp_en_revision',
+            needsHuman: true,
+            addTag: 'Mercado Pago · En revisión',
+            salesQuestion: null
+          });
+          this.emit('chats-updated');
+          return answer(
+            'payment_review',
+            '¡Gracias por avisarme! 😊 Dejé tu pedido del Pack Completo (S/50) en revisión sin volver a cobrarte. Compárteme por aquí el *número de operación de Mercado Pago* (o la captura) para verificar tu pago y entregarte los cuatro archivos PDF.'
+          );
+        }
+
+        if (webIngress?.isStaticWebYape && !claimsAlreadyPaid) {
+          updateChatCrm(chat.jid, {
+            conversationReason: 'web_yape_estatico',
+            addTag: 'Web · Yape'
+          });
+          this.emit('chats-updated');
+          this.sendSalesPayment(chat, remoteJid, incomingId, config, schedule, {
+            sku: 'PACK_WEB',
+            customAmountCents: 5000,
+            webPromptStyle: true
+          });
+          return true;
+        }
+
         updateChatCrm(chat.jid, { conversationReason: 'web_yape_sin_ref' });
         return send(
           'web_yape',
@@ -3135,20 +3178,27 @@ export class WhatsAppManager extends EventEmitter {
           sourceChannel: 'web'
         });
         if (created.ok && created.order) {
-          markOrderPaymentInReview(created.order.id, 'Cliente indicó al llegar del checkout que ya realizó el abono');
+          markOrderPaymentInReview(
+            created.order.id,
+            isMercadoPagoClaim
+              ? 'Cliente indicó al llegar del checkout que ya pagó por Mercado Pago'
+              : 'Cliente indicó al llegar del checkout que ya realizó el abono'
+          );
           this.emit('orders-updated');
         }
         updateChatCrm(chat.jid, {
           webOrderRef: lookup.reference,
-          conversationReason: 'web_yape_en_revision',
+          conversationReason: isMercadoPagoClaim ? 'web_mp_en_revision' : 'web_yape_en_revision',
           needsHuman: true,
-          addTag: 'Comprobante en revisión',
+          addTag: isMercadoPagoClaim ? 'Mercado Pago · En revisión' : 'Comprobante en revisión',
           salesQuestion: null
         });
         this.emit('chats-updated');
         return answer(
           'payment_review',
-          `¡Gracias por avisarme! 😊 Dejé tu pedido *${lookup.reference}* (${soles(lookup.amountCents)}) en revisión del abono sin volver a cobrarte. Envíame por aquí la captura de tu comprobante de Yape para validarlo y enviarte tus cuatro archivos.`
+          isMercadoPagoClaim
+            ? `¡Gracias por avisarme! 😊 Dejé tu pedido *${lookup.reference}* (${soles(lookup.amountCents)}) en revisión del pago de Mercado Pago sin volver a cobrarte. Compárteme por aquí el *número de operación* de Mercado Pago (o la captura) para verificar tu abono y enviarte tus cuatro archivos PDF.`
+            : `¡Gracias por avisarme! 😊 Dejé tu pedido *${lookup.reference}* (${soles(lookup.amountCents)}) en revisión del abono sin volver a cobrarte. Envíame por aquí la captura de tu comprobante de Yape para validarlo y enviarte tus cuatro archivos.`
         );
       }
 

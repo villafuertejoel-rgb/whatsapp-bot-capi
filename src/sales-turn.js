@@ -92,21 +92,30 @@ export function detectWebIngress(combinedText = '', norm = '') {
   const explicitRefTokenMatch = raw.match(/\b(?:mi\s+pedido\s+es|pedido|referencia|c[oó]digo(?:\s+de\s+pedido)?)\s*(?:es|:|#)?\s*([\[A-Za-z0-9_\]-]{2,40})/i);
   const rawRefToken = reference || (explicitRefTokenMatch ? explicitRefTokenMatch[1].replace(/[.,;!?]+$/, '') : '');
   const claimsAlreadyPaid = PAYMENT_CLAIM_REGEX.test(n);
+  const mentionsMercadoPago = /\b(mercado pago|mercadopago|mpago)\b/.test(n);
+  const isStaticWebYape =
+    /\b(vengo de la web|web de aula prime)\b/.test(n) &&
+    /\b(pagar|yape)\b/.test(n) &&
+    !reference &&
+    !/\bmi pedido es\b/.test(n);
 
   const mentionsCheckout =
-    /\b(vengo del checkout|checkout de aula prime|pagar el pack con yape|pagar s ?50 con yape)\b/.test(n) ||
+    /\b(vengo del checkout|checkout de aula prime|pagar el pack con yape|pagar s ?50 (?:por el pack|con yape))\b/.test(n) ||
     Boolean(reference) ||
-    (/\bmi pedido es\b/.test(n) && /\b(yape|pack|checkout|aula prime|web|pagar)\b/.test(n)) ||
+    (mentionsMercadoPago && claimsAlreadyPaid) ||
+    (/\bmi pedido es\b/.test(n) && /\b(yape|pack|checkout|aula prime|web|pagar|mercado pago)\b/.test(n)) ||
     (/\b(vengo de la web|web de aula prime)\b/.test(n) && /\b(pagar|yape|checkout|mi pedido|referencia)\b/.test(n));
 
   if (mentionsCheckout) {
     const strippedCheckout = n
-      .replace(/\b(hola|buenas|buenos dias|buenas tardes|buenas noches|vengo del checkout de aula prime|vengo del checkout|quiero pagar el pack con yape|quiero pagar con yape|mi pedido es|pedido|referencia|por favor|gracias)\b/g, ' ')
+      .replace(/\b(hola|buenas|buenos dias|buenas tardes|buenas noches|vengo del checkout de aula prime|vengo del checkout|vengo de la web de aula prime|vengo de la web|quiero pagar s ?50 por el pack del profesor capi con yape|quiero pagar el pack con yape|quiero pagar con yape|ya pague el pack por mercado pago|me ayudan a confirmar el acceso|mi pedido es|pedido|referencia|por favor|gracias)\b/g, ' ')
       .replace(/\bap [a-z0-9 ]{3,30}\b/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     return {
       kind: 'web_yape',
+      channel: mentionsMercadoPago ? 'mercadopago' : 'yape',
+      isStaticWebYape,
       reference,
       rawRefToken,
       claimsAlreadyPaid,
