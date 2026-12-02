@@ -73,7 +73,8 @@ export function resolvePrivateLinks(config = {}) {
     pd.libroLink || pd.deliveryLink || process.env.ACCESO_LIBRO_Y_TARJETAS || process.env.ACCESO_LIBRO || ''
   ).trim();
   const mapasLink = String(pd.mapasLink || process.env.ACCESO_MAPAS || '').trim();
-  return { libroLink, mapasLink };
+  const packWebLink = String(pd.packWebLink || process.env.ACCESO_PACK_WEB || libroLink || '').trim();
+  return { libroLink, mapasLink, packWebLink };
 }
 
 export function resolveAuthorizedPaymentDetails(config = {}) {
@@ -199,7 +200,12 @@ export const DEFAULT_CRM = {
   pauseReason: '',
   manualTakeoverAt: 0,
   manualExclusion: false,
-  origin: 'directo', // anuncio_capi | mismo_video_capi | directo | importado
+  origin: 'directo', // anuncio_capi | mismo_video_capi | directo | importado | web_duda | web_checkout | web_predeterminado
+  effectiveMode: '', // '' | 'direct_sales' | 'web_support'
+  conversationReason: '', // consulta_directa | web_duda | web_yape | llamada_solicitada | aclarar_motivo_web
+  webOrderRef: '',
+  webDisambiguationAskedAt: 0,
+  callbackRequest: null,
   abVariant: '',
   lastModelUsed: '',
   lastProviderUsed: '',
@@ -399,8 +405,11 @@ export const DEFAULT_KEYWORD_RULES = [
   }
 ];
 
+export const BOT_MODES = ['direct_sales', 'web_support'];
+
 export const DEFAULT_CONFIG = {
   botEnabled: true,
+  botMode: 'direct_sales', // 'direct_sales' | 'web_support'
   aiProvider: 'gemini',
   openaiApiKey: '',
   geminiApiKey: '',
@@ -473,7 +482,8 @@ export const DEFAULT_CONFIG = {
     messageTemplate: '✅ *Pago confirmado. ¡Gracias por comprar en Aula Prime!*',
     deliveryLink: '',
     libroLink: '',
-    mapasLink: ''
+    mapasLink: '',
+    packWebLink: ''
   },
   salesPlaybook: {
     salesStyle: 'consultivo',
@@ -735,6 +745,7 @@ function mergeConfigWithDefaults(parsed = {}) {
   return {
     ...DEFAULT_CONFIG,
     ...parsed,
+    botMode: BOT_MODES.includes(parsed.botMode) ? parsed.botMode : 'direct_sales',
     replyDelayMinMs: antiBan.replyDelayMinMs,
     replyDelayMaxMs: antiBan.replyDelayMaxMs,
     mediaSequenceIntervalMs: clampInt(parsed.mediaSequenceIntervalMs ?? antiBan.mediaIntervalMinMs, 3000, 30000, 9000),
@@ -833,12 +844,17 @@ export function saveConfig(partial = {}, meta = {}) {
   );
 
   const nextBotEnabled = partial.botEnabled !== undefined ? Boolean(partial.botEnabled) : Boolean(current.botEnabled);
+  const nextBotMode =
+    partial.botMode !== undefined && BOT_MODES.includes(partial.botMode)
+      ? partial.botMode
+      : (BOT_MODES.includes(current.botMode) ? current.botMode : 'direct_sales');
   const nextPauseOnHuman = partial.pauseOnHumanReply !== undefined ? Boolean(partial.pauseOnHumanReply) : Boolean(current.pauseOnHumanReply);
   const nextReplyInGroups = partial.replyInGroups !== undefined ? Boolean(partial.replyInGroups) : Boolean(current.replyInGroups);
 
   const updated = {
     ...current,
     ...partial,
+    botMode: nextBotMode,
     revision: (Number(current.revision) || 1) + 1,
     antiBan: nextAntiBan,
     replyDelayMinMs: nextAntiBan.replyDelayMinMs,
@@ -873,6 +889,7 @@ export function saveConfig(partial = {}, meta = {}) {
   // Audit every change to global control state (Section 7.1 & 7.2)
   if (
     Boolean(current.botEnabled) !== nextBotEnabled ||
+    (current.botMode || 'direct_sales') !== nextBotMode ||
     current.schedule?.mode !== nextSchedule.mode ||
     Boolean(current.pauseOnHumanReply) !== nextPauseOnHuman
   ) {
@@ -881,11 +898,13 @@ export function saveConfig(partial = {}, meta = {}) {
       actorRef: meta.actor || 'config_api',
       previousState: {
         botEnabled: Boolean(current.botEnabled),
+        botMode: current.botMode || 'direct_sales',
         scheduleMode: current.schedule?.mode || 'always',
         pauseOnHumanReply: Boolean(current.pauseOnHumanReply)
       },
       newState: {
         botEnabled: nextBotEnabled,
+        botMode: nextBotMode,
         scheduleMode: nextSchedule.mode,
         pauseOnHumanReply: nextPauseOnHuman
       },
@@ -1643,6 +1662,26 @@ export function updateChatCrm(jid, patch = {}) {
   if (typeof patch.origin === 'string' && patch.origin.trim()) {
     chat.crm.origin = patch.origin.trim().slice(0, 50);
   }
+  if (typeof patch.effectiveMode === 'string' && (!patch.effectiveMode || BOT_MODES.includes(patch.effectiveMode))) {
+    chat.crm.effectiveMode = patch.effectiveMode;
+  }
+  if (typeof patch.conversationReason === 'string') {
+    chat.crm.conversationReason = patch.conversationReason.trim().slice(0, 80);
+  }
+  if (typeof patch.webOrderRef === 'string') {
+    chat.crm.webOrderRef = patch.webOrderRef.trim().toUpperCase().slice(0, 48);
+  }
+  if (patch.webDisambiguationAskedAt !== undefined) {
+    chat.crm.webDisambiguationAskedAt = Number(patch.webDisambiguationAskedAt) || 0;
+  }
+  if (patch.callbackRequest === null || (patch.callbackRequest && typeof patch.callbackRequest === 'object')) {
+    chat.crm.callbackRequest = patch.callbackRequest
+      ? {
+          ...(chat.crm.callbackRequest || {}),
+          ...patch.callbackRequest
+        }
+      : null;
+  }
   if (typeof patch.abVariant === 'string') {
     chat.crm.abVariant = patch.abVariant.trim().slice(0, 10);
   }
@@ -1670,7 +1709,13 @@ export function updateChatCrm(jid, patch = {}) {
   if (typeof patch.lastIncomingMessageId === 'string') {
     chat.crm.lastIncomingMessageId = patch.lastIncomingMessageId;
   }
-  if (patch.salesQuestion === null || (patch.salesQuestion && ['intro', 'samples', 'payment'].includes(patch.salesQuestion.kind))) {
+  if (
+    patch.salesQuestion === null ||
+    (patch.salesQuestion &&
+      ['intro', 'samples', 'payment', 'callback_schedule', 'web_doubt_topic', 'web_pay_confirm', 'web_ref_clarify', 'web_disambiguate'].includes(
+        patch.salesQuestion.kind
+      ))
+  ) {
     chat.crm.salesQuestion = patch.salesQuestion;
   }
   if (patch.salesOperation === null || patch.salesOperation?.incomingId) {

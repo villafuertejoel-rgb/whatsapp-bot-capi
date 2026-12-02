@@ -106,13 +106,16 @@ function makeSimulation({ reject, generateReply, testPhone } = {}) {
   return { wa, jid: destination, sent, attempts, receive, settle, turn, chat: () => getChatByJid(destination) };
 }
 
-test('agrupa saludo e información y una repetición del mismo ID solo produce una respuesta', async () => {
+test('agrupa saludo e información sin precio ni QR y una repetición del mismo ID solo produce una respuesta', async () => {
   const sim = makeSimulation();
   await sim.receive('Hola', 'saludo');
   await sim.receive('quiero info', 'entrada');
   await sim.settle();
   assert.equal(sim.sent.filter((message) => message.type === 'text').length, 1);
-  assert.match(sim.sent[0].text, /Profesor Capi.*S\/10/u);
+  assert.match(sim.sent[0].text, /Profesor Capi.*desde cero.*p[aá]ginas/u);
+  for (const out of sim.sent) {
+    assert.doesNotMatch(out.text || '', /S\/\s*(?:10|50)|\bQR\b|934\s*468\s*688/i);
+  }
   assert.equal(sim.chat().crm.salesQuestion.kind, 'samples');
   await sim.turn('quiero info', 'entrada');
   assert.equal(sim.sent.filter((message) => message.type === 'text').length, 1);

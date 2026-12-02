@@ -34,8 +34,10 @@ test('el flujo del panel usa el motor real con almacenamiento y transporte aisla
     return response;
   }
 
-  const price = await turn('message', 'Info');
-  assert.match(price.messages.at(-1).text, /S\/10 en total.*muestra/s);
+  const intro = await turn('message', 'Info');
+  const introText = intro.messages.map((m) => m.text).filter(Boolean).join('\n');
+  assert.match(introText, /Profesor Capi.*desde cero.*p[aá]ginas/s);
+  assert.doesNotMatch(introText, /S\/\s*(?:10|50)|\bQR\b|934\s*468\s*688/i);
   const samples = await turn('message', 'Sí');
   assert.deepEqual(samples.messages.filter(({ mediaId }) => mediaId).map(({ block }) => block), [
     'libro', 'libro', 'libro', 'libro', 'libro', 'tarjetas', 'tarjetas', 'tarjetas'

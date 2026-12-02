@@ -9,6 +9,34 @@ const STAGE_LABELS = {
   lost: 'No comercial'
 };
 
+const BOT_MODE_LABELS = {
+  direct_sales: 'Ventas directas por WhatsApp',
+  web_support: 'Atención desde la web'
+};
+
+const ORIGIN_LABELS = {
+  directo: 'WhatsApp directo',
+  anuncio_capi: 'Anuncio WhatsApp',
+  mismo_video_capi: 'Anuncio video Capi',
+  web_duda: 'Web · Tengo una duda',
+  web_checkout: 'Web · Checkout Yape',
+  web_predeterminado: 'Web (modo predeterminado)',
+  importado: 'Importado'
+};
+
+const REASON_LABELS = {
+  consulta_directa: 'Consulta directa',
+  web_duda: 'Duda sobre el pack web',
+  web_yape: 'Pago con Yape desde checkout',
+  web_yape_sin_ref: 'Pago web sin referencia',
+  web_yape_ref_invalida: 'Referencia web por aclarar',
+  web_yape_en_revision: 'Comprobante web en revisión',
+  web_yape_verificar_titular: 'Verificar titularidad de pedido',
+  web_pedido_pagado: 'Pedido web pagado / soporte',
+  aclarar_motivo_web: 'Aclarando duda o pago web',
+  llamada_solicitada: 'Llamada solicitada'
+};
+
 const TRIGGER_LABELS = {
   objection_price: 'Ante objeción de precio',
   hesitant: 'Si el cliente duda o lo piensa',
@@ -601,6 +629,10 @@ function renderTopIndicators(summary) {
   }
   if (summary.schedule) {
     state.schedule = summary.schedule;
+  }
+  if (summary.botMode) {
+    if (state.config) state.config.botMode = summary.botMode;
+    renderBotModeSelector(summary.botMode);
   }
   renderSetupStrip();
   renderScheduleIndicators(summary.scheduleStatus || null);
@@ -1408,8 +1440,63 @@ function renderScheduleTimeline() {
   track.innerHTML = `${segmentsHtml}<div class="timeline-now-marker" style="left:${nowPct}%" title="Hora actual"></div>`;
 }
 
+function renderBotModeSelector(explicitMode = '') {
+  const mode = explicitMode || state.config?.botMode || 'direct_sales';
+  const normalized = mode === 'web_support' ? 'web_support' : 'direct_sales';
+  const input = $('cfgBotModeInput');
+  if (input) input.value = normalized;
+  document.querySelectorAll('#botModeGrid .mode-card').forEach((card) => {
+    const isActive = card.dataset.botMode === normalized;
+    card.classList.toggle('active', isActive);
+    card.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+  });
+  const pill = $('botModeActivePill');
+  if (pill) {
+    pill.textContent = normalized === 'web_support' ? 'Atención desde la web' : 'Ventas directas';
+  }
+  const guardEl = $('guardBotMode');
+  if (guardEl) {
+    guardEl.textContent = BOT_MODE_LABELS[normalized] || BOT_MODE_LABELS.direct_sales;
+  }
+}
+
+document.querySelectorAll('#botModeGrid .mode-card').forEach((card) => {
+  card.addEventListener('click', () => {
+    const mode = card.dataset.botMode === 'web_support' ? 'web_support' : 'direct_sales';
+    renderBotModeSelector(mode);
+  });
+});
+
+if ($('saveBotModeBtn')) {
+  $('saveBotModeBtn').addEventListener('click', async () => {
+    const botMode = $('cfgBotModeInput')?.value === 'web_support' ? 'web_support' : 'direct_sales';
+    const btn = $('saveBotModeBtn');
+    btn.disabled = true;
+    try {
+      const res = await fetch('/api/config', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          botMode,
+          _auditReason: `Cambio de Modo del bot a ${BOT_MODE_LABELS[botMode]}`
+        })
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || 'No se pudo guardar el modo del bot');
+      state.config = data.config;
+      renderBotModeSelector(data.config.botMode);
+      showToast(`Modo del bot guardado: ${BOT_MODE_LABELS[data.config.botMode] || data.config.botMode}.`);
+    } catch (err) {
+      showToast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
 function renderSchedulePanel() {
   renderGuardStates();
+  renderBotModeSelector(state.config?.botMode || 'direct_sales');
   const sch = state.schedule || state.config?.schedule || {
     mode: 'sleep',
     startTime: '22:00',
@@ -1573,12 +1660,18 @@ function readScheduleFromDom() {
 $('saveScheduleBtn').addEventListener('click', async () => {
   const schedule = readScheduleFromDom();
   const botEnabled = schedule.mode !== 'off';
+  const botMode = $('cfgBotModeInput')?.value === 'web_support' ? 'web_support' : 'direct_sales';
   $('cfgBotEnabled').checked = botEnabled;
   try {
     const res = await fetch('/api/config', {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ botEnabled, schedule })
+      body: JSON.stringify({
+        botEnabled,
+        botMode,
+        schedule,
+        _auditReason: `Guardado desde Agente Comercial → Configuración (${BOT_MODE_LABELS[botMode]})`
+      })
     });
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'No se pudo guardar');
@@ -1586,7 +1679,7 @@ $('saveScheduleBtn').addEventListener('click', async () => {
     state.schedule = data.config.schedule;
     renderScheduleIndicators(data.scheduleStatus);
     renderSchedulePanel();
-    showToast('Horario y guardia guardados.');
+    showToast(`Configuración guardada (${BOT_MODE_LABELS[data.config.botMode] || 'Ventas directas'}).`);
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -2529,6 +2622,7 @@ function populateAllSettings(cfg) {
 
   renderTopIndicators({
     botEnabled: cfg.botEnabled,
+    botMode: cfg.botMode || 'direct_sales',
     revision: cfg.revision,
     aiProvider: provider,
     hasApiKey: Boolean(key || envHasAny),
@@ -2586,6 +2680,7 @@ function collectFullConfigPayload() {
       maxNewContactsPerDay: Number($('cfgMaxNewPerDay')?.value || 40)
     },
     botEnabled: $('cfgBotEnabled').checked,
+    botMode: $('cfgBotModeInput')?.value === 'web_support' ? 'web_support' : (prevCfg.botMode || 'direct_sales'),
     pauseOnHumanReply: $('cfgPauseOnHuman').checked,
     replyInGroups: $('cfgReplyGroups').checked,
     businessName: $('cfgBusinessName').value.trim() || 'Aula Prime',
@@ -3077,8 +3172,18 @@ function renderActiveChat() {
     : { sin_respuesta: 'Sin respuesta', rechazada: 'No interesado', intencion_pago: 'Quiere pagar' }[crm.intentStatus];
   const operationalState = currentOrder?.paymentStatus === 'EN_REVISION' ? 'Comprobante pendiente'
     : currentOrder?.deliveryStatus === 'ENTREGADO' ? 'Entregado' : clientIntent || STAGE_LABELS[stage];
+  const effectiveModeKey = crm.effectiveMode || state.config?.botMode || 'direct_sales';
+  const originLabel = ORIGIN_LABELS[crm.origin] || crm.origin || 'WhatsApp directo';
+  const reasonLabel = REASON_LABELS[crm.conversationReason] || crm.conversationReason || (crm.callbackRequest ? 'Llamada solicitada' : '');
+  const modeLabel = BOT_MODE_LABELS[effectiveModeKey] || BOT_MODE_LABELS.direct_sales;
+  const routeBits = [
+    `Origen: ${originLabel}`,
+    reasonLabel ? `Motivo: ${reasonLabel}` : '',
+    `Modo: ${modeLabel}`,
+    crm.webOrderRef ? `Pedido: ${crm.webOrderRef}` : ''
+  ].filter(Boolean);
   saleContext.classList.toggle('hidden', chat.isGroup);
-  saleContext.textContent = [currentOrder?.productName, operationalState, crm.intentEvidence, nextStep].filter(Boolean).join(' · ');
+  saleContext.textContent = [...routeBits, currentOrder?.productName, operationalState, crm.intentEvidence, nextStep].filter(Boolean).join(' · ');
 
   // Insight bar at top of thread
   const insightBar = $('threadInsightBar');
@@ -3122,6 +3227,23 @@ function populateCrmPanel(chat) {
     score >= 70 ? 'var(--accent)' : score >= 40 ? '#d97706' : '#9ca3af';
   $('crmNextActionText').textContent = crm.intentEvidence || crm.nextAction || 'Pulsa "Analizar chat" para evaluar con evidencia.';
 
+  const effModeKey = crm.effectiveMode || state.config?.botMode || 'direct_sales';
+  if ($('crmOriginText')) $('crmOriginText').textContent = ORIGIN_LABELS[crm.origin] || crm.origin || 'WhatsApp directo';
+  if ($('crmReasonText')) {
+    $('crmReasonText').textContent =
+      REASON_LABELS[crm.conversationReason] ||
+      crm.conversationReason ||
+      (crm.callbackRequest ? 'Llamada solicitada' : 'Consulta general');
+  }
+  if ($('crmEffectiveModeText')) {
+    $('crmEffectiveModeText').textContent = BOT_MODE_LABELS[effModeKey] || BOT_MODE_LABELS.direct_sales;
+  }
+  if ($('crmWebRefRow') && $('crmWebRefText')) {
+    const hasRef = Boolean(crm.webOrderRef);
+    $('crmWebRefRow').classList.toggle('hidden', !hasRef);
+    $('crmWebRefText').textContent = crm.webOrderRef || '—';
+  }
+
   const ordersBox = $('crmOrdersBox');
   const ordersList = $('crmOrdersList');
   if (ordersBox && ordersList) {
@@ -3132,8 +3254,9 @@ function populateCrmPanel(chat) {
         .map((o) => {
           const isSuccess = o.paymentStatus === 'CONFIRMADO' && (o.deliveryStatus === 'ENVIADO' || o.deliveryStatus === 'ENTREGADO');
           const statusTxt = isSuccess ? 'Venta exitosa' : `${o.paymentStatus} · ${o.deliveryStatus}`;
+          const skuLabel = o.sku === 'MAPAS_CAPI' ? 'Mapas' : o.sku === 'PACK_WEB' ? 'Pack Web (4 PDF)' : 'Libro + Tarj.';
           return `<div class="tag-pill ${isSuccess ? 'accent' : ''}" style="justify-content:space-between;width:100%;">
-            <span>${escapeHtml(o.sku === 'MAPAS_CAPI' ? 'Mapas' : 'Libro + Tarj.')} · ${formatSolesFromCents(o.amountCents)}</span>
+            <span>${escapeHtml(skuLabel)} · ${formatSolesFromCents(o.amountCents)}</span>
             <strong>${escapeHtml(statusTxt)}</strong>
           </div>`;
         })

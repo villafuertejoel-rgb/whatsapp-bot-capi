@@ -82,11 +82,15 @@ export const BLOCKED_INTERNAL_MEDIA_IDS = new Set([
 export function normalizeSkuCode(raw = 'LIBRO_CAPI') {
   const up = String(raw || '').trim().toUpperCase();
   if (up === 'CAPI_MAPAS' || up === 'MAPAS_CAPI') return 'MAPAS_CAPI';
+  if (up === 'PACK_WEB' || up === 'AP-CAPI-PACK' || up === 'PACK_COMPLETO_WEB' || up === 'WEB_PACK') return 'PACK_WEB';
   return 'LIBRO_CAPI';
 }
 
 export function toCatalogSku(raw = 'LIBRO_CAPI') {
-  return normalizeSkuCode(raw) === 'MAPAS_CAPI' ? 'CAPI_MAPAS' : 'CAPI_LIBRO';
+  const norm = normalizeSkuCode(raw);
+  if (norm === 'MAPAS_CAPI') return 'CAPI_MAPAS';
+  if (norm === 'PACK_WEB') return 'PACK_WEB';
+  return 'CAPI_LIBRO';
 }
 
 export function randomBetweenMs(minMs, maxMs) {
@@ -223,6 +227,18 @@ export const SKUS = {
     currency: 'PEN',
     deliveryKey: 'mapasLink',
     requiresVerifiedBook: true
+  },
+  PACK_WEB: {
+    sku: 'PACK_WEB',
+    catalogSku: 'PACK_WEB',
+    edition: 'pack-web-4pdf',
+    catalogVersion: catalog.version,
+    name: 'Pack Completo de Inglés · Aula Prime (4 PDF: Libro 460 págs + Mapas 301 págs + Guía Express 12 págs + 200 tarjetas)',
+    shortName: 'Pack Web (4 PDF · S/50)',
+    amountCents: 5000,
+    currency: 'PEN',
+    deliveryKey: 'packWebLink',
+    requiresVerifiedBook: false
   }
 };
 
@@ -302,7 +318,8 @@ export function buildMapasOfferMessage(expiresAt = 0, referenceTs = Date.now()) 
 
 export function buildDeliveryMessage(sku, accessLink) {
   const link = String(accessLink || '').trim();
-  if (normalizeSkuCode(sku) === 'MAPAS_CAPI') {
+  const normalized = normalizeSkuCode(sku);
+  if (normalized === 'MAPAS_CAPI') {
     return [
       '✅ *Pago confirmado.* Aquí tienes tus *Mapas Mentales de Inglés Visual* (301 páginas en PDF). 🧠',
       '',
@@ -313,6 +330,23 @@ export function buildDeliveryMessage(sku, accessLink) {
     ]
       .join('\n')
       .replace('{{ACCESO_MAPAS}}', link);
+  }
+  if (normalized === 'PACK_WEB') {
+    return [
+      '✅ *Pago confirmado.* Aquí tienes el acceso a tu *Pack Completo de Inglés de Aula Prime* (4 archivos PDF):',
+      '',
+      '📘 *Libro Apuntes de Inglés con el Profesor Capi* (460 páginas)',
+      '🧠 *Inglés Visual · Mapas Mentales* (301 páginas)',
+      '⚡ *Guía Express · Inglés esencial en 7 días* (12 páginas)',
+      '🗂️ *No lo traduzcas, dilo · 200 tarjetas de frases* (102 páginas)',
+      '',
+      'Toca este enlace para abrir o descargar tus cuatro archivos:',
+      '{{ACCESO_PACK_WEB}}',
+      '',
+      'Si te pide permiso o necesitas ayuda para descargar algún archivo, escríbeme por aquí y te ayudo. 😊'
+    ]
+      .join('\n')
+      .replace('{{ACCESO_PACK_WEB}}', link);
   }
   return [
     '✅ *Pago confirmado.* Aquí tienes tus *Apuntes de Inglés del Profesor Capi* (435 páginas de contenido + 25 de solucionario y extras) y las *200 tarjetas de regalo* («No lo traduzcas, dilo»). 📘',
@@ -417,6 +451,123 @@ export function getOrderById(orderId) {
   return store.orders.find((o) => o.id === orderId || o.code === orderId) || null;
 }
 
+export function findOrderByCodeOrRef(ref = '') {
+  const clean = String(ref || '').trim().toUpperCase();
+  if (!clean) return null;
+  const store = loadOrdersStore();
+  return (
+    store.orders.find(
+      (o) =>
+        String(o.code || '').toUpperCase() === clean ||
+        String(o.externalRef || '').toUpperCase() === clean
+    ) || null
+  );
+}
+
+let cachedSqliteMod = undefined;
+function getSqliteSync() {
+  if (cachedSqliteMod !== undefined) return cachedSqliteMod;
+  cachedSqliteMod = null;
+  return null;
+}
+import('node:sqlite')
+  .then((mod) => {
+    cachedSqliteMod = mod?.DatabaseSync || null;
+  })
+  .catch(() => {
+    cachedSqliteMod = null;
+  });
+
+function normalizeExternalOrderStatus(rawStatus = '') {
+  const st = String(rawStatus || '').trim().toLowerCase();
+  if (st === 'approved' || st === 'confirmado' || st === 'paid') return 'CONFIRMADO';
+  if (st === 'en_revision' || st === 'in_review') return 'EN_REVISION';
+  if (st === 'draft' || st === 'pending' || st === 'pendiente') return 'PENDIENTE';
+  if (st === 'rejected' || st === 'expired' || st === 'revertido') return 'CERRADO';
+  return 'PENDIENTE';
+}
+
+export function lookupWebOrderReference(ref = '', { webOrderLookup = null, webDbPath = '' } = {}) {
+  const cleanRef = String(ref || '').trim().toUpperCase();
+  if (!cleanRef || !/^AP-[A-Z0-9-]{4,40}$/.test(cleanRef)) {
+    return { found: false, invalidFormat: true, reference: cleanRef };
+  }
+
+  // 1. Injected lookup (used in deterministic local tests or custom connectors)
+  if (typeof webOrderLookup === 'function') {
+    const ext = webOrderLookup(cleanRef);
+    if (ext && ext.found !== false) {
+      return {
+        found: true,
+        source: ext.source || 'web_lookup',
+        reference: String(ext.reference || cleanRef).toUpperCase(),
+        sku: normalizeSkuCode(ext.sku || 'PACK_WEB'),
+        amountCents: Number.isInteger(ext.amountCents ?? ext.totalCentimos) ? (ext.amountCents ?? ext.totalCentimos) : SKUS.PACK_WEB.amountCents,
+        currency: String(ext.currency || 'PEN').toUpperCase(),
+        paymentStatus: normalizeExternalOrderStatus(ext.paymentStatus || ext.status),
+        deliveryStatus: ext.deliveryStatus || '',
+        ownerJid: ext.ownerJid || ext.jid || ''
+      };
+    }
+    if (ext && ext.found === false) {
+      return { found: false, reference: cleanRef };
+    }
+  }
+
+  // 2. Local bot orders store (matches existing bot or mirrored web order)
+  const local = findOrderByCodeOrRef(cleanRef);
+  if (local) {
+    return {
+      found: true,
+      source: 'local_orders',
+      reference: cleanRef,
+      sku: normalizeSkuCode(local.sku),
+      amountCents: Number(local.amountCents) || SKUS.PACK_WEB.amountCents,
+      currency: local.currency || 'PEN',
+      paymentStatus: local.paymentStatus || 'PENDIENTE',
+      deliveryStatus: local.deliveryStatus || 'SIN_ENVIAR',
+      ownerJid: local.jid || '',
+      order: local
+    };
+  }
+
+  // 3. Optional local web checkout SQLite DB (read-only, zero PII fields)
+  const dbPathCandidate = String(webDbPath || process.env.AULA_WEB_DB_PATH || '').trim();
+  const DatabaseSync = getSqliteSync();
+  if (dbPathCandidate && DatabaseSync && fs.existsSync(dbPathCandidate)) {
+    let db = null;
+    try {
+      db = new DatabaseSync(dbPathCandidate, { readOnly: true });
+      const row = db
+        .prepare('SELECT reference, sku, currency, total_centimos, status FROM orders WHERE UPPER(reference) = ?')
+        .get(cleanRef);
+      if (row) {
+        return {
+          found: true,
+          source: 'web_sqlite',
+          reference: String(row.reference).toUpperCase(),
+          sku: normalizeSkuCode(row.sku || 'PACK_WEB'),
+          amountCents: Number(row.total_centimos) || SKUS.PACK_WEB.amountCents,
+          currency: String(row.currency || 'PEN').toUpperCase(),
+          paymentStatus: normalizeExternalOrderStatus(row.status),
+          deliveryStatus: row.status === 'approved' ? 'ENTREGADO' : 'SIN_ENVIAR',
+          ownerJid: ''
+        };
+      }
+    } catch {
+      // Ignore read errors gracefully; treat as unverified
+    } finally {
+      try {
+        db?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return { found: false, reference: cleanRef };
+}
+
 export function findOpenOrdersByJid(jid) {
   return getOrdersByJid(jid).filter((o) => o.paymentStatus === 'PENDIENTE' || o.paymentStatus === 'EN_REVISION');
 }
@@ -482,12 +633,16 @@ export function createOrReuseOpenOrder({
   config = {},
   now = Date.now(),
   allowAfterExpiryForReview = false,
-  allowExpiredForReceiptReview = false
+  allowExpiredForReceiptReview = false,
+  externalRef = '',
+  customAmountCents = null,
+  sourceChannel = ''
 }) {
   const allowExpiredReview = Boolean(allowAfterExpiryForReview || allowExpiredForReceiptReview);
   sku = normalizeSkuCode(sku);
   const skuMeta = SKUS[sku];
   if (!skuMeta) return { ok: false, error: 'SKU inválido.' };
+  const cleanExternalRef = String(externalRef || '').trim().toUpperCase();
 
   let promoExpiresAt = 0;
   if (sku === 'MAPAS_CAPI') {
@@ -515,12 +670,38 @@ export function createOrReuseOpenOrder({
   }
 
   const store = loadOrdersStore();
+  if (cleanExternalRef) {
+    const byRef = store.orders.find(
+      (o) => String(o.code || '').toUpperCase() === cleanExternalRef || String(o.externalRef || '').toUpperCase() === cleanExternalRef
+    );
+    if (byRef) {
+      if (byRef.jid !== jid) {
+        return {
+          ok: false,
+          error: 'REF_OWNERSHIP_MISMATCH',
+          message: 'Ese código de pedido figura asociado a otro chat. Un asesor de Aula Prime puede ayudarte a verificarlo.'
+        };
+      }
+      if (byRef.paymentStatus === 'CONFIRMADO') {
+        return { ok: true, reused: true, alreadyPaid: true, order: byRef };
+      }
+      if (chatName) byRef.chatName = chatName;
+      if (phone) byRef.phoneMasked = maskPhone(phone, jid);
+      byRef.updatedAt = now;
+      persistStore(store);
+      return { ok: true, reused: true, order: byRef };
+    }
+  }
+
   const existing = store.orders.find(
     (o) => o.jid === jid && o.sku === sku && (o.paymentStatus === 'PENDIENTE' || o.paymentStatus === 'EN_REVISION')
   );
   if (existing) {
     if (chatName) existing.chatName = chatName;
     if (phone) existing.phoneMasked = maskPhone(phone, jid);
+    if (cleanExternalRef && !existing.externalRef) {
+      existing.externalRef = cleanExternalRef;
+    }
     if (sku === 'MAPAS_CAPI' && !existing.promoExpiresAt && promoExpiresAt > 0) {
       existing.promoExpiresAt = promoExpiresAt;
     }
@@ -530,17 +711,21 @@ export function createOrReuseOpenOrder({
   }
 
   store.seq = (Number(store.seq) || 1000) + 1;
-  const code = `AP-${store.seq}`;
+  const code = cleanExternalRef || `AP-${store.seq}`;
+  const finalAmountCents =
+    Number.isInteger(customAmountCents) && customAmountCents > 0 ? customAmountCents : skuMeta.amountCents;
   const order = {
     id: `ord_${now}_${store.seq}`,
     code,
+    externalRef: cleanExternalRef,
+    sourceChannel: sourceChannel || (sku === 'PACK_WEB' ? 'web' : 'whatsapp'),
     jid,
     chatName: chatName || maskPhone(phone, jid),
     phoneMasked: maskPhone(phone, jid),
     sku: skuMeta.sku,
     catalogVersion: skuMeta.catalogVersion,
     productName: skuMeta.name,
-    amountCents: skuMeta.amountCents,
+    amountCents: finalAmountCents,
     currency: skuMeta.currency,
     paymentMethod,
     paymentStatus: 'PENDIENTE', // PENDIENTE | EN_REVISION | CONFIRMADO | REVERTIDO
@@ -572,7 +757,7 @@ export function createOrReuseOpenOrder({
         at: Date.now(),
         type: 'order_created',
         label: `Orden ${code} creada (${skuMeta.shortName})`,
-        detail: `Importe esperado: S/ ${(skuMeta.amountCents / 100).toFixed(2)}`
+        detail: `Importe esperado: S/ ${(finalAmountCents / 100).toFixed(2)}`
       }
     ]
   };
@@ -849,12 +1034,25 @@ export function recordReceiptAndEvaluate({
 
   const elig = canAccessMapasOffer(jid, config, now);
 
-  // If no open order exists yet, create a separate LIBRO_CAPI order (if not paid)
-  // or MAPAS_CAPI order ONLY if verified delivered book buyer sent a S/6 / post-promo receipt
-  // (including receipts sent after expiry so we can check if the abono occurred inside the 5h window)
+  // If no open order exists yet, create a separate PACK_WEB / LIBRO_CAPI / MAPAS_CAPI order matching chat context
   let order = openOrders[0] || null;
+  const chatForReceipt = getChatByJid(jid);
+  const isWebContext = chatForReceipt?.crm?.effectiveMode === 'web_support' || Boolean(chatForReceipt?.crm?.webOrderRef);
+  const hasPaidPackWeb = getOrdersByJid(jid).some((o) => normalizeSkuCode(o.sku) === 'PACK_WEB' && o.paymentStatus === 'CONFIRMADO');
   if (!order && !isNonPayment && !dupMovement) {
-    if (elig.eligible && !elig.alreadyBoughtMapas && (ocrAmountCents === SKUS.MAPAS_CAPI.amountCents || elig.activeProspectOffer)) {
+    if (isWebContext && !hasPaidPackWeb) {
+      const created = createOrReuseOpenOrder({
+        jid,
+        chatName,
+        phone,
+        sku: 'PACK_WEB',
+        paymentMethod: normalizedOcr.tipo || 'yape',
+        config,
+        now,
+        externalRef: chatForReceipt?.crm?.webOrderRef || ''
+      });
+      if (created.ok) order = created.order;
+    } else if (elig.eligible && !elig.alreadyBoughtMapas && (ocrAmountCents === SKUS.MAPAS_CAPI.amountCents || elig.activeProspectOffer)) {
       const created = createOrReuseOpenOrder({
         jid,
         chatName,
@@ -1320,10 +1518,23 @@ export function getDueScheduledOrders(now = Date.now()) {
   return { dueMapasOffers, dueReceiptFollowUps, dueDeliveries };
 }
 
+export function markOrderPaymentInReview(orderId, reason = 'Cliente indicó que ya realizó el pago') {
+  const store = loadOrdersStore();
+  const order = store.orders.find((o) => o.id === orderId || o.code === orderId);
+  if (!order) return null;
+  if (order.paymentStatus === 'CONFIRMADO' || order.paymentStatus === 'REVERTIDO') return order;
+  order.paymentStatus = 'EN_REVISION';
+  addOrderTimeline(order, 'payment_review_requested', 'Pedido en revisión de abono', reason);
+  pushAudit(store, { type: 'payment_review_requested', orderId: order.id, reason });
+  persistStore(store);
+  return order;
+}
+
 export function getProductStageProjectionByJid(jid) {
   const orders = getOrdersByJid(jid);
   const libroOrders = orders.filter((o) => normalizeSkuCode(o.sku) === 'LIBRO_CAPI');
   const mapasOrders = orders.filter((o) => normalizeSkuCode(o.sku) === 'MAPAS_CAPI');
+  const packWebOrders = orders.filter((o) => normalizeSkuCode(o.sku) === 'PACK_WEB');
 
   const resolveSkuStatus = (list) => {
     if (!list.length) return { status: 'none', label: '', amountCents: 0, orderCode: '' };
@@ -1378,15 +1589,19 @@ export function getProductStageProjectionByJid(jid) {
       };
     }
   }
+  const packWeb = resolveSkuStatus(packWebOrders);
   const verifiedTotalCents =
     (libro.status === 'venta_exitosa' || libro.status === 'pago_confirmado' ? libro.amountCents : 0) +
-    (mapas.status === 'venta_exitosa' || mapas.status === 'pago_confirmado' ? mapas.amountCents : 0);
+    (mapas.status === 'venta_exitosa' || mapas.status === 'pago_confirmado' ? mapas.amountCents : 0) +
+    (packWeb.status === 'venta_exitosa' || packWeb.status === 'pago_confirmado' ? packWeb.amountCents : 0);
 
   return {
     CAPI_LIBRO: libro,
     CAPI_MAPAS: mapas,
+    PACK_WEB: packWeb,
     hasPaidLibro: libro.status === 'venta_exitosa' || libro.status === 'pago_confirmado',
     hasPaidMapas: mapas.status === 'venta_exitosa' || mapas.status === 'pago_confirmado',
+    hasPaidPackWeb: packWeb.status === 'venta_exitosa' || packWeb.status === 'pago_confirmado',
     verifiedTotalCents
   };
 }

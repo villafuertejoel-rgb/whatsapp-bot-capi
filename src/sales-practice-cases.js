@@ -48,8 +48,11 @@ export function evaluatePracticeTurn(expected, result) {
   };
   switch (expected) {
     case 'price':
-    case 'intro':
       criteria.action &&= text.includes(bookPrice()) && !qrCount && /tarjetas/i.test(text);
+      break;
+    case 'intro':
+      criteria.action &&= !text.includes(bookPrice()) && !/S\/\s*(?:10|50|6)/i.test(text) && !qrCount
+        && /Profesor Capi/i.test(text) && /p[aá]ginas|muestr/i.test(text);
       break;
     case 'samples':
       criteria.action &&= ordered.join(',') === 'libro,libro,libro,libro,libro,tarjetas,tarjetas,tarjetas'

@@ -66,6 +66,8 @@ import {
   findOpenOrdersByJid,
   findPaymentReviewByJid,
   getReceiptByMessageId,
+  lookupWebOrderReference,
+  markOrderPaymentInReview,
   recordReceiptAndEvaluate,
   reserveOrderDelivery,
   markOrderDeliverySent,
@@ -95,7 +97,9 @@ import {
 } from './sales-outreach.js';
 import {
   AFFIRMATIVE, SAMPLE_REQUEST, YAPE_NUMBER_REQUEST, AUDIO_NEEDED, SALES_COPY,
-  bookPrice, identifySalesSteps, isSafeSalesModelText, sampleSteps, soles
+  bookPrice, buildWebDoubtReply, detectCallbackRequest, detectWebIngress,
+  extractPreferredSchedule, identifySalesSteps, isSafeSalesModelText,
+  isSampleRequest, resolveEffectiveBotMode, sampleSteps, soles
 } from './sales-turn.js';
 
 function getImageMimeType(filePath = '') {
@@ -801,7 +805,15 @@ export class WhatsAppManager extends EventEmitter {
     const normalized = normalizeSimpleText(incomingText);
     const answersPendingQuestion = AFFIRMATIVE.test(normalized) &&
       (this.pendingSalesQuestion(chat) || chat.crm?.outreach?.pendingQuestion);
-    if (isExplicitCustomerInquiry(incomingText) || YAPE_NUMBER_REQUEST.test(normalized) || answersPendingQuestion) {
+    const isRealCommercialSignal =
+      isExplicitCustomerInquiry(incomingText) ||
+      detectBuyIntent(normalized) ||
+      YAPE_NUMBER_REQUEST.test(normalized) ||
+      detectCallbackRequest(normalized) ||
+      Boolean(detectWebIngress(incomingText, normalized)) ||
+      /\b(pagarlo|yape|yapear|pack|archivos|incluye|descargar|imprimir)\b/.test(normalized) ||
+      answersPendingQuestion;
+    if (isRealCommercialSignal) {
       this.perChatRapidInboundStreak.delete(chat.jid);
       return false;
     }
@@ -2315,6 +2327,11 @@ export class WhatsAppManager extends EventEmitter {
 
     // 0A-7. Payment Claim Without Capture ("ya transferí" / "ya pagué") (Scenario #17)
     if (/\b(ya transferi|ya pague|ya yapee|ya hice el pago|ya deposite|ya cancele)\b/.test(normCombined) && !/\b(error|problema|no puedo)\b/.test(normCombined)) {
+      const openForClaim = findOpenOrdersByJid(chat.jid);
+      if (openForClaim.length === 1 && openForClaim[0].paymentStatus === 'PENDIENTE') {
+        markOrderPaymentInReview(openForClaim[0].id, 'Cliente informó por WhatsApp que ya realizó el abono');
+        this.emit('orders-updated');
+      }
       updateChatCrm(chat.jid, {
         stage: 'quoted',
         intentStatus: 'intencion_pago',
@@ -2640,8 +2657,42 @@ export class WhatsAppManager extends EventEmitter {
 
     // 0H. Bare Generic Greeting with Unknown Origin (Scenario #2: "Holaa" -> 1 warm question, 0 marketing sends!)
     if (detectBareGreeting(normCombined) && firstBotReply && (!chat.crm?.origin || chat.crm.origin === 'directo')) {
+      const effectiveModeForGreeting = resolveEffectiveBotMode({
+        config,
+        chat,
+        webIngress: null,
+        orders: getOrdersByJid(chat.jid)
+      });
+      if (effectiveModeForGreeting === 'web_support' && !chat.crm?.webDisambiguationAskedAt) {
+        updateChatCrm(chat.jid, {
+          greetedAt: Date.now(),
+          origin: 'web_predeterminado',
+          effectiveMode: 'web_support',
+          conversationReason: 'aclarar_motivo_web',
+          webDisambiguationAskedAt: Date.now(),
+          intentStatus: 'consulta',
+          intentLabel: 'Consulta'
+        });
+        this.emit('chats-updated');
+        this.enqueueFixedReplies(
+          chat.jid,
+          remoteJid,
+          [SALES_COPY.webDisambiguate],
+          {
+            senderLabel: 'Saludo web (aclarar motivo)',
+            duringSleep: schedule.isSleepWindow,
+            salesAction: 'web_disambiguate',
+            onFirstSent: (sent) => updateChatCrm(chat.jid, {
+              salesQuestion: { kind: 'web_disambiguate', providerId: sent.key.id, sku: 'PACK_WEB', at: Date.now() }
+            })
+          }
+        );
+        return;
+      }
       updateChatCrm(chat.jid, {
         greetedAt: Date.now(),
+        effectiveMode: effectiveModeForGreeting,
+        conversationReason: 'consulta_directa',
         intentStatus: 'consulta',
         intentLabel: 'Consulta'
       });
@@ -2924,13 +2975,355 @@ export class WhatsAppManager extends EventEmitter {
       { reviewOrderId: review.id });
     }
 
+    const allOrders = getOrdersByJid(chat.jid);
+    const openOrders = findOpenOrdersByJid(chat.jid);
+    const paidOrders = allOrders.filter((order) => order.paymentStatus === 'CONFIRMADO');
+    const webIngress = detectWebIngress(combinedText, norm);
+    const effectiveMode = resolveEffectiveBotMode({ config, chat, webIngress, orders: allOrders });
+    const question = this.pendingSalesQuestion(chat);
+    const shortYes = AFFIRMATIVE.test(norm);
+
+    if (chat.crm?.effectiveMode !== effectiveMode) {
+      updateChatCrm(chat.jid, { effectiveMode });
+      this.emit('chats-updated');
+    }
+
+    // Callback request ("¿Me puedes llamar?") -> advisor alert with reason & authorization, asks preferred schedule if missing
+    if (detectCallbackRequest(norm)) {
+      const preferredSchedule = extractPreferredSchedule(combinedText, norm);
+      updateChatCrm(chat.jid, {
+        needsHuman: true,
+        effectiveMode,
+        conversationReason: 'llamada_solicitada',
+        addTag: 'Llamada solicitada',
+        callbackRequest: {
+          requestedAt: Date.now(),
+          reason: combinedText.slice(0, 220),
+          authorized: true,
+          preferredSchedule,
+          status: 'pendiente'
+        },
+        salesQuestion: null
+      });
+      this.emit('log', {
+        level: 'warn',
+        text: `📞 Alerta de llamada solicitada por "${chat.name}" (autorizada · horario: ${preferredSchedule || 'por confirmar'}).`
+      });
+      this.emit('chats-updated');
+      if (preferredSchedule) {
+        return answer(
+          'callback_request',
+          `¡Perfecto! 😊 Anoté tu horario preferido (*${preferredSchedule}*) y ya avisé a un asesor de Aula Prime para que te llame. Si prefieres, también puedes resolver cualquier duda o completar tu compra por este chat.`
+        );
+      }
+      return send(
+        'callback_request',
+        [{ block: 'answer', text: SALES_COPY.callbackAskTime, question: 'callback_schedule' }],
+        { sku: effectiveMode === 'web_support' ? 'PACK_WEB' : 'LIBRO_CAPI' }
+      );
+    }
+
+    if (question?.kind === 'callback_schedule') {
+      const preferredSchedule = extractPreferredSchedule(combinedText, norm) || (combinedText.trim().length <= 60 ? combinedText.trim() : '');
+      const asksSomethingElse = detectPriceQuery(norm) || detectBuyIntent(norm) || isSampleRequest(norm) || Boolean(webIngress);
+      if (preferredSchedule && !asksSomethingElse) {
+        updateChatCrm(chat.jid, {
+          needsHuman: true,
+          conversationReason: 'llamada_solicitada',
+          callbackRequest: {
+            ...(chat.crm?.callbackRequest || { requestedAt: Date.now(), authorized: true }),
+            preferredSchedule,
+            status: 'horario_registrado'
+          },
+          salesQuestion: null
+        });
+        this.emit('log', {
+          level: 'info',
+          text: `📞 Horario preferido de llamada registrado para "${chat.name}": ${preferredSchedule}.`
+        });
+        this.emit('chats-updated');
+        return answer(
+          'callback_request',
+          `¡Listo! 😊 Dejé anotado tu horario (*${preferredSchedule}*) para que el asesor de Aula Prime te llame. Si prefieres avanzar antes, también puedes completar tu compra por este chat.`
+        );
+      }
+    }
+
+    // ==================== WEB INGRESS & WEB SUPPORT MODE ====================
+    if (webIngress?.kind === 'web_yape' || (question?.kind === 'web_ref_clarify' && /\bAP-[A-Z0-9-]{4,40}\b/i.test(combinedText))) {
+      const refCandidate = webIngress?.reference || (combinedText.match(/\b(AP-[A-Z0-9-]{4,40})\b/i)?.[1] || '').toUpperCase();
+      const claimsAlreadyPaid = Boolean(webIngress?.claimsAlreadyPaid || /\b(ya pague|ya yapee|ya transferi|ya hice el pago)\b/.test(norm));
+      updateChatCrm(chat.jid, {
+        origin: 'web_checkout',
+        effectiveMode: 'web_support',
+        conversationReason: 'web_yape',
+        stage: chat.crm.stage === 'won' ? 'won' : 'quoted',
+        intentStatus: 'intencion_pago',
+        intentLabel: 'Intención de pago',
+        addTag: 'Web · Yape'
+      });
+      this.emit('chats-updated');
+
+      const isMercadoPagoClaim = Boolean(webIngress?.channel === 'mercadopago' && claimsAlreadyPaid);
+
+      if (!refCandidate) {
+        if (isMercadoPagoClaim) {
+          const created = createOrReuseOpenOrder({
+            jid: chat.jid,
+            chatName: chat.name,
+            phone: chat.phone,
+            sku: 'PACK_WEB',
+            config,
+            customAmountCents: 5000,
+            sourceChannel: 'web'
+          });
+          if (created.ok && created.order) {
+            markOrderPaymentInReview(created.order.id, 'Cliente indicó que pagó el pack por Mercado Pago sin código de pedido');
+            this.emit('orders-updated');
+          }
+          updateChatCrm(chat.jid, {
+            conversationReason: 'web_mp_en_revision',
+            needsHuman: true,
+            addTag: 'Mercado Pago · En revisión',
+            salesQuestion: null
+          });
+          this.emit('chats-updated');
+          return answer(
+            'payment_review',
+            '¡Gracias por avisarme! 😊 Dejé tu pedido del Pack Completo (S/50) en revisión sin volver a cobrarte. Compárteme por aquí el *número de operación de Mercado Pago* (o la captura) para verificar tu pago y entregarte los cuatro archivos PDF.'
+          );
+        }
+
+        if (webIngress?.isStaticWebYape && !claimsAlreadyPaid) {
+          updateChatCrm(chat.jid, {
+            conversationReason: 'web_yape_estatico',
+            addTag: 'Web · Yape'
+          });
+          this.emit('chats-updated');
+          this.sendSalesPayment(chat, remoteJid, incomingId, config, schedule, {
+            sku: 'PACK_WEB',
+            customAmountCents: 5000,
+            webPromptStyle: true
+          });
+          return true;
+        }
+
+        updateChatCrm(chat.jid, { conversationReason: 'web_yape_sin_ref' });
+        return send(
+          'web_yape',
+          [{
+            block: 'answer',
+            text: '¡Hola! 😊 Para ubicar tu pedido del pack web de Aula Prime, compárteme el código exacto que aparece en tu checkout (por ejemplo, AP-...). Si prefieres que abramos el pedido de S/50 aquí mismo, dime y te paso los datos de Yape.',
+            question: 'web_ref_clarify'
+          }],
+          { sku: 'PACK_WEB' }
+        );
+      }
+
+      const lookup = lookupWebOrderReference(refCandidate, {
+        webOrderLookup: this.webOrderLookup,
+        webDbPath: this.webDbPath
+      });
+      if (!lookup.found) {
+        updateChatCrm(chat.jid, { conversationReason: 'web_yape_ref_invalida', webOrderRef: '' });
+        return send(
+          'web_yape',
+          [{
+            block: 'answer',
+            text: `¡Hola! 😊 No encontré el pedido *${refCandidate}* en el sistema. ¿Puedes revisar el código exacto en tu pantalla de checkout y enviármelo aquí, o prefieres que generemos un pedido nuevo del pack de S/50 en este chat?`,
+            question: 'web_ref_clarify'
+          }],
+          { sku: 'PACK_WEB' }
+        );
+      }
+
+      if (lookup.ownerJid && lookup.ownerJid !== chat.jid) {
+        updateChatCrm(chat.jid, {
+          needsHuman: true,
+          conversationReason: 'web_yape_verificar_titular',
+          addTag: 'Verificar titularidad pedido'
+        });
+        this.emit('chats-updated');
+        return answer(
+          'web_yape',
+          `Recibí la referencia *${lookup.reference}*, pero necesito que un asesor de Aula Prime verifique la titularidad del pedido antes de continuar. Ya dejé el aviso aquí mismo 😊`
+        );
+      }
+
+      if (lookup.paymentStatus === 'CONFIRMADO') {
+        updateChatCrm(chat.jid, {
+          webOrderRef: lookup.reference,
+          conversationReason: 'web_pedido_pagado',
+          stage: 'won',
+          intentStatus: 'cerrado',
+          intentLabel: 'Cerrado',
+          salesQuestion: null
+        });
+        this.emit('chats-updated');
+        return answer(
+          'order_status',
+          `Tu pedido *${lookup.reference}* del pack completo de Aula Prime ya figura con pago confirmado 😊 Si necesitas ayuda para abrir o descargar los cuatro archivos PDF, dime qué te aparece y te ayudo por aquí.`
+        );
+      }
+
+      if (claimsAlreadyPaid) {
+        const created = createOrReuseOpenOrder({
+          jid: chat.jid,
+          chatName: chat.name,
+          phone: chat.phone,
+          sku: lookup.sku || 'PACK_WEB',
+          config,
+          externalRef: lookup.reference,
+          customAmountCents: lookup.amountCents,
+          sourceChannel: 'web'
+        });
+        if (created.ok && created.order) {
+          markOrderPaymentInReview(
+            created.order.id,
+            isMercadoPagoClaim
+              ? 'Cliente indicó al llegar del checkout que ya pagó por Mercado Pago'
+              : 'Cliente indicó al llegar del checkout que ya realizó el abono'
+          );
+          this.emit('orders-updated');
+        }
+        updateChatCrm(chat.jid, {
+          webOrderRef: lookup.reference,
+          conversationReason: isMercadoPagoClaim ? 'web_mp_en_revision' : 'web_yape_en_revision',
+          needsHuman: true,
+          addTag: isMercadoPagoClaim ? 'Mercado Pago · En revisión' : 'Comprobante en revisión',
+          salesQuestion: null
+        });
+        this.emit('chats-updated');
+        return answer(
+          'payment_review',
+          isMercadoPagoClaim
+            ? `¡Gracias por avisarme! 😊 Dejé tu pedido *${lookup.reference}* (${soles(lookup.amountCents)}) en revisión del pago de Mercado Pago sin volver a cobrarte. Compárteme por aquí el *número de operación* de Mercado Pago (o la captura) para verificar tu abono y enviarte tus cuatro archivos PDF.`
+            : `¡Gracias por avisarme! 😊 Dejé tu pedido *${lookup.reference}* (${soles(lookup.amountCents)}) en revisión del abono sin volver a cobrarte. Envíame por aquí la captura de tu comprobante de Yape para validarlo y enviarte tus cuatro archivos.`
+        );
+      }
+
+      updateChatCrm(chat.jid, {
+        webOrderRef: lookup.reference,
+        conversationReason: 'web_yape'
+      });
+      this.emit('chats-updated');
+      this.sendSalesPayment(chat, remoteJid, incomingId, config, schedule, {
+        sku: lookup.sku || 'PACK_WEB',
+        externalRef: lookup.reference,
+        customAmountCents: lookup.amountCents,
+        webPromptStyle: true
+      });
+      return true;
+    }
+
+    if (webIngress?.kind === 'web_duda') {
+      const openWebOrder = openOrders.find((o) => o.sku === 'PACK_WEB');
+      const packAmount = soles(openWebOrder?.amountCents || 5000);
+      updateChatCrm(chat.jid, {
+        origin: 'web_duda',
+        effectiveMode: 'web_support',
+        conversationReason: 'web_duda',
+        stage: chat.crm.stage === 'new' ? 'interested' : chat.crm.stage,
+        intentStatus: 'interesado',
+        intentLabel: 'Interesado',
+        addTag: 'Web · Duda'
+      });
+      this.emit('chats-updated');
+
+      if (!webIngress.isEdited) {
+        return send(
+          'web_duda',
+          [{ block: 'answer', text: SALES_COPY.webDoubtGreeting, question: 'web_doubt_topic', anchor: true }],
+          { sku: 'PACK_WEB' }
+        );
+      }
+
+      return send(
+        'web_duda',
+        [{ block: 'answer', text: buildWebDoubtReply(norm, { packAmount }), question: 'web_pay_confirm', anchor: true }],
+        { sku: 'PACK_WEB' }
+      );
+    }
+
+    // Ongoing web_support conversation handling (disambiguation, doubt follow-up, payment confirmation)
+    if (effectiveMode === 'web_support') {
+      const openWebOrder = openOrders.find((o) => o.sku === 'PACK_WEB');
+      const packAmount = soles(openWebOrder?.amountCents || 5000);
+
+      if (question?.kind === 'web_disambiguate') {
+        const wantsPayYape = /\b(yape|pagar|pago|continuar|pedido|checkout|comprar|qr)\b/.test(norm);
+        const wantsDoubt = /\b(duda|pregunta|consulta|incluye|descarg|como funciona|precio|cuesta)\b/.test(norm);
+        if (wantsPayYape && !wantsDoubt) {
+          updateChatCrm(chat.jid, { conversationReason: 'web_yape' });
+          this.sendSalesPayment(chat, remoteJid, incomingId, config, schedule, {
+            sku: 'PACK_WEB',
+            externalRef: chat.crm?.webOrderRef || '',
+            customAmountCents: openWebOrder?.amountCents || 5000,
+            webPromptStyle: true
+          });
+          return true;
+        }
+        if (wantsDoubt) {
+          updateChatCrm(chat.jid, { conversationReason: 'web_duda' });
+          const isGenericDoubtWord = /^(tengo una duda|una duda|duda|consulta|tengo una consulta)$/.test(norm);
+          return send(
+            'web_duda',
+            [{
+              block: 'answer',
+              text: isGenericDoubtWord ? SALES_COPY.webDoubtGreeting : buildWebDoubtReply(norm, { packAmount }),
+              question: isGenericDoubtWord ? 'web_doubt_topic' : 'web_pay_confirm'
+            }],
+            { sku: 'PACK_WEB' }
+          );
+        }
+      }
+
+      if (question?.kind === 'web_ref_clarify' && (shortYes || /\b(genera|nuevo|si|pagar|yape|aqui|por aqui)\b/.test(norm))) {
+        this.sendSalesPayment(chat, remoteJid, incomingId, config, schedule, {
+          sku: 'PACK_WEB',
+          customAmountCents: openWebOrder?.amountCents || 5000,
+          webPromptStyle: true
+        });
+        return true;
+      }
+
+      const confirmsWebYape =
+        ((shortYes || /\b(si.*yape|con yape|pagarlo con yape|pagar con yape|quiero pagar|quiero comprarlo|pasame el yape|pasame el qr|dame el yape|dame el numero|a que numero yapeo)\b/.test(norm)) &&
+          (question?.kind === 'web_pay_confirm' || question?.kind === 'payment' || detectBuyIntent(norm) || YAPE_NUMBER_REQUEST.test(norm)));
+
+      if (confirmsWebYape && !/\b(ya pague|ya yapee|ya transferi|ya hice el pago)\b/.test(norm)) {
+        updateChatCrm(chat.jid, { conversationReason: 'web_yape' });
+        this.sendSalesPayment(chat, remoteJid, incomingId, config, schedule, {
+          sku: 'PACK_WEB',
+          externalRef: chat.crm?.webOrderRef || '',
+          customAmountCents: openWebOrder?.amountCents || 5000,
+          webPromptStyle: true
+        });
+        return true;
+      }
+
+      if (
+        question?.kind === 'web_doubt_topic' ||
+        question?.kind === 'web_pay_confirm' ||
+        detectPriceQuery(norm) ||
+        /\b(que incluye|incluye|trae|archivos|descarg|imprimir|celular|como pagar|como pago|nivel|audio|clases|garantia)\b/.test(norm)
+      ) {
+        if (!/\b(no gracias|no me interesa|ya no|despues|luego)\b/.test(norm)) {
+          updateChatCrm(chat.jid, { conversationReason: chat.crm?.conversationReason || 'web_duda' });
+          return send(
+            'web_duda',
+            [{ block: 'answer', text: buildWebDoubtReply(norm, { packAmount }), question: 'web_pay_confirm' }],
+            { sku: 'PACK_WEB' }
+          );
+        }
+      }
+    }
+
     if (AUDIO_NEEDED.test(norm)) {
       updateChatCrm(chat.jid, { intentStatus: 'busca_audio', intentLabel: 'Busca audio', salesQuestion: null, followUpScheduledAt: 0 });
       return answer('audio', SALES_COPY.audio);
     }
 
-    const openOrders = findOpenOrdersByJid(chat.jid);
-    const paidOrders = getOrdersByJid(chat.jid).filter((order) => order.paymentStatus === 'CONFIRMADO');
     const outreach = resolveAulaPrimeOutreachTurn({
       chat, text: combinedText, config, now: Date.now(), hasOpenPurchase: openOrders.length > 0,
       hasPaidBook: paidOrders.some((order) => order.sku === 'LIBRO_CAPI'), transport: this.sock
@@ -2957,8 +3350,6 @@ export class WhatsAppManager extends EventEmitter {
 
     const mentionsMapas = /\b(mapas?|ingles visual)\b/.test(norm);
     const mentionsBook = /\b(libro|apuntes|tarjetas)\b/.test(norm);
-    const shortYes = AFFIRMATIVE.test(norm);
-    const question = this.pendingSalesQuestion(chat);
     const explicitPurchase = detectBuyIntent(norm) || YAPE_NUMBER_REQUEST.test(norm) ||
       /\b(como (?:puedo )?(?:yapear|pagar|comprarlo)|(?:manda|pasa|envia)(?:me)? (?:el|tu|su) (?:qr|yape)|quiero (?:el libro|adquirirlo)|quiero (?:comprar|pagar|adquirir) los mapas)\b/.test(norm);
     const declined = /\b(no (?:lo )?(?:quiero (?:pagar|comprar)|voy a comprar)|no me interesa|no deseo nada)\b/.test(norm);
@@ -2973,11 +3364,14 @@ export class WhatsAppManager extends EventEmitter {
     if (/\b(estado (?:de|del) (?:mi )?(?:pedido|pago)|que (?:compre|recibi)|cuanto (?:me (?:falta|queda)|debo)|cual (?:es|fue) mi pedido)\b/.test(norm)) {
       const products = loadCatalog().productos;
       const lines = [...paidOrders, ...openOrders].map((order) => {
-        const title = order.sku === 'LIBRO_CAPI'
-          ? `${products.CAPI_LIBRO.titulo} con las 200 tarjetas incluidas`
-          : `${products.CAPI_MAPAS.titulo} (opcional)`;
-        const status = order.paymentStatus !== 'CONFIRMADO' ? 'abono pendiente'
-          : order.deliveryStatus === 'ENTREGADO' ? 'pago confirmado, acceso entregado' : 'pago confirmado, acceso en preparación';
+        const title = order.sku === 'PACK_WEB'
+          ? 'Pack Completo de Inglés · Aula Prime (4 archivos PDF)'
+          : order.sku === 'LIBRO_CAPI'
+            ? `${products.CAPI_LIBRO.titulo} con las 200 tarjetas incluidas`
+            : `${products.CAPI_MAPAS.titulo} (opcional)`;
+        const status = order.paymentStatus === 'EN_REVISION' ? 'comprobante en revisión'
+          : order.paymentStatus !== 'CONFIRMADO' ? 'abono pendiente'
+            : order.deliveryStatus === 'ENTREGADO' ? 'pago confirmado, acceso entregado' : 'pago confirmado, acceso en preparación';
         return `${title} · ${soles(order.amountCents)} · ${status}.`;
       });
       return answer('order_status', lines.join('\n') || 'Aún no hay un pedido registrado en este chat. El libro incluye las 200 tarjetas en el mismo precio.');
@@ -2995,7 +3389,7 @@ export class WhatsAppManager extends EventEmitter {
     const specificSample = detectSpecificTopicSample(norm);
     if (!mentionsMapas && (shortYes && question?.kind === 'samples' ||
         /\b(quiero|kiero) ver como se usa\b/.test(norm) ||
-        SAMPLE_REQUEST.test(norm) && (!specificSample || /\b(cinco|5 paginas|el libro)\b/.test(norm)) ||
+        isSampleRequest(norm) && (!specificSample || /\b(cinco|5 paginas|el libro)\b/.test(norm)) ||
         asksCardsOnly)) {
       updateChatCrm(chat.jid, {
         stage: chat.crm.stage === 'new' ? 'interested' : chat.crm.stage,
@@ -3004,15 +3398,20 @@ export class WhatsAppManager extends EventEmitter {
       return send(asksCardsOnly ? 'cards' : 'samples', sampleSteps({ cardsOnly: asksCardsOnly }), { sku: 'LIBRO_CAPI' });
     }
 
-    const shortInfo = /^(?:inf|info|informacion)(?: (?:xfa|por favor))?$/.test(norm);
-    if (!mentionsMapas && (detectPriceQuery(norm) || shortInfo)) {
+    // Explicit price inquiry ONLY (never triggered by "Hola, info" / "quiero info"!)
+    if (!mentionsMapas && detectPriceQuery(norm)) {
       const activeSku = !mentionsBook && openOrders.length === 1 ? openOrders[0].sku : 'LIBRO_CAPI';
-      const amount = activeSku === 'MAPAS_CAPI' ? soles(openOrders[0].amountCents) : bookPrice();
+      const amount = activeSku === 'MAPAS_CAPI' || activeSku === 'PACK_WEB' ? soles(openOrders[0].amountCents) : bookPrice();
+      const alreadySawSamples = Number(chat.crm?.lastSamplesSentAt) > 0;
+      const followUpQ = alreadySawSamples ? '¿Te paso los datos de Yape?' : SALES_COPY.sampleQuestion;
+      const nextQuestionKind = alreadySawSamples ? 'payment' : 'samples';
       const text = activeSku === 'MAPAS_CAPI'
         ? `${amount} por los Mapas Mentales de Inglés Visual. Son opcionales y se pagan por separado.`
-        : `${shortInfo ? 'Los Apuntes de Capi te ayudan a empezar inglés desde cero con explicaciones en español. ' : ''}El libro digital del Profesor Capi y las 200 tarjetas cuestan ${amount} en total. ${SALES_COPY.sampleQuestion}`;
+        : activeSku === 'PACK_WEB'
+          ? buildWebDoubtReply('precio incluye', { packAmount: amount })
+          : `El libro digital del Profesor Capi y las 200 tarjetas cuestan ${amount} en total. ${followUpQ}`;
       if (chat.crm.stage === 'new') updateChatCrm(chat.jid, { stage: 'interested', intentStatus: 'interesado', intentLabel: 'Interesado' });
-      return send(shortInfo ? 'intro' : 'price', [{ block: 'price', text, anchor: true, ...(activeSku === 'LIBRO_CAPI' ? { question: 'samples' } : {}) }],
+      return send('price', [{ block: 'price', text, anchor: true, ...(activeSku === 'LIBRO_CAPI' ? { question: nextQuestionKind } : activeSku === 'PACK_WEB' ? { question: 'web_pay_confirm' } : {}) }],
         { sku: activeSku });
     }
 
@@ -3027,21 +3426,33 @@ export class WhatsAppManager extends EventEmitter {
       }
     }
 
+    // General direct-sales greeting / info request: ZERO price & ZERO QR in ALL outputs of this turn!
+    const shortInfo = /^(?:(?:hola|buenas|buenos dias|buenas tardes|buenas noches) )?(?:inf|info|informacion)(?: (?:xfa|por favor))?$/.test(norm);
     const nonGreeting = combinedText.split('\n').map(normalizeSimpleText).filter((text) => !detectBareGreeting(text));
-    const asksInfo = nonGreeting.some((text) => detectClearLibroInfoRequest(text, chat.crm?.origin) ||
+    const asksInfo = shortInfo || nonGreeting.some((text) => detectClearLibroInfoRequest(text, chat.crm?.origin) ||
       /\b(?:quiero|necesito|dame|pido|me das) (?:mas )?(?:info|informacion|inf)\b/.test(text));
     const adGreeting = detectBareGreeting(norm) && chat.crm.origin !== 'directo';
     const followsGreeting = question?.kind === 'intro' && (shortYes || asksInfo);
-    if (!mentionsMapas && !hasConcreteBookDoubt(combinedText) && (followsGreeting || firstBotReply && (asksInfo || adGreeting))) {
-      const intro = alreadyGreeted ? stripLeadingGreeting(SALES_COPY.intro) : SALES_COPY.intro;
+    if (!mentionsMapas && !hasConcreteBookDoubt(combinedText) && (followsGreeting || shortInfo || (firstBotReply && (asksInfo || adGreeting)))) {
+      const greetingText = alreadyGreeted ? stripLeadingGreeting(SALES_COPY.directGreeting) : SALES_COPY.directGreeting;
       const steps = [{
-        block: 'intro', text: `${intro} El libro digital y las 200 tarjetas cuestan ${bookPrice()} en total. ${SALES_COPY.sampleQuestion}`,
-        question: 'samples', anchor: true
+        block: 'intro',
+        text: greetingText,
+        question: 'samples',
+        anchor: true
       }];
       const creativeWasShown = chat.crm.adAttribution?.creative === 'image' ||
         (chat.crm.origin === 'anuncio_capi' && !chat.crm.adAttribution?.creative);
-      if (!creativeWasShown && !hasBotSentAnyMedia(chat)) steps.push({ block: 'intro', asset: WELCOME_CONTENT_MEDIA_ID, optional: true });
-      updateChatCrm(chat.jid, { stage: 'interested', intentStatus: 'interesado', intentLabel: 'Interesado' });
+      if (!shortInfo && !creativeWasShown && !hasBotSentAnyMedia(chat)) {
+        steps.push({ block: 'intro', asset: WELCOME_CONTENT_MEDIA_ID, optional: true });
+      }
+      updateChatCrm(chat.jid, {
+        stage: 'interested',
+        effectiveMode: 'direct_sales',
+        conversationReason: chat.crm?.conversationReason || 'consulta_directa',
+        intentStatus: 'interesado',
+        intentLabel: 'Interesado'
+      });
       return send('intro', steps, { sku: 'LIBRO_CAPI' });
     }
     return false;
@@ -3060,14 +3471,14 @@ export class WhatsAppManager extends EventEmitter {
     return null;
   }
 
-  sendSalesPayment(chat, remoteJid, incomingId, config, schedule, { sku } = {}) {
+  sendSalesPayment(chat, remoteJid, incomingId, config, schedule, { sku, externalRef = '', customAmountCents = null, webPromptStyle = false } = {}) {
     const orders = findOpenOrdersByJid(chat.jid);
     const send = (action, steps, opts) => this.enqueueSalesAction(chat, remoteJid, incomingId, action, steps,
       { duringSleep: schedule.isSleepWindow, ...opts });
     if (!sku && orders.some((order) => order.sku === 'LIBRO_CAPI') && orders.some((order) => order.sku === 'MAPAS_CAPI')) {
       return send('payment_choice', [{ block: 'payment', text: FIXED_BOOK_PAYMENT_MESSAGES.TWO_OPEN_ORDERS_CONFIRM }]);
     }
-    sku ||= orders[0]?.sku || 'LIBRO_CAPI';
+    sku ||= orders[0]?.sku || (chat.crm?.effectiveMode === 'web_support' ? 'PACK_WEB' : 'LIBRO_CAPI');
     const priorPaid = getOrdersByJid(chat.jid).find((order) => order.sku === sku && order.paymentStatus === 'CONFIRMADO');
     if (priorPaid) {
       return send('order_status', [{ block: 'answer', text: priorPaid.deliveryStatus === 'ENTREGADO'
@@ -3084,7 +3495,16 @@ export class WhatsAppManager extends EventEmitter {
 
     const payment = resolveAuthorizedPaymentDetails(config);
     if (!payment.yapeNumber) return send('order_status', [{ block: 'answer', text: 'Aula Prime está revisando los datos de pago de este pedido.' }], { sku });
-    const created = createOrReuseOpenOrder({ jid: chat.jid, chatName: chat.name, phone: chat.phone, sku, config });
+    const created = createOrReuseOpenOrder({
+      jid: chat.jid,
+      chatName: chat.name,
+      phone: chat.phone,
+      sku,
+      config,
+      externalRef,
+      customAmountCents,
+      sourceChannel: sku === 'PACK_WEB' ? 'web' : 'whatsapp'
+    });
     if (!created.ok || created.alreadyPaid) {
       return send('order_status', [{ block: 'answer', text: created.message || 'Aula Prime está revisando el estado del pedido.' }], { sku });
     }
@@ -3092,10 +3512,16 @@ export class WhatsAppManager extends EventEmitter {
     recordSalesEvent({ kind: 'payment_requested', jid: chat.jid, messageId: order.id, relatedMessageId: incomingId, sku });
     this.emit('orders-updated');
     const amount = soles(order.amountCents);
-    const product = sku === 'MAPAS_CAPI' ? 'Los Mapas Mentales de Inglés Visual cuestan' : 'El libro con las 200 tarjetas cuesta';
     const qr = payment.yapeQrVerified ? resolveMediaByIdOrFile(payment.yapeQrAsset) : null;
-    const steps = [{ block: 'payment', text: `${product} ${amount}. Puedes yapear al *${payment.yapeNumber}*${qr ? ' o usar el QR adjunto' : ''}. Cuando hagas el pago, envíame el comprobante por aquí 📩` }];
-    if (qr) steps.push({ block: 'payment', asset: payment.yapeQrAsset, text: `Yape · ${payment.yapeNumber} · ${amount}` });
+    const isWebPack = sku === 'PACK_WEB';
+    const paymentText = isWebPack || webPromptStyle
+      ? `¡Hola! 😊 Tu pack de Aula Prime está listo para pagar. El total de tu pedido es ${amount}. Puedes yapear al *${payment.yapeNumber}*${qr ? ' o usar este QR' : ''}. Cuando lo hagas, envíame el comprobante por aquí.`
+      : `${sku === 'MAPAS_CAPI' ? 'Los Mapas Mentales de Inglés Visual cuestan' : 'El libro con las 200 tarjetas cuesta'} ${amount}. Puedes yapear al *${payment.yapeNumber}*${qr ? ' o usar el QR adjunto' : ''}. Cuando hagas el pago, envíame el comprobante por aquí 📩`;
+    const steps = [{ block: 'payment', text: paymentText }];
+    if (qr) {
+      const refSuffix = order.externalRef ? ` · ${order.externalRef}` : '';
+      steps.push({ block: 'payment', asset: payment.yapeQrAsset, text: `Yape · ${payment.yapeNumber} · ${amount}${refSuffix}` });
+    }
     updateChatCrm(chat.jid, {
       salesQuestion: null, stage: chat.crm.stage === 'won' ? 'won' : 'quoted',
       intentStatus: 'intencion_pago', intentLabel: 'Intención de pago', followUpScheduledAt: 0, pendingSampleQueue: []
@@ -3579,6 +4005,12 @@ export class WhatsAppManager extends EventEmitter {
         isFirstBotReply,
         twoStepFirstContact: twoStepActive,
         recentlySentMediaIds,
+        effectiveMode: resolveEffectiveBotMode({
+          config: freshConfig,
+          chat: freshChat,
+          orders: getOrdersByJid(chatKeyJid)
+        }),
+        webOrderRef: freshChat?.crm?.webOrderRef || '',
         mapasEligible: mapasElig.eligible,
         mapasExpired: mapasElig.mapsOfferExpired,
         mapasExpiresLabel: mapasElig.mapsOfferExpiresLabel
@@ -3622,8 +4054,14 @@ export class WhatsAppManager extends EventEmitter {
             level: 'warn',
             text: `⚠️ Silenciamiento anulado para "${freshChat?.name}": el cliente solicitó información comercial ("${incomingText.slice(0, 40)}"). Se envía respuesta informativa.`
           });
-          replyText =
-            '¡Hola! Con gusto te cuento 😊 Los *Apuntes de Inglés del Profesor Capi* son un libro digital ilustrado en PDF (*435 páginas de contenido + 25 de solucionario y extras*, 460 páginas totales) con *200 tarjetas de regalo* («No lo traduzcas, dilo»). Todo por *S/10 en total*.\n\n¿Te gustaría ver unas páginas por dentro o tienes alguna duda?';
+          const effectiveFallbackMode = resolveEffectiveBotMode({
+            config: freshConfig,
+            chat: freshChat,
+            orders: getOrdersByJid(chatKeyJid)
+          });
+          replyText = effectiveFallbackMode === 'web_support'
+            ? SALES_COPY.webDoubtGreeting
+            : SALES_COPY.directGreeting;
           crmMeta = {
             ...(crmMeta || {}),
             stage: 'interested',
@@ -4198,10 +4636,14 @@ export class WhatsAppManager extends EventEmitter {
     if (order.paymentStatus !== 'CONFIRMADO') throw new Error('El pedido dejó de estar confirmado.');
     if (!this.sock || this.status !== 'connected') throw new Error('WhatsApp está desconectado. La entrega confirmada queda en cola.');
     const config = loadConfig();
-    const { libroLink, mapasLink } = resolvePrivateLinks(config);
-    const accessLink = order.sku === 'MAPAS_CAPI' ? mapasLink : libroLink;
+    const { libroLink, mapasLink, packWebLink } = resolvePrivateLinks(config);
+    const accessLink = order.sku === 'MAPAS_CAPI'
+      ? mapasLink
+      : order.sku === 'PACK_WEB'
+        ? (packWebLink || libroLink)
+        : libroLink;
     if (!accessLink) {
-      markOrderDeliveryError(order.id, `Falta configurar el enlace privado (${order.sku === 'MAPAS_CAPI' ? 'ACCESO_MAPAS' : 'ACCESO_LIBRO'}).`);
+      markOrderDeliveryError(order.id, `Falta configurar el enlace privado (${order.sku === 'MAPAS_CAPI' ? 'ACCESO_MAPAS' : order.sku === 'PACK_WEB' ? 'ACCESO_PACK_WEB' : 'ACCESO_LIBRO'}).`);
       this.emit('orders-updated');
       throw new Error(`Falta configurar el enlace privado de entrega para ${order.sku}. El pago quedó conservado como CONFIRMADO.`);
     }
@@ -4245,7 +4687,7 @@ export class WhatsAppManager extends EventEmitter {
         needsHuman: Boolean(chat?.crm?.supportOpen || findPaymentReviewByJid(order.jid)),
         followUpScheduledAt: 0,
         salesQuestion: null,
-        addTag: order.sku === 'MAPAS_CAPI' ? 'Mapas enviados' : 'Libro pagado'
+        addTag: order.sku === 'MAPAS_CAPI' ? 'Mapas enviados' : order.sku === 'PACK_WEB' ? 'Pack web pagado' : 'Libro pagado'
       });
       if (message) {
         this.emit('message', { jid: chat.jid, message, chat });
